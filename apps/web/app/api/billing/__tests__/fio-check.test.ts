@@ -2,44 +2,45 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { FioStatementResult, FioTransaction } from '@/lib/infrastructure/fio-statement';
 import { resetRateLimit } from '@/lib/infrastructure/rate-limit';
 
-// Ověření bankovního převodu: připisuje jen nové příchozí platby v CZK
-// s VS uživatele, „připsáno“ nepočítá dříve připsané platby a chyby/limit Fio
-// vrací jako kódy, které UI přeloží.
+// Ověření bankovního převodu: připisuje jen nové příchozí platby v CZK s VS
+// uživatele z doby od jeho registrace, storno odečte, „připsáno“ nepočítá dříve
+// připsané platby a chyby/limit Fio vrací jako kódy, které UI přeloží.
 
+const mockGetAuthenticatedUserId = vi.fn();
 const mockUserFindUnique = vi.fn();
-const mockUserUpdate = vi.fn();
 const mockTxFindMany = vi.fn();
 const mockCreateTransaction = vi.fn();
 const mockGetTokenBalance = vi.fn();
-const mockGenerateVariableSymbol = vi.fn();
+const mockEnsureVariableSymbol = vi.fn();
 const mockGetFioTransactions = vi.fn<(token: string) => Promise<FioStatementResult>>();
 
 vi.mock('@/lib/infrastructure/db', () => ({
   prisma: {
-    user: {
-      findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
-      update: (...args: unknown[]) => mockUserUpdate(...args),
-    },
+    user: { findUnique: (...args: unknown[]) => mockUserFindUnique(...args) },
     tokenTransaction: { findMany: (...args: unknown[]) => mockTxFindMany(...args) },
   },
 }));
 
 vi.mock('@/lib/infrastructure/billing', () => ({
   createTransaction: (...args: unknown[]) => mockCreateTransaction(...args),
-  czkToTokens: (halire: number) => halire * 10,
+  // 20 000 kreditů za 1 Kč jako v ceníku (200 za haléř)
+  czkToTokens: (halire: number) => halire * 200,
   getTokenBalance: (...args: unknown[]) => mockGetTokenBalance(...args),
-  generateVariableSymbol: (...args: unknown[]) => mockGenerateVariableSymbol(...args),
+  ensureVariableSymbol: (...args: unknown[]) => mockEnsureVariableSymbol(...args),
 }));
 
-const mockGetAuthenticatedUserId = vi.fn();
 vi.mock('@/lib/infrastructure/auth-utils', () => ({
   getAuthenticatedUserId: () => mockGetAuthenticatedUserId(),
 }));
 
-vi.mock('@/lib/infrastructure/fio-statement', () => ({
-  FIO_MIN_INTERVAL_MS: 30_000,
-  getFioTransactions: (token: string) => mockGetFioTransactions(token),
-}));
+vi.mock('@/lib/infrastructure/fio-statement', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/infrastructure/fio-statement')>();
+  return {
+    FIO_MIN_INTERVAL_MS: 32_000,
+    pragueDate: actual.pragueDate,
+    getFioTransactions: (token: string) => mockGetFioTransactions(token),
+  };
+});
 
 import { POST } from '@/app/api/billing/fio-check/route';
 
@@ -47,18 +48,35 @@ function tx(
   id: string,
   amount: number,
   vs: string | null,
-  currency: string | null = 'CZK',
+  extra: Partial<FioTransaction> = {},
 ): FioTransaction {
-  return { id, amount, currency, variableSymbol: vs };
+  return {
+    id,
+    amount,
+    currency: 'CZK',
+    variableSymbol: vs,
+    date: '2026-11-20',
+    orderId: null,
+    ...extra,
+  };
+}
+
+function statement(transactions: FioTransaction[]): void {
+  mockGetFioTransactions.mockResolvedValue({ ok: true, transactions });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   resetRateLimit('fio-check:user-1');
   vi.stubEnv('FIO_API_TOKEN', 'fio-token');
-  mockGetAuthenticatedUserId.mockResolvedValue({ userId: 'user-1' });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
-  mockUserFindUnique.mockResolvedValue({ variableSymbol: 123456 });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  mockGetAuthenticatedUserId.mockResolvedValue({ userId: 'user-1' });
+  // Registrace 1. 11. 2026 v 0:30 pražského času (v UTC ještě 31. 10.)
+  mockUserFindUnique.mockResolvedValue({
+    variableSymbol: 123456,
+    createdAt: new Date(Date.UTC(2026, 9, 31, 23, 30)),
+  });
   mockTxFindMany.mockResolvedValue([]);
   mockCreateTransaction.mockResolvedValue({});
   mockGetTokenBalance.mockResolvedValue(5000);
@@ -71,18 +89,15 @@ afterEach(() => {
 
 describe('POST /api/billing/fio-check', () => {
   it('připíše jen příchozí CZK platby s VS uživatele', async () => {
-    mockGetFioTransactions.mockResolvedValue({
-      ok: true,
-      transactions: [
-        tx('1', 200, '123456'),
-        tx('2', 300, '0123456'), // úvodní nuly – stejný symbol
-        tx('3', 100, '654321'), // cizí VS
-        tx('4', -50, '123456'), // odchozí / storno
-        tx('5', 100, null), // bez VS
-        tx('6', 100, '123456abc'), // nečíselný VS
-        tx('7', 40, '123456', 'EUR'), // jiná měna
-      ],
-    });
+    statement([
+      tx('1', 200, '123456'),
+      tx('2', 300.5, '0123456'), // úvodní nuly – stejný symbol
+      tx('3', 100, '654321'), // cizí VS
+      tx('4', -50, '123456'), // odchozí
+      tx('5', 100, null), // bez VS
+      tx('6', 100, '123456abc'), // nečíselný VS
+      tx('7', 40, '123456', { currency: 'EUR' }), // jiná měna
+    ]);
 
     const res = await POST();
 
@@ -93,52 +108,111 @@ describe('POST /api/billing/fio-check', () => {
       {
         userId: 'user-1',
         type: 'topup_bank',
-        amount: 200_000,
+        amount: 4_000_000,
         amountCzk: 20_000,
         description: 'Bankovní převod: 200 Kč',
         referenceId: 'fio-1',
       },
-      expect.objectContaining({ referenceId: 'fio-2', amountCzk: 30_000 }),
+      expect.objectContaining({
+        referenceId: 'fio-2',
+        amountCzk: 30_050,
+        description: 'Bankovní převod: 300.50 Kč',
+      }),
     ]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('EUR'));
   });
 
   it('dříve připsané platby znovu nezakládá ani nezapočítá do „připsáno“', async () => {
-    mockGetFioTransactions.mockResolvedValue({
-      ok: true,
-      transactions: [tx('1', 200, '123456'), tx('2', 300, '123456')],
-    });
-    mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-1' }]);
+    statement([tx('1', 200, '123456'), tx('2', 300, '123456')]);
+    mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-1', amountCzk: 20_000 }]);
 
     const res = await POST();
 
     expect(await res.json()).toEqual({ credited: 1, balance: 5000 });
     expect(mockTxFindMany).toHaveBeenCalledWith({
       where: { userId: 'user-1', referenceId: { in: ['fio-1', 'fio-2'] } },
-      select: { referenceId: true },
+      select: { referenceId: true, amountCzk: true },
     });
     expect(mockCreateTransaction).toHaveBeenCalledTimes(1);
     expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({ referenceId: 'fio-2' });
   });
 
+  it('stornovanou platbu nepřipíše', async () => {
+    statement([
+      tx('10', 1000, '123456', { orderId: 'P' }),
+      tx('11', -1000, null, { orderId: 'P' }),
+    ]);
+
+    expect(await (await POST()).json()).toEqual({ credited: 0, balance: 5000 });
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+  });
+
+  it('storno už připsané platby kredit neodebere, jen ho nahlásí k ručnímu řešení', async () => {
+    statement([
+      tx('10', 1000, '123456', { orderId: 'P' }),
+      tx('11', -1000, null, { orderId: 'P' }),
+    ]);
+    mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-10', amountCzk: 100_000 }]);
+
+    expect(await (await POST()).json()).toEqual({ credited: 0, balance: 5000 });
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('vyřešit ručně'));
+  });
+
+  it('platbu z doby před registrací uživatele nepřipíše (VS mu tehdy nepatřil)', async () => {
+    statement([
+      tx('1', 500, '123456', { date: '2026-10-31' }),
+      tx('2', 500, '123456', { date: '2026-11-01' }), // den registrace (pražský)
+      tx('3', 500, '123456', { date: null }),
+    ]);
+
+    expect(await (await POST()).json()).toEqual({ credited: 1, balance: 5000 });
+    expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({ referenceId: 'fio-2' });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('starší než účet'));
+  });
+
+  it('kredit nad rozsah ledgeru (Int) přeskočí a ostatní platby připíše', async () => {
+    statement([tx('1', 150_000, '123456'), tx('2', 100, '123456')]);
+
+    const res = await POST();
+
+    expect(await res.json()).toEqual({ credited: 1, balance: 5000 });
+    expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({ referenceId: 'fio-2' });
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('připsat ručně'));
+  });
+
+  it('chyba zápisu jedné platby nezablokuje ostatní a vrátí credit_failed', async () => {
+    statement([tx('1', 100, '123456'), tx('2', 200, '123456')]);
+    mockCreateTransaction.mockRejectedValueOnce(new Error('db down')).mockResolvedValueOnce({});
+
+    const res = await POST();
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'credit_failed', credited: 1, balance: 5000 });
+    expect(mockCreateTransaction).toHaveBeenCalledTimes(2);
+  });
+
   it('bez plateb se na ledger neptá', async () => {
-    mockGetFioTransactions.mockResolvedValue({ ok: true, transactions: [] });
+    statement([]);
 
     expect(await (await POST()).json()).toEqual({ credited: 0, balance: 5000 });
     expect(mockTxFindMany).not.toHaveBeenCalled();
   });
 
-  it('limit Fio předá jako 429 s dobou čekání', async () => {
-    mockGetFioTransactions.mockResolvedValue({
+  it('limit Fio předá jako 429 a uživatelův pokus nezapočte', async () => {
+    mockGetFioTransactions.mockResolvedValueOnce({
       ok: false,
       reason: 'rate_limited',
       retryAfterSeconds: 12,
     });
 
     const res = await POST();
-
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: 'rate_limited', retryAfterSeconds: 12 });
+
+    // Po odpočtu Fio už uživatele nezastaví jeho vlastní limit.
+    statement([]);
+    expect((await POST()).status).toBe(200);
   });
 
   it('nedostupná banka → 502 s kódem chyby', async () => {
@@ -151,8 +225,8 @@ describe('POST /api/billing/fio-check', () => {
     expect(mockCreateTransaction).not.toHaveBeenCalled();
   });
 
-  it('jeden uživatel nejvýš jedno ověření za 30 s', async () => {
-    mockGetFioTransactions.mockResolvedValue({ ok: true, transactions: [] });
+  it('jeden uživatel nejvýš jedno ověření za interval', async () => {
+    statement([]);
 
     expect((await POST()).status).toBe(200);
     const second = await POST();
@@ -172,18 +246,15 @@ describe('POST /api/billing/fio-check', () => {
     expect(mockGetFioTransactions).not.toHaveBeenCalled();
   });
 
-  it('uživateli bez VS ho nejdřív vygeneruje', async () => {
-    mockUserFindUnique.mockResolvedValue({ variableSymbol: null });
-    mockGenerateVariableSymbol.mockResolvedValue(777777);
-    mockGetFioTransactions.mockResolvedValue({
-      ok: true,
-      transactions: [tx('9', 100, '777777')],
+  it('uživateli bez VS ho nejdřív přidělí', async () => {
+    mockUserFindUnique.mockResolvedValue({
+      variableSymbol: null,
+      createdAt: new Date(Date.UTC(2026, 0, 1)),
     });
+    mockEnsureVariableSymbol.mockResolvedValue(777777);
+    statement([tx('9', 100, '777777')]);
 
     expect(await (await POST()).json()).toEqual({ credited: 1, balance: 5000 });
-    expect(mockUserUpdate).toHaveBeenCalledWith({
-      where: { id: 'user-1' },
-      data: { variableSymbol: 777777 },
-    });
+    expect(mockEnsureVariableSymbol).toHaveBeenCalledWith('user-1');
   });
 });

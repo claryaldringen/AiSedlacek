@@ -9,17 +9,26 @@ vi.mock('../client', () => ({
     },
     user: {
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      updateMany: vi.fn(),
     },
     $transaction: vi.fn(),
   },
 }));
 
 import { prisma } from '../client';
-import { createTransaction, czkToTokens, generateVariableSymbol } from '../billing';
+import {
+  createTransaction,
+  czkToTokens,
+  ensureVariableSymbol,
+  generateVariableSymbol,
+} from '../billing';
 
 const mockCreate = prisma.tokenTransaction.create as ReturnType<typeof vi.fn>;
 const mockFindFirst = prisma.tokenTransaction.findFirst as ReturnType<typeof vi.fn>;
 const mockUserFindFirst = prisma.user.findFirst as ReturnType<typeof vi.fn>;
+const mockUserFindUnique = prisma.user.findUnique as ReturnType<typeof vi.fn>;
+const mockUserUpdateMany = prisma.user.updateMany as ReturnType<typeof vi.fn>;
 
 describe('billing', () => {
   beforeEach(() => {
@@ -220,6 +229,37 @@ describe('billing', () => {
       expect(mockUserFindFirst).toHaveBeenCalledWith({
         where: { variableSymbol: vs },
       });
+    });
+  });
+  describe('ensureVariableSymbol', () => {
+    it('vrátí existující VS a nic nezapisuje', async () => {
+      mockUserFindUnique.mockResolvedValue({ variableSymbol: 123456 });
+
+      expect(await ensureVariableSymbol('user-1')).toBe(123456);
+      expect(mockUserUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('přidělí VS jen prázdnému uživateli a vrátí uloženou hodnotu (souběh nepřepíše)', async () => {
+      // Souběžný request mezitím uložil 222222 – náš zápis nic nezmění.
+      mockUserFindUnique
+        .mockResolvedValueOnce({ variableSymbol: null })
+        .mockResolvedValueOnce({ variableSymbol: 222222 });
+      mockUserFindFirst.mockResolvedValue(null);
+      mockUserUpdateMany.mockResolvedValue({ count: 0 });
+
+      expect(await ensureVariableSymbol('user-1')).toBe(222222);
+      expect(mockUserUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'user-1', variableSymbol: null },
+        data: { variableSymbol: expect.any(Number) },
+      });
+    });
+
+    it('bez uloženého VS vyhodí chybu', async () => {
+      mockUserFindUnique.mockResolvedValue(null);
+      mockUserFindFirst.mockResolvedValue(null);
+      mockUserUpdateMany.mockResolvedValue({ count: 0 });
+
+      await expect(ensureVariableSymbol('ghost')).rejects.toThrow('Variabilní symbol');
     });
   });
 });

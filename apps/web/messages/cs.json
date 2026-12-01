@@ -284,7 +284,7 @@
     "enterAmount": "Zadejte částku",
     "accountNumber": "Číslo účtu",
     "variableSymbol": "Variabilní symbol",
-    "bankInstructions": "Naskenujte QR kód v bankovní aplikaci nebo zadejte údaje manuálně. Po odeslání platby klikněte na „Ověřit platbu\".",
+    "bankInstructions": "Naskenujte QR kód v bankovní aplikaci nebo zadejte údaje ručně. Po odeslání platby klikněte na „Ověřit platbu“. Převod z jiné banky může dorazit až další pracovní den – ověří se i při příštím otevření této stránky.",
     "verifyPayment": "Ověřit platbu",
     "verifying": "Ověřuji…",
     "verifyWithCountdown": "Ověřit ({countdown}s)",

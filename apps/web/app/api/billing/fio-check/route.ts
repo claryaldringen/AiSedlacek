@@ -5,19 +5,35 @@ import {
   createTransaction,
   czkToTokens,
   getTokenBalance,
-  generateVariableSymbol,
+  ensureVariableSymbol,
 } from '@/lib/infrastructure/billing';
-import { rateLimit } from '@/lib/infrastructure/rate-limit';
-import { FIO_MIN_INTERVAL_MS, getFioTransactions } from '@/lib/infrastructure/fio-statement';
+import { rateLimit, releaseRateLimit } from '@/lib/infrastructure/rate-limit';
+import {
+  FIO_MIN_INTERVAL_MS,
+  getFioTransactions,
+  pragueDate,
+} from '@/lib/infrastructure/fio-statement';
+import { userBankPayments } from '@/lib/infrastructure/fio-payments';
+
+/** `TokenTransaction.amount` je Int (int4) – větší kredit nejde zapsat. */
+const MAX_LEDGER_AMOUNT = 2_147_483_647;
+
+function formatHalire(halire: number): string {
+  return halire % 100 === 0 ? String(halire / 100) : (halire / 100).toFixed(2);
+}
 
 /**
  * Ověření bankovního převodu: najde ve výpisu Fio příchozí platby
- * s variabilním symbolem uživatele a připíše za ně kredit (každý pohyb jednou –
+ * s variabilním symbolem uživatele a připíše za ně kredit (každý pokyn jednou –
  * `referenceId` = `fio-<ID pohybu>`).
  *
  * Výpis se bere přes /periods/ (pevné okno), ne /last/: /last/ posouvá zarážku
  * sdíleného tokenu, takže dotaz jednoho uživatele „přečetl“ a přeskočil platbu
  * jiného uživatele a ta se nikdy nepřipsala.
+ *
+ * Páruje se jen podle VS – účet proto musí sloužit jen k dobíjení kreditu
+ * (docs/deployment.md). Platby z doby před registrací uživatele se nepřipisují:
+ * VS mu tehdy nepatřil (překlep plátce, cizí platba).
  */
 export async function POST(): Promise<NextResponse> {
   const authResult = await getAuthenticatedUserId();
@@ -29,8 +45,9 @@ export async function POST(): Promise<NextResponse> {
     return NextResponse.json({ error: 'not_configured' }, { status: 503 });
   }
 
-  // Jeden uživatel nejvýš jedno ověření za 30 s (UI ukazuje odpočet).
-  const limit = rateLimit(`fio-check:${userId}`, 1, FIO_MIN_INTERVAL_MS);
+  // Jeden uživatel nejvýš jedno ověření za interval tokenu (UI ukazuje odpočet).
+  const limitKey = `fio-check:${userId}`;
+  const limit = rateLimit(limitKey, 1, FIO_MIN_INTERVAL_MS);
   if (!limit.ok) {
     return NextResponse.json(
       { error: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds },
@@ -38,21 +55,20 @@ export async function POST(): Promise<NextResponse> {
     );
   }
 
-  // Ensure user has a numeric variable symbol
-  let user = await prisma.user.findUnique({
+  const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { variableSymbol: true },
+    select: { variableSymbol: true, createdAt: true },
   });
-  if (!user?.variableSymbol) {
-    const vs = await generateVariableSymbol();
-    await prisma.user.update({ where: { id: userId }, data: { variableSymbol: vs } });
-    user = { variableSymbol: vs };
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  const variableSymbol = user.variableSymbol;
+  const variableSymbol = user.variableSymbol ?? (await ensureVariableSymbol(userId));
 
   const statement = await getFioTransactions(fioToken);
   if (!statement.ok) {
     if (statement.reason === 'rate_limited') {
+      // Banky se nikdo neptal – uživatelův pokus nepočítat, jinak by čekal dvakrát.
+      releaseRateLimit(limitKey, limit.windowId);
       return NextResponse.json(
         { error: 'rate_limited', retryAfterSeconds: statement.retryAfterSeconds },
         { status: 429 },
@@ -61,54 +77,87 @@ export async function POST(): Promise<NextResponse> {
     return NextResponse.json({ error: 'bank_unavailable' }, { status: 502 });
   }
 
-  const payments = statement.transactions.filter(
-    (tx) =>
-      tx.amount > 0 &&
-      tx.variableSymbol !== null &&
-      /^\d{1,10}$/.test(tx.variableSymbol) &&
-      Number(tx.variableSymbol) === variableSymbol,
-  );
-
-  // Kredit se počítá z korun – platbu v jiné měně (jiný účet, chybná konfigurace)
-  // nepřipisovat automaticky, jinak by se eura počítala jako koruny.
-  const czkPayments = payments.filter((tx) => {
-    if (tx.currency === 'CZK') return true;
-    console.warn(`[fio] Pohyb ${tx.id} v měně ${tx.currency ?? '?'} se automaticky nepřipisuje`);
-    return false;
-  });
+  const payments = userBankPayments(statement.transactions, variableSymbol);
+  const notBefore = pragueDate(user.createdAt.getTime());
 
   // createTransaction je idempotentní (u existujícího referenceId vrátí původní
   // záznam), takže by sám nerozlišil novou platbu od dříve připsané – „připsáno“
   // se proto počítá jen z plateb, které ještě v ledgeru nejsou.
-  const referenceIds = czkPayments.map((tx) => `fio-${tx.id}`);
-  const alreadyCredited = new Set(
-    referenceIds.length === 0
-      ? []
-      : (
-          await prisma.tokenTransaction.findMany({
-            where: { userId, referenceId: { in: referenceIds } },
-            select: { referenceId: true },
-          })
-        ).map((t) => t.referenceId),
-  );
+  const referenceIds = payments.flatMap((p) => p.referenceIds);
+  const creditedHalire = new Map<string, number>();
+  if (referenceIds.length > 0) {
+    const ledger = await prisma.tokenTransaction.findMany({
+      where: { userId, referenceId: { in: referenceIds } },
+      select: { referenceId: true, amountCzk: true },
+    });
+    for (const row of ledger) {
+      if (row.referenceId) creditedHalire.set(row.referenceId, row.amountCzk ?? 0);
+    }
+  }
 
   let credited = 0;
-  for (const tx of czkPayments) {
-    const referenceId = `fio-${tx.id}`;
-    if (alreadyCredited.has(referenceId)) continue;
+  let failed = 0;
+  for (const payment of payments) {
+    const ref = payment.referenceId;
+    const credits = payment.referenceIds.filter((r) => creditedHalire.has(r));
+    if (credits.length > 0) {
+      const already = credits.reduce((sum, r) => sum + (creditedHalire.get(r) ?? 0), 0);
+      if (already > payment.netHalire) {
+        // Storno nebo vrácení po připsání – kredit se automaticky neodebírá
+        // (zůstatek nesmí do minusu), jen se nahlásí k ručnímu řešení.
+        console.error(
+          `[fio] Platba ${ref} (uživatel ${userId}): připsáno ${formatHalire(already)} Kč, ` +
+            `na účtu po stornu ${formatHalire(payment.netHalire)} Kč – vyřešit ručně`,
+        );
+      }
+      continue;
+    }
+    if (payment.netHalire <= 0) continue; // stornovaná platba
 
-    const amountHalire = Math.round(tx.amount * 100);
-    await createTransaction({
-      userId,
-      type: 'topup_bank',
-      amount: czkToTokens(amountHalire),
-      amountCzk: amountHalire,
-      description: `Bankovní převod: ${tx.amount.toFixed(0)} Kč`,
-      referenceId,
-    });
-    credited++;
+    if (payment.currency !== 'CZK') {
+      // Kredit se počítá z korun – jinou měnu nepřipisovat, eura by se počítala jako koruny.
+      console.warn(
+        `[fio] Platba ${ref} v měně ${payment.currency ?? '?'} se automaticky nepřipisuje`,
+      );
+      continue;
+    }
+    if (!payment.date || payment.date < notBefore) {
+      console.warn(
+        `[fio] Platba ${ref} z ${payment.date ?? '?'} je starší než účet uživatele ${userId} ` +
+          `(${notBefore}) – nepřipisuje se automaticky`,
+      );
+      continue;
+    }
+
+    const tokens = czkToTokens(payment.netHalire);
+    if (!Number.isSafeInteger(tokens) || tokens > MAX_LEDGER_AMOUNT) {
+      console.error(
+        `[fio] Platba ${ref} (${formatHalire(payment.netHalire)} Kč, uživatel ${userId}) ` +
+          'přesahuje rozsah ledgeru – připsat ručně',
+      );
+      continue;
+    }
+
+    // Každá platba zvlášť: chyba jedné nesmí zablokovat připsání ostatních.
+    try {
+      await createTransaction({
+        userId,
+        type: 'topup_bank',
+        amount: tokens,
+        amountCzk: payment.netHalire,
+        description: `Bankovní převod: ${formatHalire(payment.netHalire)} Kč`,
+        referenceId: ref,
+      });
+      credited++;
+    } catch (err) {
+      failed++;
+      console.error(`[fio] Připsání platby ${ref} selhalo:`, err);
+    }
   }
 
   const balance = await getTokenBalance(userId);
+  if (failed > 0) {
+    return NextResponse.json({ error: 'credit_failed', credited, balance }, { status: 500 });
+  }
   return NextResponse.json({ credited, balance });
 }

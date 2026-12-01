@@ -284,7 +284,7 @@
     "enterAmount": "Enter amount",
     "accountNumber": "Account number",
     "variableSymbol": "Variable symbol",
-    "bankInstructions": "Scan the QR code in your banking app or enter the details manually. After sending the payment, click \"Verify payment\".",
+    "bankInstructions": "Scan the QR code in your banking app or enter the details manually. After sending the payment, click \"Verify payment\". A transfer from another bank may arrive on the next business day – it is also checked the next time you open this page.",
     "verifyPayment": "Verify payment",
     "verifying": "Verifying…",
     "verifyWithCountdown": "Verify ({countdown}s)",

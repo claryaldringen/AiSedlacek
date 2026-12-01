@@ -1,12 +1,12 @@
 'use client';
 
-import { useState, useEffect, useCallback, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { Link } from '@/i18n/navigation';
 import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/infrastructure/api-client';
-import { BANK_ACCOUNT, buildSpayd } from '@/lib/bank-transfer';
+import { BANK_ACCOUNT, MAX_QR_AMOUNT_CZK, buildSpayd } from '@/lib/bank-transfer';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -217,36 +217,60 @@ function BillingContent(): React.JSX.Element {
     }
   };
 
-  const handleFioCheck = async (): Promise<void> => {
-    setFioChecking(true);
-    setFioResult(null);
-    try {
-      const res = await apiFetch('/api/billing/fio-check', { method: 'POST' });
-      const data = (await res.json()) as FioCheckResponse;
+  /**
+   * Ověří převody ve výpisu Fio. Tiché ověření (při otevření stránky) nehlásí
+   * chyby ani prázdný výsledek – běžný převod z jiné banky dorazí třeba až další
+   * pracovní den a uživatel se pro kredit nemusí vracet ke tlačítku.
+   */
+  const runFioCheck = useCallback(
+    async (silent: boolean): Promise<void> => {
+      setFioChecking(true);
+      if (!silent) setFioResult(null);
+      try {
+        const res = await apiFetch('/api/billing/fio-check', { method: 'POST' });
+        const data = (await res.json()) as FioCheckResponse;
 
-      if (res.status === 429 && data.retryAfterSeconds) {
-        setFioCountdown(data.retryAfterSeconds);
-        return;
-      }
-      if (!res.ok) {
-        // Server vrací jen kódy chyb – text je vždy v jazyce UI.
-        setBanner({
-          type: 'cancelled',
-          message: res.status === 502 ? t('bankUnavailable') : t('verificationError'),
-        });
-        return;
-      }
+        if (res.status === 429 && data.retryAfterSeconds) {
+          if (!silent) setFioCountdown(data.retryAfterSeconds);
+          return;
+        }
+        if (!res.ok) {
+          // Část plateb se mohla připsat i při chybě (credit_failed) – obnovit zůstatek.
+          void loadBalance();
+          if (!silent) {
+            // Server vrací jen kódy chyb – text je vždy v jazyce UI.
+            setBanner({
+              type: 'cancelled',
+              message: res.status === 502 ? t('bankUnavailable') : t('verificationError'),
+            });
+          }
+          return;
+        }
 
-      setFioResult({ credited: data.credited, balance: data.balance });
-      setBalance(data.balance);
-      // Reload transactions
-      void loadBalance();
-    } catch {
-      setBanner({ type: 'cancelled', message: t('serverError') });
-    } finally {
-      setFioChecking(false);
-    }
-  };
+        if (!silent || data.credited > 0) {
+          setFioResult({ credited: data.credited, balance: data.balance });
+        }
+        setBalance(data.balance);
+        // Reload transactions
+        void loadBalance();
+      } catch {
+        if (!silent) setBanner({ type: 'cancelled', message: t('serverError') });
+      } finally {
+        setFioChecking(false);
+      }
+    },
+    [loadBalance, t],
+  );
+
+  const handleFioCheck = (): Promise<void> => runFioCheck(false);
+
+  // Při otevření stránky ověřit převody samy (jednou za návštěvu).
+  const autoFioCheckDone = useRef(false);
+  useEffect(() => {
+    if (!fioEnabled || autoFioCheckDone.current) return;
+    autoFioCheckDone.current = true;
+    void runFioCheck(true);
+  }, [fioEnabled, runFioCheck]);
 
   // ---------------------------------------------------------------------------
   // Helpers
@@ -543,6 +567,7 @@ function BillingContent(): React.JSX.Element {
                       id="fio-amount"
                       type="number"
                       min={1}
+                      max={MAX_QR_AMOUNT_CZK}
                       value={fioAmount}
                       onChange={(e) => setFioAmount(e.target.value)}
                       className="w-24 rounded-lg border border-slate-200 px-2 py-1 text-center text-sm text-slate-700 outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400"

@@ -5,32 +5,56 @@
  * - Adresa `https://fioapi.fio.cz/v1/rest/…` – původní `www.fio.cz/ib_api/` Fio
  *   30. 11. 2024 vypnul (přesměrovává na úvodní stránku).
  * - Jeden token smí udělat jediný dotaz za 30 s, jinak Fio vrátí 409. Limit platí
- *   pro token, tedy pro všechny uživatele dohromady – proto se výpis drží 30 s
- *   v paměti a souběžná ověření sdílejí jeden rozpracovaný dotaz.
+ *   pro token, tedy pro všechny uživatele dohromady – proto se výpis drží v paměti
+ *   a souběžná ověření sdílejí jeden rozpracovaný dotaz.
+ * - Data starší 90 dní vyžadují silnou autorizaci, jinak Fio vrátí 422.
  * - HTTP 500 podle dokumentace znamená neexistující nebo neaktivní token.
+ * - Data pohybů jsou v pražském čase – v něm se počítá i okno dotazu.
  *
  * Stav je per-process (web běží jako jedna instance – stejně jako `rate-limit.ts`).
  * URL obsahuje token, proto se nikdy neloguje.
  */
 
 const FIO_API_BASE = 'https://fioapi.fio.cz/v1/rest';
-/** Nejkratší interval mezi dotazy na jeden token (Fio jinak vrátí 409). */
-export const FIO_MIN_INTERVAL_MS = 30_000;
+/**
+ * Nejkratší interval mezi dotazy na jeden token: limit Fio je 30 s, rezerva
+ * pokrývá rozdíl latencí (čas se měří před odesláním, Fio ho měří u sebe).
+ */
+export const FIO_MIN_INTERVAL_MS = 32_000;
 /** Neplatný token Fio nechá viset – bez timeoutu by request čekal minuty. */
 const FIO_TIMEOUT_MS = 20_000;
-/** Okno, ve kterém se hledají platby (/periods/ neposouvá zarážku účtu). */
-export const FIO_LOOKBACK_DAYS = 90;
+/**
+ * Okno, ve kterém se hledají platby (/periods/ neposouvá zarážku účtu).
+ * S rezervou pod 90 dny, za kterými Fio bez silné autorizace vrací 422.
+ */
+export const FIO_LOOKBACK_DAYS = 85;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const PRAGUE_DATE = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Prague',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** Datum `rrrr-mm-dd` v pražském čase (Fio datuje pohyby českým dnem). */
+export function pragueDate(ms: number): string {
+  return PRAGUE_DATE.format(ms);
+}
 
 export interface FioTransaction {
   /** ID pohybu (column22) – jedinečné, slouží k idempotenci připsání. */
   id: string;
-  /** Objem (column1) v měně účtu; příchozí platba je kladná. */
+  /** Objem (column1) v měně účtu; příchozí platba je kladná, storno záporné. */
   amount: number;
   /** Měna (column14). */
   currency: string | null;
   /** Variabilní symbol (column5), pokud ho platba má. */
   variableSymbol: string | null;
+  /** Datum pohybu (column0) jako `rrrr-mm-dd`. */
+  date: string | null;
+  /** ID pokynu (column17) – platba a její storno ho mají společné. */
+  orderId: string | null;
 }
 
 export type FioStatementResult =
@@ -55,14 +79,10 @@ function rateLimited(waitMs: number): FioStatementResult {
   };
 }
 
-function isoDate(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
 /**
- * Pohyby za posledních {@link FIO_LOOKBACK_DAYS} dní. Do 30 s od posledního
- * úspěšného dotazu vrací výpis z paměti; dokud nelze zeptat se znovu (po chybě
- * nebo po 409), vrací `rate_limited` s dobou čekání.
+ * Pohyby za posledních {@link FIO_LOOKBACK_DAYS} dní. Do {@link FIO_MIN_INTERVAL_MS}
+ * od posledního úspěšného dotazu vrací výpis z paměti; dokud se nelze zeptat znovu
+ * (po chybě nebo po 409), vrací `rate_limited` s dobou čekání.
  */
 export function getFioTransactions(token: string, deps: FioDeps = {}): Promise<FioStatementResult> {
   if (inFlight) return inFlight;
@@ -91,8 +111,8 @@ async function fetchStatement(
   fetchImpl: typeof fetch,
   now: () => number,
 ): Promise<FioStatementResult> {
-  const from = isoDate(startedAt - FIO_LOOKBACK_DAYS * DAY_MS);
-  const to = isoDate(startedAt);
+  const from = pragueDate(startedAt - FIO_LOOKBACK_DAYS * DAY_MS);
+  const to = pragueDate(startedAt);
   const url = `${FIO_API_BASE}/periods/${encodeURIComponent(token)}/${from}/${to}/transactions.json`;
 
   let res: Response;
@@ -117,8 +137,11 @@ async function fetchStatement(
     return rateLimited(FIO_MIN_INTERVAL_MS);
   }
   if (!res.ok) {
-    const hint = res.status === 500 ? ' – podle dokumentace neplatný nebo neaktivní token' : '';
-    console.error(`[fio] Fio API vrátilo HTTP ${res.status}${hint}`);
+    const hints: Record<number, string> = {
+      422: ' – okno dotazu sahá za 90 dní (data vyžadují silnou autorizaci)',
+      500: ' – podle dokumentace neplatný nebo neaktivní token',
+    };
+    console.error(`[fio] Fio API vrátilo HTTP ${res.status}${hints[res.status] ?? ''}`);
     return { ok: false, reason: 'unavailable' };
   }
 
@@ -135,6 +158,22 @@ async function fetchStatement(
   return { ok: true, transactions };
 }
 
+function optionalText(value: unknown): string | null {
+  return typeof value === 'string' || typeof value === 'number'
+    ? String(value).trim() || null
+    : null;
+}
+
+/** Datum pohybu: dokumentace uvádí `2012-07-27+02:00`, starší příklad epoch ms. */
+function parseFioDate(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return pragueDate(value);
+  if (typeof value === 'string') {
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(value.trim());
+    return match ? match[1]! : null;
+  }
+  return null;
+}
+
 /** Vytáhne z JSON výpisu Fio jen potřebné sloupce; neúplné pohyby přeskočí. */
 export function parseFioTransactions(data: unknown): FioTransaction[] {
   const list = (data as { accountStatement?: { transactionList?: { transaction?: unknown } } })
@@ -149,16 +188,16 @@ export function parseFioTransactions(data: unknown): FioTransaction[] {
 
     const id = column(22);
     const amount = column(1);
-    const currency = column(14);
-    const vs = column(5);
     if ((typeof id !== 'string' && typeof id !== 'number') || typeof amount !== 'number') continue;
+    if (!Number.isFinite(amount)) continue;
 
     result.push({
       id: String(id),
       amount,
-      currency: typeof currency === 'string' ? currency.trim() : null,
-      variableSymbol:
-        typeof vs === 'string' || typeof vs === 'number' ? String(vs).trim() || null : null,
+      currency: optionalText(column(14)),
+      variableSymbol: optionalText(column(5)),
+      date: parseFioDate(column(0)),
+      orderId: optionalText(column(17)),
     });
   }
   return result;

@@ -11,8 +11,12 @@ export const BANK_ACCOUNT = {
   bic: 'FIOBCZPP',
 } as const;
 
-/** Nejvyšší částka QR Platby – pole AM má nejvýš 10 znaků včetně „.00“. */
-export const MAX_QR_AMOUNT_CZK = 9_999_999;
+/**
+ * Nejvyšší částka v QR Platbě. Kredit za převod se zapisuje do Int sloupce
+ * ledgeru (při 20 000 kreditech za 1 Kč přeteče nad ~107 000 Kč) – větší
+ * převod se automaticky nepřipíše a řeší se ručně.
+ */
+export const MAX_QR_AMOUNT_CZK = 100_000;
 /** Variabilní symbol má nejvýš 10 číslic. */
 const MAX_VARIABLE_SYMBOL = 9_999_999_999;
 /** Pole MSG (zpráva pro příjemce) má podle normy nejvýš 60 znaků. */
