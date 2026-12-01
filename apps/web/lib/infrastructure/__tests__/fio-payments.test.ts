@@ -55,6 +55,7 @@ describe('userBankPayments', () => {
         referenceId: 'fio-1',
         referenceIds: ['fio-1'],
         netHalire: 20_000,
+        maxIncomingHalire: 20_000,
         currency: 'CZK',
         date: '2026-11-20',
         mixedVariableSymbols: false,
@@ -63,6 +64,7 @@ describe('userBankPayments', () => {
         referenceId: 'fio-5',
         referenceIds: ['fio-5'],
         netHalire: 4_000,
+        maxIncomingHalire: 4_000,
         currency: 'EUR',
         date: '2026-11-21',
         mixedVariableSymbols: false,
@@ -98,6 +100,7 @@ describe('userBankPayments', () => {
         referenceId: 'fio-pokyn-P2',
         referenceIds: ['fio-pokyn-P2', 'fio-20', 'fio-21'],
         netHalire: 50_000,
+        maxIncomingHalire: 50_000,
       }),
     ]);
   });

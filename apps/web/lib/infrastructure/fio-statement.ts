@@ -43,7 +43,7 @@ export function pragueDate(ms: number): string {
 }
 
 export interface FioTransaction {
-  /** ID pohybu (column22) – jedinečné, slouží k idempotenci připsání. */
+  /** ID pohybu (column22) – jedinečné; klíč platby bez ID pokynu (`fio-<ID pohybu>`). */
   id: string;
   /** Objem (column1) v měně účtu; příchozí platba je kladná, storno záporné. */
   amount: number;

@@ -25,7 +25,7 @@ function formatHalire(halire: number): string {
 /**
  * Ověření bankovního převodu: najde ve výpisu Fio příchozí platby
  * s variabilním symbolem uživatele a připíše za ně kredit (každý pokyn jednou –
- * `referenceId` = `fio-<ID pohybu>`).
+ * `referenceId` = `fio-pokyn-<ID pokynu>`, u pohybu bez pokynu `fio-<ID pohybu>`).
  *
  * Výpis se bere přes /periods/ (pevné okno), ne /last/: /last/ posouvá zarážku
  * sdíleného tokenu, takže dotaz jednoho uživatele „přečetl“ a přeskočil platbu
@@ -99,22 +99,33 @@ export async function POST(): Promise<NextResponse> {
   let failed = 0;
   for (const payment of payments) {
     const ref = payment.referenceId;
+    // Víc příchozích pohybů jednoho pokynu = duplicitní zaúčtování, které Fio
+    // stornuje – připsat nejvýš jeden pohyb, ať se kredit nepřipíše dvakrát.
+    const creditable = Math.min(payment.netHalire, payment.maxIncomingHalire);
     const credits = payment.referenceIds.filter((r) => creditedHalire.has(r));
     if (credits.length > 0) {
       const already = credits.reduce((sum, r) => sum + (creditedHalire.get(r) ?? 0), 0);
-      if (already !== payment.netHalire) {
-        // Storno po připsání (kredit se automaticky neodebírá – zůstatek nesmí do
-        // minusu), nebo další pohyb už připsaného pokynu – obojí k ručnímu řešení.
-        reportOnce(`${userId}:${ref}:${already}:${payment.netHalire}`, () =>
+      if (already !== creditable) {
+        // Typicky storno po připsání – kredit se automaticky neodebírá (zůstatek
+        // nesmí do minusu). Na okraji okna výpisu může jít i o neúplný pokyn.
+        reportOnce(`${userId}:${ref}:${already}:${creditable}`, () =>
           console.error(
             `[fio] Platba ${ref} (uživatel ${userId}): připsáno ${formatHalire(already)} Kč, ` +
-              `na účtu ${formatHalire(payment.netHalire)} Kč – vyřešit ručně`,
+              `podle výpisu ${formatHalire(creditable)} Kč – ověřit ve výpisu Fio a vyřešit ručně`,
           ),
         );
       }
       continue;
     }
-    if (payment.netHalire <= 0) continue; // stornovaná platba
+    if (creditable <= 0) continue; // stornovaná platba
+    if (payment.netHalire > payment.maxIncomingHalire) {
+      reportOnce(`${userId}:${ref}:duplicate`, () =>
+        console.warn(
+          `[fio] Platba ${ref} má víc příchozích pohybů (pravděpodobně duplicitní zaúčtování, ` +
+            `které Fio stornuje) – připisuje se ${formatHalire(creditable)} Kč`,
+        ),
+      );
+    }
 
     if (payment.mixedVariableSymbols) {
       // Pokyn obsahuje i příchozí platbu s cizím VS – celý součet uživateli nepatří.
@@ -145,11 +156,11 @@ export async function POST(): Promise<NextResponse> {
       continue;
     }
 
-    const tokens = czkToTokens(payment.netHalire);
+    const tokens = czkToTokens(creditable);
     if (!Number.isSafeInteger(tokens) || tokens > MAX_LEDGER_AMOUNT) {
       reportOnce(`${userId}:${ref}:overflow`, () =>
         console.error(
-          `[fio] Platba ${ref} (${formatHalire(payment.netHalire)} Kč, uživatel ${userId}) ` +
+          `[fio] Platba ${ref} (${formatHalire(creditable)} Kč, uživatel ${userId}) ` +
             'přesahuje rozsah ledgeru – připsat ručně',
         ),
       );
@@ -162,8 +173,8 @@ export async function POST(): Promise<NextResponse> {
         userId,
         type: 'topup_bank',
         amount: tokens,
-        amountCzk: payment.netHalire,
-        description: `Bankovní převod: ${formatHalire(payment.netHalire)} Kč`,
+        amountCzk: creditable,
+        description: `Bankovní převod: ${formatHalire(creditable)} Kč`,
         referenceId: ref,
       });
       credited++;

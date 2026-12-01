@@ -205,15 +205,46 @@ describe('POST /api/billing/fio-check', () => {
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('vyřešit ručně'));
   });
 
-  it('další pohyb už připsaného pokynu nepřipíše, ale nahlásí', async () => {
+  it('duplicitní zaúčtování připíše jen jednou a upozorní, že čeká na storno', async () => {
     statement([
       tx('20', 500, '123456', { orderId: 'P' }),
       tx('21', 500, '123456', { orderId: 'P' }),
     ]);
+
+    expect((await check()).body).toEqual(ok(1));
+    expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({
+      referenceId: 'fio-pokyn-P',
+      amountCzk: 50_000,
+      description: 'Bankovní převod: 500 Kč',
+    });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('duplicitní zaúčtování'));
+  });
+
+  it('duplicita ani její storno u už připsané platby nic nepřipíše ani nehlásí', async () => {
     mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-pokyn-P', amountCzk: 50_000 }]);
 
+    statement([
+      tx('20', 500, '123456', { orderId: 'P' }),
+      tx('21', 500, '123456', { orderId: 'P' }),
+    ]);
     expect((await check()).body).toEqual(ok(0));
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('vyřešit ručně'));
+
+    statement([
+      tx('20', 500, '123456', { orderId: 'P' }),
+      tx('21', 500, '123456', { orderId: 'P' }),
+      tx('22', -500, null, { orderId: 'P' }),
+    ]);
+    expect((await check()).body).toEqual(ok(0));
+
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('příchozí platba s poplatkem v témže pokynu připíše čistou částku', async () => {
+    statement([tx('30', 1000, '123456', { orderId: 'F' }), tx('31', -30, null, { orderId: 'F' })]);
+
+    expect((await check()).body).toEqual(ok(1));
+    expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({ amountCzk: 97_000 });
   });
 
   it('pokyn s pohyby s cizím VS nepřipíše a nahlásí', async () => {

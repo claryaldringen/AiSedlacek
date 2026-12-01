@@ -12,6 +12,12 @@ export interface UserBankPayment {
   referenceIds: string[];
   /** Čistý součet pokynu v haléřích (příchozí platby − storna). */
   netHalire: number;
+  /**
+   * Největší jednotlivý příchozí pohyb pokynu v haléřích. Víc příchozích pohybů
+   * jednoho pokynu je podle Fio duplicitní zaúčtování, které banka stornuje –
+   * připsat se smí nejvýš tohle.
+   */
+  maxIncomingHalire: number;
   /** Měna, pokud ji mají všechny pohyby pokynu stejnou; jinak null. */
   currency: string | null;
   /** Datum prvního příchozího pohybu (`rrrr-mm-dd`). */
@@ -61,6 +67,7 @@ export function userBankPayments(
       referenceId: key,
       referenceIds: [...new Set([key, ...incoming.map((tx) => `fio-${tx.id}`)])],
       netHalire: group.reduce((sum, tx) => sum + Math.round(tx.amount * 100), 0),
+      maxIncomingHalire: Math.max(...incoming.map((tx) => Math.round(tx.amount * 100))),
       currency: currencies.size === 1 ? first.currency : null,
       date: first.date,
       mixedVariableSymbols: incoming.some(

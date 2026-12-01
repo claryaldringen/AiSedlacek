@@ -234,7 +234,7 @@ function BillingContent(): React.JSX.Element {
         const data = (await res.json()) as FioCheckResponse;
 
         if (res.status === 429 && data.retryAfterSeconds) {
-          if (!silent) setFioCountdown(data.retryAfterSeconds);
+          setFioCountdown(data.retryAfterSeconds);
           return;
         }
         if (!res.ok) {
