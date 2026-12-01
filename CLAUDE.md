@@ -26,7 +26,7 @@ Jazyky překladu: `cs`, `en`, `de`, `fr`, `la` (`TRANSLATION_LANGUAGES` v `packa
 - **LLM:** Claude API – modely v `packages/shared/src/models.ts` (`OCR_MODEL` = Opus 5.5 s `effort: medium` a serverovým fallbackem při odmítnutí,
   `TEXT_MODEL` = Sonnet 4.6 pro retranslaci, chat, kontexty, metadata)
 - **Obrázky:** Sharp (validace formátu z obsahu, náhledy, příprava pro API), soubory na lokálním disku (`UPLOAD_DIR`)
-- **Billing:** append-only ledger `TokenTransaction`, Stripe Checkout + webhook, Fio (převod s VS), QR platby. Ceník v `packages/shared/src/pricing.ts` – účtuje se skutečný náklad API podle modelu (vstup/výstup zvlášť) × marže; UI počítá stejnou funkcí. Zůstatek nikdy nejde do minusu: před každým voláním LLM se atomicky rezervuje maximální cena (`CreditHold`), po volání se odečte skutečná spotřeba a zbytek se vrátí
+- **Billing:** append-only ledger `TokenTransaction`, Stripe Checkout + webhook, Fio (převod s VS, česká QR Platba se kreslí v prohlížeči – `apps/web/lib/bank-transfer.ts`). Ceník v `packages/shared/src/pricing.ts` – účtuje se skutečný náklad API podle modelu (vstup/výstup zvlášť) × marže; UI počítá stejnou funkcí. Zůstatek nikdy nejde do minusu: před každým voláním LLM se atomicky rezervuje maximální cena (`CreditHold`), po volání se odečte skutečná spotřeba a zbytek se vrátí
 - **E-maily:** Resend (bez `RESEND_API_KEY` jen konzolový výpis – v produkci nutné nastavit)
 - **Deployment:** Hetzner VPS (sdílený s dalšími aplikacemi), PM2 + Caddy – viz [docs/deployment.md](docs/deployment.md)
 
@@ -119,7 +119,7 @@ v `lib/infrastructure/authz.ts`, u stránek/dokumentů přes `page.userId`).
 | pages | `GET/upload`, `upload-url` (CLI), `import-url`, `prefetch`, `discover-urls`, `detect-blank`, `search`, `[id]` (GET/PATCH/DELETE), `[id]/result` (agentní OCR), `process` (POST/GET), `process/status`, `process/cancel`, `process/interrupted` |
 | documents | `[id]` (GET/PATCH/DELETE), `[id]/retranslate`, `[id]/reparse`, `[id]/versions`, `[id]/chat` (SSE) |
 | collections | `GET` (`?workspaceId=` povinné)/`POST`, `[id]`, `[id]/generate-context`, `[id]/fetch-context`, `[id]/translate-context`, `[id]/fix-document-contexts`, `[id]/extract-metadata` |
-| billing | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check`, `qr` |
+| billing | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check` (Fio API, výpis sdílený 32 s) |
 | ostatní | `workspaces`, `workspaces/[id]`, `workspaces/[id]/items`, `workspaces/[id]/members/[userId]` (DELETE – odebrání člena / opuštění), `workspaces/[id]/invite-code` (POST – nový kód), `workspaces/join`, `public/[slug]`, `user/locale`, `prompts`, `images/[...path]` (legacy URL) |
 
 Uploady servíruje v produkci přímo Caddy na `/uploads/*` (viz [docs/caddy-uploads.md](docs/caddy-uploads.md)).

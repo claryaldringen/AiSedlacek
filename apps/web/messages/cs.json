@@ -282,9 +282,10 @@
     "amount": "Částka:",
     "qrPayment": "QR platba",
     "enterAmount": "Zadejte částku",
+    "amountTooHigh": "Jedním převodem nejvýš {max} Kč",
     "accountNumber": "Číslo účtu",
     "variableSymbol": "Variabilní symbol",
-    "bankInstructions": "Naskenujte QR kód v bankovní aplikaci nebo zadejte údaje manuálně. Po odeslání platby klikněte na „Ověřit platbu\".",
+    "bankInstructions": "Naskenujte QR kód v bankovní aplikaci nebo zadejte údaje ručně. Po odeslání platby klikněte na „Ověřit platbu“. Převod z jiné banky může dorazit až další pracovní den – ověří se i při příštím otevření této stránky.",
     "verifyPayment": "Ověřit platbu",
     "verifying": "Ověřuji…",
     "verifyWithCountdown": "Ověřit ({countdown}s)",
@@ -305,6 +306,8 @@
     "checkoutError": "Chyba při vytváření platby",
     "serverError": "Chyba při komunikaci se serverem",
     "verificationError": "Chyba při ověřování platby",
+    "qrMessage": "Dobití tokenů AI Sedláček",
+    "bankUnavailable": "Banka teď neodpovídá. Zkuste to prosím za chvíli.",
     "topUpTokens": "Dobít tokeny"
   },
   "errors": {

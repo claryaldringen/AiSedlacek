@@ -1,6 +1,6 @@
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { prisma } from '@/lib/infrastructure/db';
-import { getCreditState, generateVariableSymbol, czkToTokens } from '@/lib/infrastructure/billing';
+import { getCreditState, ensureVariableSymbol, czkToTokens } from '@/lib/infrastructure/billing';
 
 export async function GET(): Promise<Response> {
   const authResult = await getAuthenticatedUserId();
@@ -11,21 +11,7 @@ export async function GET(): Promise<Response> {
   // nové akce můžou čerpat jen `available`.
   const { balance, reserved, available } = await getCreditState(userId);
 
-  // Ensure user has a numeric variable symbol
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { variableSymbol: true },
-  });
-
-  let variableSymbol = user?.variableSymbol ?? null;
-
-  if (variableSymbol === null) {
-    variableSymbol = await generateVariableSymbol();
-    await prisma.user.update({
-      where: { id: userId },
-      data: { variableSymbol },
-    });
-  }
+  const variableSymbol = await ensureVariableSymbol(userId);
 
   const transactions = await prisma.tokenTransaction.findMany({
     where: { userId },

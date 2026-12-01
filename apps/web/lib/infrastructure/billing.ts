@@ -9,6 +9,6 @@ export {
   runBilledCall,
   InsufficientCreditError,
   czkToTokens,
-  generateVariableSymbol,
+  ensureVariableSymbol,
 } from '@ai-sedlacek/db/billing';
 export type { CreditCharge, CreditHoldHandle } from '@ai-sedlacek/db/billing';

@@ -282,9 +282,10 @@
     "amount": "Amount:",
     "qrPayment": "QR payment",
     "enterAmount": "Enter amount",
+    "amountTooHigh": "At most CZK {max} per transfer",
     "accountNumber": "Account number",
     "variableSymbol": "Variable symbol",
-    "bankInstructions": "Scan the QR code in your banking app or enter the details manually. After sending the payment, click \"Verify payment\".",
+    "bankInstructions": "Scan the QR code in your banking app or enter the details manually. After sending the payment, click \"Verify payment\". A transfer from another bank may arrive on the next business day – it is also checked the next time you open this page.",
     "verifyPayment": "Verify payment",
     "verifying": "Verifying…",
     "verifyWithCountdown": "Verify ({countdown}s)",
@@ -305,6 +306,8 @@
     "checkoutError": "Error creating payment",
     "serverError": "Error communicating with server",
     "verificationError": "Error verifying payment",
+    "qrMessage": "AI Sedlacek token top-up",
+    "bankUnavailable": "The bank is not responding right now. Please try again in a moment.",
     "topUpTokens": "Top up tokens"
   },
   "errors": {
