@@ -13,7 +13,7 @@ import {
   getFioTransactions,
   pragueDate,
 } from '@/lib/infrastructure/fio-statement';
-import { userBankPayments } from '@/lib/infrastructure/fio-payments';
+import { reportOnce, userBankPayments } from '@/lib/infrastructure/fio-payments';
 
 /** `TokenTransaction.amount` je Int (int4) – větší kredit nejde zapsat. */
 const MAX_LEDGER_AMOUNT = 2_147_483_647;
@@ -102,38 +102,56 @@ export async function POST(): Promise<NextResponse> {
     const credits = payment.referenceIds.filter((r) => creditedHalire.has(r));
     if (credits.length > 0) {
       const already = credits.reduce((sum, r) => sum + (creditedHalire.get(r) ?? 0), 0);
-      if (already > payment.netHalire) {
-        // Storno nebo vrácení po připsání – kredit se automaticky neodebírá
-        // (zůstatek nesmí do minusu), jen se nahlásí k ručnímu řešení.
-        console.error(
-          `[fio] Platba ${ref} (uživatel ${userId}): připsáno ${formatHalire(already)} Kč, ` +
-            `na účtu po stornu ${formatHalire(payment.netHalire)} Kč – vyřešit ručně`,
+      if (already !== payment.netHalire) {
+        // Storno po připsání (kredit se automaticky neodebírá – zůstatek nesmí do
+        // minusu), nebo další pohyb už připsaného pokynu – obojí k ručnímu řešení.
+        reportOnce(`${userId}:${ref}:${already}:${payment.netHalire}`, () =>
+          console.error(
+            `[fio] Platba ${ref} (uživatel ${userId}): připsáno ${formatHalire(already)} Kč, ` +
+              `na účtu ${formatHalire(payment.netHalire)} Kč – vyřešit ručně`,
+          ),
         );
       }
       continue;
     }
     if (payment.netHalire <= 0) continue; // stornovaná platba
 
+    if (payment.mixedVariableSymbols) {
+      // Pokyn obsahuje i příchozí platbu s cizím VS – celý součet uživateli nepatří.
+      reportOnce(`${userId}:${ref}:mixed`, () =>
+        console.error(
+          `[fio] Platba ${ref} obsahuje pohyby s různými VS (uživatel ${userId}) – vyřešit ručně`,
+        ),
+      );
+      continue;
+    }
+
     if (payment.currency !== 'CZK') {
       // Kredit se počítá z korun – jinou měnu nepřipisovat, eura by se počítala jako koruny.
-      console.warn(
-        `[fio] Platba ${ref} v měně ${payment.currency ?? '?'} se automaticky nepřipisuje`,
+      reportOnce(`${userId}:${ref}:currency`, () =>
+        console.warn(
+          `[fio] Platba ${ref} v měně ${payment.currency ?? '?'} se automaticky nepřipisuje`,
+        ),
       );
       continue;
     }
     if (!payment.date || payment.date < notBefore) {
-      console.warn(
-        `[fio] Platba ${ref} z ${payment.date ?? '?'} je starší než účet uživatele ${userId} ` +
-          `(${notBefore}) – nepřipisuje se automaticky`,
+      reportOnce(`${userId}:${ref}:date`, () =>
+        console.warn(
+          `[fio] Platba ${ref} z ${payment.date ?? '?'} je starší než účet uživatele ${userId} ` +
+            `(${notBefore}) – nepřipisuje se automaticky`,
+        ),
       );
       continue;
     }
 
     const tokens = czkToTokens(payment.netHalire);
     if (!Number.isSafeInteger(tokens) || tokens > MAX_LEDGER_AMOUNT) {
-      console.error(
-        `[fio] Platba ${ref} (${formatHalire(payment.netHalire)} Kč, uživatel ${userId}) ` +
-          'přesahuje rozsah ledgeru – připsat ručně',
+      reportOnce(`${userId}:${ref}:overflow`, () =>
+        console.error(
+          `[fio] Platba ${ref} (${formatHalire(payment.netHalire)} Kč, uživatel ${userId}) ` +
+            'přesahuje rozsah ledgeru – připsat ručně',
+        ),
       );
       continue;
     }
@@ -159,5 +177,7 @@ export async function POST(): Promise<NextResponse> {
   if (failed > 0) {
     return NextResponse.json({ error: 'credit_failed', credited, balance }, { status: 500 });
   }
-  return NextResponse.json({ credited, balance });
+  // Další ověření tohoto uživatele projde až po intervalu – UI podle toho ukáže odpočet.
+  const nextCheckInSeconds = Math.ceil(FIO_MIN_INTERVAL_MS / 1000);
+  return NextResponse.json({ credited, balance, nextCheckInSeconds });
 }

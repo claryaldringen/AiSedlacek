@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { isVariableSymbolOf, userBankPayments } from '../fio-payments';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import {
+  isVariableSymbolOf,
+  reportOnce,
+  resetFioReportsForTests,
+  userBankPayments,
+} from '../fio-payments';
 import type { FioTransaction } from '../fio-statement';
 
 function tx(
@@ -52,6 +57,7 @@ describe('userBankPayments', () => {
         netHalire: 20_000,
         currency: 'CZK',
         date: '2026-11-20',
+        mixedVariableSymbols: false,
       },
       {
         referenceId: 'fio-5',
@@ -59,6 +65,7 @@ describe('userBankPayments', () => {
         netHalire: 4_000,
         currency: 'EUR',
         date: '2026-11-21',
+        mixedVariableSymbols: false,
       },
     ]);
   });
@@ -69,11 +76,15 @@ describe('userBankPayments', () => {
       123456,
     );
     expect(payments).toEqual([
-      expect.objectContaining({ referenceId: 'fio-10', referenceIds: ['fio-10'], netHalire: 0 }),
+      expect.objectContaining({
+        referenceId: 'fio-pokyn-P1',
+        referenceIds: ['fio-pokyn-P1', 'fio-10'],
+        netHalire: 0,
+      }),
     ]);
   });
 
-  it('opakované zaúčtování jednoho pokynu je jedna platba pod ID prvního pohybu', () => {
+  it('pohyby jednoho pokynu jsou jedna platba s klíčem podle pokynu', () => {
     const payments = userBankPayments(
       [
         tx('21', 500, '123456', { orderId: 'P2' }),
@@ -84,11 +95,24 @@ describe('userBankPayments', () => {
     );
     expect(payments).toEqual([
       expect.objectContaining({
-        referenceId: 'fio-20',
-        referenceIds: ['fio-20', 'fio-21'],
+        referenceId: 'fio-pokyn-P2',
+        referenceIds: ['fio-pokyn-P2', 'fio-20', 'fio-21'],
         netHalire: 50_000,
       }),
     ]);
+  });
+
+  it('klíč platby se nezmění, když starší pohyby pokynu vypadnou z okna výpisu', () => {
+    const full = userBankPayments(
+      [
+        tx('20', 500, '123456', { orderId: 'P' }),
+        tx('21', -500, null, { orderId: 'P' }),
+        tx('22', 500, '123456', { orderId: 'P' }),
+      ],
+      123456,
+    );
+    const shifted = userBankPayments([tx('22', 500, '123456', { orderId: 'P' })], 123456);
+    expect(shifted[0]!.referenceId).toBe(full[0]!.referenceId);
   });
 
   it('dvě platby s různými pokyny jsou dvě platby', () => {
@@ -96,7 +120,15 @@ describe('userBankPayments', () => {
       [tx('1', 100, '123456', { orderId: 'A' }), tx('2', 100, '123456', { orderId: 'B' })],
       123456,
     );
-    expect(payments.map((p) => p.referenceId)).toEqual(['fio-1', 'fio-2']);
+    expect(payments.map((p) => p.referenceId)).toEqual(['fio-pokyn-A', 'fio-pokyn-B']);
+  });
+
+  it('pokyn s příchozím pohybem s cizím VS označí jako smíšený', () => {
+    const [payment] = userBankPayments(
+      [tx('1', 1000, '123456', { orderId: 'M' }), tx('2', 5000, '654321', { orderId: 'M' })],
+      123456,
+    );
+    expect(payment).toMatchObject({ mixedVariableSymbols: true, netHalire: 600_000 });
   });
 
   it('haléře sčítá přesně a smíšenou měnu pokynu nehlásí jako CZK', () => {
@@ -108,6 +140,18 @@ describe('userBankPayments', () => {
       ],
       123456,
     );
-    expect(payment).toMatchObject({ netHalire: 130, currency: null });
+    expect(payment).toMatchObject({ netHalire: 130, currency: null, mixedVariableSymbols: false });
+  });
+});
+
+describe('reportOnce', () => {
+  beforeEach(() => resetFioReportsForTests());
+
+  it('stejný případ zaloguje jen jednou', () => {
+    const log = vi.fn();
+    reportOnce('a', log);
+    reportOnce('a', log);
+    reportOnce('b', log);
+    expect(log).toHaveBeenCalledTimes(2);
   });
 });

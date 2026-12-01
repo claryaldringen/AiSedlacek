@@ -282,6 +282,7 @@
     "amount": "Částka:",
     "qrPayment": "QR platba",
     "enterAmount": "Zadejte částku",
+    "amountTooHigh": "Jedním převodem nejvýš {max} Kč",
     "accountNumber": "Číslo účtu",
     "variableSymbol": "Variabilní symbol",
     "bankInstructions": "Naskenujte QR kód v bankovní aplikaci nebo zadejte údaje ručně. Po odeslání platby klikněte na „Ověřit platbu“. Převod z jiné banky může dorazit až další pracovní den – ověří se i při příštím otevření této stránky.",

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { FioStatementResult, FioTransaction } from '@/lib/infrastructure/fio-statement';
 import { resetRateLimit } from '@/lib/infrastructure/rate-limit';
+import { resetFioReportsForTests } from '@/lib/infrastructure/fio-payments';
 
 // Ověření bankovního převodu: připisuje jen nové příchozí platby v CZK s VS
 // uživatele z doby od jeho registrace, storno odečte, „připsáno“ nepočítá dříve
@@ -65,9 +66,21 @@ function statement(transactions: FioTransaction[]): void {
   mockGetFioTransactions.mockResolvedValue({ ok: true, transactions });
 }
 
+/** Úspěšná odpověď: počet nově připsaných plateb, zůstatek a odpočet dalšího ověření. */
+function ok(credited: number): unknown {
+  return { credited, balance: 5000, nextCheckInSeconds: 32 };
+}
+
+async function check(): Promise<{ status: number; body: unknown }> {
+  resetRateLimit('fio-check:user-1');
+  const res = await POST();
+  return { status: res.status, body: await res.json() };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   resetRateLimit('fio-check:user-1');
+  resetFioReportsForTests();
   vi.stubEnv('FIO_API_TOKEN', 'fio-token');
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -99,10 +112,10 @@ describe('POST /api/billing/fio-check', () => {
       tx('7', 40, '123456', { currency: 'EUR' }), // jiná měna
     ]);
 
-    const res = await POST();
+    const { status, body } = await check();
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ credited: 2, balance: 5000 });
+    expect(status).toBe(200);
+    expect(body).toEqual(ok(2));
     expect(mockGetFioTransactions).toHaveBeenCalledWith('fio-token');
     expect(mockCreateTransaction.mock.calls.map((c) => c[0])).toEqual([
       {
@@ -122,13 +135,21 @@ describe('POST /api/billing/fio-check', () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('EUR'));
   });
 
+  it('platbu s ID pokynu připíše pod klíčem pokynu', async () => {
+    statement([tx('20', 500, '123456', { orderId: 'P' })]);
+
+    expect((await check()).body).toEqual(ok(1));
+    expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({
+      referenceId: 'fio-pokyn-P',
+      amountCzk: 50_000,
+    });
+  });
+
   it('dříve připsané platby znovu nezakládá ani nezapočítá do „připsáno“', async () => {
     statement([tx('1', 200, '123456'), tx('2', 300, '123456')]);
     mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-1', amountCzk: 20_000 }]);
 
-    const res = await POST();
-
-    expect(await res.json()).toEqual({ credited: 1, balance: 5000 });
+    expect((await check()).body).toEqual(ok(1));
     expect(mockTxFindMany).toHaveBeenCalledWith({
       where: { userId: 'user-1', referenceId: { in: ['fio-1', 'fio-2'] } },
       select: { referenceId: true, amountCzk: true },
@@ -137,26 +158,73 @@ describe('POST /api/billing/fio-check', () => {
     expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({ referenceId: 'fio-2' });
   });
 
+  it('platbu připsanou pod ID jiného pohybu téhož pokynu nepřipíše podruhé', async () => {
+    statement([
+      tx('21', 500, '123456', { orderId: 'P' }),
+      tx('20', 500, '123456', { orderId: 'P' }),
+      tx('22', -500, null, { orderId: 'P' }),
+    ]);
+    mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-21', amountCzk: 50_000 }]);
+
+    expect((await check()).body).toEqual(ok(0));
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('po vypadnutí starších pohybů pokynu z okna platbu znovu nepřipíše', async () => {
+    // Den 1: +500, storno, znovu +500 – připsáno jednou pod klíčem pokynu.
+    statement([tx('22', 500, '123456', { orderId: 'P' })]);
+    mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-pokyn-P', amountCzk: 50_000 }]);
+
+    expect((await check()).body).toEqual(ok(0));
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+  });
+
   it('stornovanou platbu nepřipíše', async () => {
     statement([
       tx('10', 1000, '123456', { orderId: 'P' }),
       tx('11', -1000, null, { orderId: 'P' }),
     ]);
 
-    expect(await (await POST()).json()).toEqual({ credited: 0, balance: 5000 });
+    expect((await check()).body).toEqual(ok(0));
     expect(mockCreateTransaction).not.toHaveBeenCalled();
   });
 
-  it('storno už připsané platby kredit neodebere, jen ho nahlásí k ručnímu řešení', async () => {
+  it('storno už připsané platby kredit neodebere, nahlásí ho jednou k ručnímu řešení', async () => {
     statement([
       tx('10', 1000, '123456', { orderId: 'P' }),
       tx('11', -1000, null, { orderId: 'P' }),
     ]);
     mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-10', amountCzk: 100_000 }]);
 
-    expect(await (await POST()).json()).toEqual({ credited: 0, balance: 5000 });
+    expect((await check()).body).toEqual(ok(0));
+    await check();
+
     expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledTimes(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('vyřešit ručně'));
+  });
+
+  it('další pohyb už připsaného pokynu nepřipíše, ale nahlásí', async () => {
+    statement([
+      tx('20', 500, '123456', { orderId: 'P' }),
+      tx('21', 500, '123456', { orderId: 'P' }),
+    ]);
+    mockTxFindMany.mockResolvedValue([{ referenceId: 'fio-pokyn-P', amountCzk: 50_000 }]);
+
+    expect((await check()).body).toEqual(ok(0));
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('vyřešit ručně'));
+  });
+
+  it('pokyn s pohyby s cizím VS nepřipíše a nahlásí', async () => {
+    statement([
+      tx('1', 1000, '123456', { orderId: 'M' }),
+      tx('2', 5000, '654321', { orderId: 'M' }),
+    ]);
+
+    expect((await check()).body).toEqual(ok(0));
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('různými VS'));
   });
 
   it('platbu z doby před registrací uživatele nepřipíše (VS mu tehdy nepatřil)', async () => {
@@ -166,7 +234,7 @@ describe('POST /api/billing/fio-check', () => {
       tx('3', 500, '123456', { date: null }),
     ]);
 
-    expect(await (await POST()).json()).toEqual({ credited: 1, balance: 5000 });
+    expect((await check()).body).toEqual(ok(1));
     expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({ referenceId: 'fio-2' });
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('starší než účet'));
   });
@@ -174,9 +242,7 @@ describe('POST /api/billing/fio-check', () => {
   it('kredit nad rozsah ledgeru (Int) přeskočí a ostatní platby připíše', async () => {
     statement([tx('1', 150_000, '123456'), tx('2', 100, '123456')]);
 
-    const res = await POST();
-
-    expect(await res.json()).toEqual({ credited: 1, balance: 5000 });
+    expect((await check()).body).toEqual(ok(1));
     expect(mockCreateTransaction.mock.calls[0]![0]).toMatchObject({ referenceId: 'fio-2' });
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('připsat ručně'));
   });
@@ -185,17 +251,17 @@ describe('POST /api/billing/fio-check', () => {
     statement([tx('1', 100, '123456'), tx('2', 200, '123456')]);
     mockCreateTransaction.mockRejectedValueOnce(new Error('db down')).mockResolvedValueOnce({});
 
-    const res = await POST();
+    const { status, body } = await check();
 
-    expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: 'credit_failed', credited: 1, balance: 5000 });
+    expect(status).toBe(500);
+    expect(body).toEqual({ error: 'credit_failed', credited: 1, balance: 5000 });
     expect(mockCreateTransaction).toHaveBeenCalledTimes(2);
   });
 
   it('bez plateb se na ledger neptá', async () => {
     statement([]);
 
-    expect(await (await POST()).json()).toEqual({ credited: 0, balance: 5000 });
+    expect((await check()).body).toEqual(ok(0));
     expect(mockTxFindMany).not.toHaveBeenCalled();
   });
 
@@ -218,10 +284,10 @@ describe('POST /api/billing/fio-check', () => {
   it('nedostupná banka → 502 s kódem chyby', async () => {
     mockGetFioTransactions.mockResolvedValue({ ok: false, reason: 'unavailable' });
 
-    const res = await POST();
+    const { status, body } = await check();
 
-    expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: 'bank_unavailable' });
+    expect(status).toBe(502);
+    expect(body).toEqual({ error: 'bank_unavailable' });
     expect(mockCreateTransaction).not.toHaveBeenCalled();
   });
 
@@ -239,10 +305,10 @@ describe('POST /api/billing/fio-check', () => {
   it('bez FIO_API_TOKEN vrátí 503 a banky se neptá', async () => {
     vi.stubEnv('FIO_API_TOKEN', '');
 
-    const res = await POST();
+    const { status, body } = await check();
 
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'not_configured' });
+    expect(status).toBe(503);
+    expect(body).toEqual({ error: 'not_configured' });
     expect(mockGetFioTransactions).not.toHaveBeenCalled();
   });
 
@@ -254,7 +320,7 @@ describe('POST /api/billing/fio-check', () => {
     mockEnsureVariableSymbol.mockResolvedValue(777777);
     statement([tx('9', 100, '777777')]);
 
-    expect(await (await POST()).json()).toEqual({ credited: 1, balance: 5000 });
+    expect((await check()).body).toEqual(ok(1));
     expect(mockEnsureVariableSymbol).toHaveBeenCalledWith('user-1');
   });
 });

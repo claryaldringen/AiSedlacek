@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { Link } from '@/i18n/navigation';
 import { useSearchParams } from 'next/navigation';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/infrastructure/api-client';
 import { BANK_ACCOUNT, MAX_QR_AMOUNT_CZK, buildSpayd } from '@/lib/bank-transfer';
@@ -41,6 +41,8 @@ interface FioCheckResponse {
   balance: number;
   error?: string;
   retryAfterSeconds?: number;
+  /** Za kolik sekund projde další ověření (limit uživatele). */
+  nextCheckInSeconds?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -63,6 +65,7 @@ export default function BillingPage(): React.JSX.Element {
 
 function BillingContent(): React.JSX.Element {
   const t = useTranslations('billing');
+  const locale = useLocale();
   const searchParams = useSearchParams();
 
   // Data state
@@ -235,8 +238,8 @@ function BillingContent(): React.JSX.Element {
           return;
         }
         if (!res.ok) {
-          // Část plateb se mohla připsat i při chybě (credit_failed) – obnovit zůstatek.
-          void loadBalance();
+          // Část plateb se mohla připsat i při chybě zápisu – obnovit zůstatek.
+          if (data.error === 'credit_failed') void loadBalance();
           if (!silent) {
             // Server vrací jen kódy chyb – text je vždy v jazyce UI.
             setBanner({
@@ -251,8 +254,10 @@ function BillingContent(): React.JSX.Element {
           setFioResult({ credited: data.credited, balance: data.balance });
         }
         setBalance(data.balance);
-        // Reload transactions
-        void loadBalance();
+        // Tlačítko ukáže, kdy půjde ověřit znovu – i po tichém ověření při otevření.
+        if (data.nextCheckInSeconds) setFioCountdown(data.nextCheckInSeconds);
+        // Historie transakcí se mění jen s novou platbou.
+        if (data.credited > 0) void loadBalance();
       } catch {
         if (!silent) setBanner({ type: 'cancelled', message: t('serverError') });
       } finally {
@@ -582,7 +587,9 @@ function BillingContent(): React.JSX.Element {
                     />
                   ) : (
                     <div className="flex h-[200px] w-[200px] items-center justify-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-400">
-                      {t('enterAmount')}
+                      {(parseInt(fioAmount, 10) || 0) > MAX_QR_AMOUNT_CZK
+                        ? t('amountTooHigh', { max: MAX_QR_AMOUNT_CZK.toLocaleString(locale) })
+                        : t('enterAmount')}
                     </div>
                   )}
                 </div>

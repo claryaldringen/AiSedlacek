@@ -119,7 +119,7 @@ v `lib/infrastructure/authz.ts`, u stránek/dokumentů přes `page.userId`).
 | pages | `GET/upload`, `upload-url` (CLI), `import-url`, `prefetch`, `discover-urls`, `detect-blank`, `search`, `[id]` (GET/PATCH/DELETE), `[id]/result` (agentní OCR), `process` (POST/GET), `process/status`, `process/cancel`, `process/interrupted` |
 | documents | `[id]` (GET/PATCH/DELETE), `[id]/retranslate`, `[id]/reparse`, `[id]/versions`, `[id]/chat` (SSE) |
 | collections | `GET` (`?workspaceId=` povinné)/`POST`, `[id]`, `[id]/generate-context`, `[id]/fetch-context`, `[id]/translate-context`, `[id]/fix-document-contexts`, `[id]/extract-metadata` |
-| billing | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check` (Fio API, výpis sdílený 30 s) |
+| billing | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check` (Fio API, výpis sdílený 32 s) |
 | ostatní | `workspaces`, `workspaces/[id]`, `workspaces/[id]/items`, `workspaces/[id]/members/[userId]` (DELETE – odebrání člena / opuštění), `workspaces/[id]/invite-code` (POST – nový kód), `workspaces/join`, `public/[slug]`, `user/locale`, `prompts`, `images/[...path]` (legacy URL) |
 
 Uploady servíruje v produkci přímo Caddy na `/uploads/*` (viz [docs/caddy-uploads.md](docs/caddy-uploads.md)).
