@@ -305,6 +305,8 @@
     "checkoutError": "Chyba při vytváření platby",
     "serverError": "Chyba při komunikaci se serverem",
     "verificationError": "Chyba při ověřování platby",
+    "qrMessage": "Dobití tokenů AI Sedláček",
+    "bankUnavailable": "Banka teď neodpovídá. Zkuste to prosím za chvíli.",
     "topUpTokens": "Dobít tokeny"
   },
   "errors": {

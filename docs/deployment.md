@@ -418,7 +418,7 @@ systemctl reload caddy
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | ne | GitHub OAuth (v produkci zatím nenastaveno) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | **ano** | Odesílání e-mailů přes Resend. **Bez nich nefunguje registrace e-mailem** (ověřovací odkaz skončí jen v logu) ani reset hesla. V produkci od 2026-11-14: `EMAIL_FROM="AI Sedláček <noreply@aisedlacek.com>"`, doména `aisedlacek.com` ověřená v Resendu (region EU, DNS v Cloudflare: CNAME `send` a `rsend`, TXT `resend._domainkey` a `_dmarc`), klíč jen pro odesílání z této domény. |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | ano | Platby kartou |
-| `FIO_API_TOKEN` | ne | Dobíjení převodem (bez něj se Fio v UI skryje) |
+| `FIO_API_TOKEN` | ne | Dobíjení převodem na účet 2803462929/2010 (číslo účtu je v `apps/web/lib/bank-transfer.ts`). Bez tokenu se sekce Bankovní převod v UI skryje. Token si vytvoří majitel účtu ve Fio internetbankingu (Nastavení → API) **jen s právem sledování účtu** a **samostatný** – Fio povolí jeden dotaz za 30 s na token, takže sdílený token by se s jinou aplikací blokoval (aplikace drží výpis 30 s v paměti pro všechny uživatele). Token čte všechny pohyby na účtu – patří jen do `.env` (600). Neplatný token se v logu webu projeví jako `[fio] Fio API vrátilo HTTP 500`. |
 | ~~`TOKEN_MULTIPLIER`, `TOKEN_PRICE_PER_MILLION`~~ | – | Od 2026-10 se nepoužívají. Ceník je v kódu (`packages/shared/src/pricing.ts`): uživatel platí skutečný náklad API daného modelu × marže 2 (kurz 23 Kč/USD), 1M kreditů = 50 Kč. |
 | `UPLOAD_DIR` | ano | `/opt/AiSedlacek/uploads` (absolutní cesta) |
 | `LLM_PROVIDER` | ne | `claude` (výchozí). `claude-cli` jen pro lokální vývoj – v produkci worker odmítne start. |

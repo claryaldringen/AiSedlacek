@@ -305,6 +305,8 @@
     "checkoutError": "Error creating payment",
     "serverError": "Error communicating with server",
     "verificationError": "Error verifying payment",
+    "qrMessage": "AI Sedlacek token top-up",
+    "bankUnavailable": "The bank is not responding right now. Please try again in a moment.",
     "topUpTokens": "Top up tokens"
   },
   "errors": {

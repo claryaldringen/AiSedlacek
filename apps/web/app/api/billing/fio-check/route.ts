@@ -7,21 +7,35 @@ import {
   getTokenBalance,
   generateVariableSymbol,
 } from '@/lib/infrastructure/billing';
+import { rateLimit } from '@/lib/infrastructure/rate-limit';
+import { FIO_MIN_INTERVAL_MS, getFioTransactions } from '@/lib/infrastructure/fio-statement';
 
-const lastFioCallByUser = new Map<string, number>();
-
+/**
+ * Ověření bankovního převodu: najde ve výpisu Fio příchozí platby
+ * s variabilním symbolem uživatele a připíše za ně kredit (každý pohyb jednou –
+ * `referenceId` = `fio-<ID pohybu>`).
+ *
+ * Výpis se bere přes /periods/ (pevné okno), ne /last/: /last/ posouvá zarážku
+ * sdíleného tokenu, takže dotaz jednoho uživatele „přečetl“ a přeskočil platbu
+ * jiného uživatele a ta se nikdy nepřipsala.
+ */
 export async function POST(): Promise<NextResponse> {
   const authResult = await getAuthenticatedUserId();
   if (authResult.error) return authResult.error;
   const { userId } = authResult;
 
-  // Rate limiting - FIO API allows 1 request per 30 seconds (per user)
-  const now = Date.now();
-  const lastCall = lastFioCallByUser.get(userId) ?? 0;
-  const elapsed = now - lastCall;
-  if (elapsed < 30_000) {
-    const retryAfterSeconds = Math.ceil((30_000 - elapsed) / 1000);
-    return NextResponse.json({ error: 'rate_limited', retryAfterSeconds }, { status: 429 });
+  const fioToken = process.env.FIO_API_TOKEN;
+  if (!fioToken) {
+    return NextResponse.json({ error: 'not_configured' }, { status: 503 });
+  }
+
+  // Jeden uživatel nejvýš jedno ověření za 30 s (UI ukazuje odpočet).
+  const limit = rateLimit(`fio-check:${userId}`, 1, FIO_MIN_INTERVAL_MS);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds },
+      { status: 429 },
+    );
   }
 
   // Ensure user has a numeric variable symbol
@@ -34,63 +48,65 @@ export async function POST(): Promise<NextResponse> {
     await prisma.user.update({ where: { id: userId }, data: { variableSymbol: vs } });
     user = { variableSymbol: vs };
   }
+  const variableSymbol = user.variableSymbol;
 
-  const fioToken = process.env.FIO_API_TOKEN;
-  if (!fioToken) {
-    return NextResponse.json({ error: 'FIO API není nakonfigurováno' }, { status: 503 });
-  }
-
-  // Call FIO API over a deterministic date range (/periods/) instead of /last/.
-  // /last/ advances a GLOBAL cursor on the shared account token: when one user
-  // polled, another user's transaction (different VS) was skipped AND marked as
-  // read, so it was never credited. /periods/ does not move the cursor, so each
-  // user can safely scan the same window; idempotency (referenceId fio-<txId>)
-  // prevents double-crediting.
-  lastFioCallByUser.set(userId, Date.now());
-  const to = new Date();
-  const from = new Date(to.getTime() - 90 * 24 * 60 * 60 * 1000);
-  const fmt = (d: Date): string => d.toISOString().slice(0, 10);
-  const fioUrl = `https://www.fio.cz/ib_api/rest/periods/${fioToken}/${fmt(from)}/${fmt(to)}/transactions.json`;
-
-  let fioData: Record<string, unknown>;
-  try {
-    const res = await fetch(fioUrl);
-    if (!res.ok) throw new Error(`FIO API: ${res.status}`);
-    fioData = (await res.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: 'Nepodařilo se kontaktovat FIO API' }, { status: 502 });
-  }
-
-  const statement = fioData?.accountStatement as Record<string, unknown> | undefined;
-  const txList = statement?.transactionList as Record<string, unknown> | undefined;
-  const transactions = (txList?.transaction ?? []) as Record<string, Record<string, unknown>>[];
-  let credited = 0;
-
-  for (const tx of transactions) {
-    const vs = tx.column5?.value as string | undefined;
-    const amount = tx.column1?.value as number | undefined;
-    const txId = (tx.column22?.value as string | number | undefined)?.toString();
-
-    if (!vs || !txId || !amount) continue;
-    if (parseInt(vs) !== user.variableSymbol) continue;
-    if (amount <= 0) continue;
-
-    const amountHalire = Math.round(amount * 100);
-    const tokens = czkToTokens(amountHalire);
-
-    try {
-      await createTransaction({
-        userId,
-        type: 'topup_bank',
-        amount: tokens,
-        amountCzk: amountHalire,
-        description: `Bankovní převod: ${amount.toFixed(0)} Kč`,
-        referenceId: `fio-${txId}`,
-      });
-      credited++;
-    } catch {
-      // Idempotency - already processed
+  const statement = await getFioTransactions(fioToken);
+  if (!statement.ok) {
+    if (statement.reason === 'rate_limited') {
+      return NextResponse.json(
+        { error: 'rate_limited', retryAfterSeconds: statement.retryAfterSeconds },
+        { status: 429 },
+      );
     }
+    return NextResponse.json({ error: 'bank_unavailable' }, { status: 502 });
+  }
+
+  const payments = statement.transactions.filter(
+    (tx) =>
+      tx.amount > 0 &&
+      tx.variableSymbol !== null &&
+      /^\d{1,10}$/.test(tx.variableSymbol) &&
+      Number(tx.variableSymbol) === variableSymbol,
+  );
+
+  // Kredit se počítá z korun – platbu v jiné měně (jiný účet, chybná konfigurace)
+  // nepřipisovat automaticky, jinak by se eura počítala jako koruny.
+  const czkPayments = payments.filter((tx) => {
+    if (tx.currency === 'CZK') return true;
+    console.warn(`[fio] Pohyb ${tx.id} v měně ${tx.currency ?? '?'} se automaticky nepřipisuje`);
+    return false;
+  });
+
+  // createTransaction je idempotentní (u existujícího referenceId vrátí původní
+  // záznam), takže by sám nerozlišil novou platbu od dříve připsané – „připsáno“
+  // se proto počítá jen z plateb, které ještě v ledgeru nejsou.
+  const referenceIds = czkPayments.map((tx) => `fio-${tx.id}`);
+  const alreadyCredited = new Set(
+    referenceIds.length === 0
+      ? []
+      : (
+          await prisma.tokenTransaction.findMany({
+            where: { userId, referenceId: { in: referenceIds } },
+            select: { referenceId: true },
+          })
+        ).map((t) => t.referenceId),
+  );
+
+  let credited = 0;
+  for (const tx of czkPayments) {
+    const referenceId = `fio-${tx.id}`;
+    if (alreadyCredited.has(referenceId)) continue;
+
+    const amountHalire = Math.round(tx.amount * 100);
+    await createTransaction({
+      userId,
+      type: 'topup_bank',
+      amount: czkToTokens(amountHalire),
+      amountCzk: amountHalire,
+      description: `Bankovní převod: ${tx.amount.toFixed(0)} Kč`,
+      referenceId,
+    });
+    credited++;
   }
 
   const balance = await getTokenBalance(userId);

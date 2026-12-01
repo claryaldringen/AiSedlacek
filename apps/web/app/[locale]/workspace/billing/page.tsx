@@ -4,7 +4,9 @@ import { useState, useEffect, useCallback, Suspense } from 'react';
 import { Link } from '@/i18n/navigation';
 import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
+import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { BANK_ACCOUNT, buildSpayd } from '@/lib/bank-transfer';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -135,35 +137,37 @@ function BillingContent(): React.JSX.Element {
   // QR code generation
   // ---------------------------------------------------------------------------
 
+  // QR Platba se skládá i kreslí v prohlížeči – server nepotřebuje obecný
+  // generátor QR kódů (dřív /api/billing/qr kreslil libovolný text komukoli).
+  const qrMessage = t('qrMessage');
   useEffect(() => {
     if (!variableSymbol) return;
-    const amount = parseInt(fioAmount) || 0;
-    if (amount <= 0) {
+    const spayd = buildSpayd({
+      amountCzk: parseInt(fioAmount, 10) || 0,
+      variableSymbol,
+      message: qrMessage,
+    });
+    if (!spayd) {
       setQrDataUrl(null);
       return;
     }
 
-    const spayd = [
-      'SPD*1.0',
-      'ACC:CZ3920100000002803462929+FIOBCZPP',
-      `AM:${amount}.00`,
-      'CC:CZK',
-      `X-VS:${variableSymbol}`,
-      'MSG:Dobít tokeny',
-    ].join('*');
-
-    const controller = new AbortController();
-    void apiFetch('/api/billing/qr?' + new URLSearchParams({ data: spayd }), {
-      signal: controller.signal,
-    })
-      .then((r) => {
-        if (!r.ok) throw new Error(`QR API: ${r.status}`);
-        return r.json();
-      })
-      .then((d: { url: string }) => setQrDataUrl(d.url))
-      .catch(() => setQrDataUrl(null));
-    return () => controller.abort();
-  }, [variableSymbol, fioAmount]);
+    let cancelled = false;
+    // Krátká prodleva, ať se při psaní částky nekreslí kód po každé číslici.
+    const timer = setTimeout(() => {
+      QRCode.toDataURL(spayd, { width: 200, margin: 2 })
+        .then((url) => {
+          if (!cancelled) setQrDataUrl(url);
+        })
+        .catch(() => {
+          if (!cancelled) setQrDataUrl(null);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [variableSymbol, fioAmount, qrMessage]);
 
   // ---------------------------------------------------------------------------
   // FIO countdown timer
@@ -225,7 +229,11 @@ function BillingContent(): React.JSX.Element {
         return;
       }
       if (!res.ok) {
-        setBanner({ type: 'cancelled', message: data.error ?? t('verificationError') });
+        // Server vrací jen kódy chyb – text je vždy v jazyce UI.
+        setBanner({
+          type: 'cancelled',
+          message: res.status === 502 ? t('bankUnavailable') : t('verificationError'),
+        });
         return;
       }
 
@@ -560,7 +568,7 @@ function BillingContent(): React.JSX.Element {
                     <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
                       {t('accountNumber')}
                     </p>
-                    <p className="mt-0.5 font-mono text-sm text-slate-700">2803462929/2010</p>
+                    <p className="mt-0.5 font-mono text-sm text-slate-700">{BANK_ACCOUNT.number}</p>
                   </div>
                   {variableSymbol && (
                     <div>
