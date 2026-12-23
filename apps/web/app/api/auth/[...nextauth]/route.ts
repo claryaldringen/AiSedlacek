@@ -2,8 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { handlers } from '@/lib/auth';
 import { MAX_JSON_BODY_BYTES, readBodyLimited } from '@/lib/infrastructure/read-body';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { isDisabledOAuthPath } from '@/lib/oauth-providers';
 
-export const { GET } = handlers;
+/** Vypnutý OAuth poskytovatel neexistuje – 404 bez průchodu Auth.js (a bez chyby v logu). */
+function notFoundIfDisabled(request: NextRequest): Response | null {
+  return isDisabledOAuthPath(new URL(request.url).pathname)
+    ? NextResponse.json({ error: 'Not found' }, { status: 404 })
+    : null;
+}
+
+export async function GET(request: NextRequest): Promise<Response> {
+  return notFoundIfDisabled(request) ?? handlers.GET(request);
+}
 
 /**
  * NextAuth čte tělo (přihlášení, odhlášení, CSRF) bez limitu a routa je
@@ -11,6 +21,8 @@ export const { GET } = handlers;
  * requestu s už načteným tělem.
  */
 export async function POST(request: NextRequest): Promise<Response> {
+  const disabled = notFoundIfDisabled(request);
+  if (disabled) return disabled;
   let body: Uint8Array | null;
   try {
     body = await readBodyLimited(request, MAX_JSON_BODY_BYTES);

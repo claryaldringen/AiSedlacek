@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { enabledOAuthProviders, oauthCredentials } from '../oauth-providers';
+import { enabledOAuthProviders, isDisabledOAuthPath, oauthCredentials } from '../oauth-providers';
 
 const GOOGLE = { GOOGLE_CLIENT_ID: 'g-id', GOOGLE_CLIENT_SECRET: 'g-secret' };
 const GITHUB = { GITHUB_CLIENT_ID: 'gh-id', GITHUB_CLIENT_SECRET: 'gh-secret' };
@@ -38,5 +38,44 @@ describe('oauthCredentials / enabledOAuthProviders', () => {
     vi.stubEnv('GITHUB_CLIENT_SECRET', '');
     expect(enabledOAuthProviders()).toEqual(['google']);
     vi.unstubAllEnvs();
+  });
+
+  it('bere i názvy, které si Auth.js doplňuje sám', () => {
+    expect(
+      oauthCredentials('google', { AUTH_GOOGLE_ID: 'a-id', AUTH_GOOGLE_SECRET: 'a-s' }),
+    ).toEqual({
+      clientId: 'a-id',
+      clientSecret: 'a-s',
+    });
+    expect(
+      oauthCredentials('google', { ...GOOGLE, AUTH_GOOGLE_ID: 'a-id', AUTH_GOOGLE_SECRET: 'a-s' }),
+    ).toEqual({ clientId: 'g-id', clientSecret: 'g-secret' });
+    expect(oauthCredentials('github', { AUTH_GITHUB_ID: 'a-id' })).toBeNull();
+  });
+});
+
+describe('isDisabledOAuthPath', () => {
+  it.each(['/api/auth/signin/github', '/api/auth/callback/github', '/api/auth/signin/GitHub/'])(
+    'vypnutý poskytovatel: %s',
+    (path) => {
+      expect(isDisabledOAuthPath(path, GOOGLE)).toBe(true);
+    },
+  );
+
+  it.each([
+    '/api/auth/signin/google',
+    '/api/auth/callback/google',
+    '/api/auth/callback/credentials',
+    '/api/auth/signin',
+    '/api/auth/session',
+    '/api/auth/providers',
+    '/api/auth/csrf',
+    '/api/auth/signin/neznamy',
+  ])('ostatní cesty jdou do Auth.js: %s', (path) => {
+    expect(isDisabledOAuthPath(path, GOOGLE)).toBe(false);
+  });
+
+  it('zapnutý GitHub se neblokuje', () => {
+    expect(isDisabledOAuthPath('/api/auth/callback/github', GITHUB)).toBe(false);
   });
 });
