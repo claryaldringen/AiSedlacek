@@ -336,6 +336,34 @@ describe('překlad kontextu svazku – jazyk mimo seznam', () => {
   });
 });
 
+describe('překlad kontextu svazku – kontext už je v cílovém jazyce', () => {
+  it.each([
+    ['en', 'en'],
+    ['cs', 'cs'],
+    [null, 'cs'],
+  ])('kontext %s → %s: job skončí chybou před rezervací, model se nezavolá', async (from, to) => {
+    mocks.prisma.collection.findUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      name: 'Kronika',
+      context: '# Kronika',
+      contextLanguage: from,
+    });
+
+    await expect(
+      handleTranslateContext('job-t', {
+        collectionId: 'col-1',
+        targetLanguage: to,
+        userId: 'user-1',
+      }),
+    ).rejects.toThrow('Kontext svazku už je v cílovém jazyce – překlad se nespustil');
+
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    expect(billing.reserveCredits).not.toHaveBeenCalled();
+    expect(charges()).toEqual([]);
+  });
+});
+
 describe('prompt opravy kontextů dokumentů – přesné znění', () => {
   it('dokument s kontextem, dokument s prázdným kontextem, přepis delší než 2 000 znaků', async () => {
     const long = Array.from({ length: 300 }, (_, i) => `řádek ${i}`).join('\n');

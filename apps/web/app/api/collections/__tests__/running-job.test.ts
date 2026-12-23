@@ -245,3 +245,48 @@ describe('fix-document-contexts – dokumenty bez kontextu', () => {
     expect(mockJobCreate).not.toHaveBeenCalled();
   });
 });
+
+// Překlad kontextu do jazyka, ve kterém už je, je placené volání bez užitku.
+describe('translate-context – kontext už je v cílovém jazyce', () => {
+  function setContextLanguage(contextLanguage: string | null): void {
+    mockCollectionFindUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      context: 'Kontext svazku',
+      contextLanguage,
+      pages: [],
+    });
+  }
+
+  it.each([
+    ['en', 'en'],
+    ['cs', 'cs'],
+    // Neurčený jazyk kontextu = čeština (stejně jako v UI a v promptu)
+    [null, 'cs'],
+  ])('kontext %s → %s: 400 bez kontroly kreditu a bez jobu', async (from, to) => {
+    setContextLanguage(from);
+
+    const res = await translateContext(post('translate-context', { targetLanguage: to }), ctx);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'Kontext svazku už je v tomto jazyce – překlad není potřeba',
+    });
+    expect(mockJobFindFirst).not.toHaveBeenCalled();
+    expect(mockCheckBalance).not.toHaveBeenCalled();
+    expect(mockJobCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cs', 'en'],
+    [null, 'en'],
+    ['en', 'cs'],
+  ])('kontext %s → %s: job se založí', async (from, to) => {
+    setContextLanguage(from);
+
+    const res = await translateContext(post('translate-context', { targetLanguage: to }), ctx);
+
+    expect(res.status).toBe(200);
+    expect(mockJobCreate).toHaveBeenCalledTimes(1);
+  });
+});

@@ -49,6 +49,12 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     return NextResponse.json({ error: 'No context to translate' }, { status: 400 });
   }
 
+  // Kontext už v cílovém jazyce je – překlad by byl placené volání bez užitku.
+  // Neurčený jazyk kontextu se bere jako čeština (stejně jako v UI a v promptu).
+  if ((collection.contextLanguage ?? 'cs') === targetLanguage) {
+    return NextResponse.json({ error: t('contextAlreadyInLanguage') }, { status: 400 });
+  }
+
   // Stejná akce nad svazkem už běží → 409 s jejím jobId (před kontrolou kreditu);
   // překlad do jiného jazyka → 409 bez jobId s hláškou „počkejte“
   const running = await runningJobConflict(t, userId, {

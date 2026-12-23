@@ -3,6 +3,7 @@
  */
 
 import { createBilledMessage } from '../lib/billed-message';
+import { JobError } from '../lib/job-error';
 import { LANGUAGE_NAMES, requireTranslationLanguage } from '../lib/languages';
 import { prisma } from '@ai-sedlacek/db';
 import { LLM_MAX_TOKENS, TEXT_MODEL, buildTranslateContextPrompt } from '@ai-sedlacek/shared';
@@ -42,6 +43,12 @@ export async function handleTranslateContext(
     collection.contextLanguage == null
       ? null
       : requireTranslationLanguage(collection.contextLanguage, 'Uložený jazyk kontextu svazku');
+  // Kontext už v cílovém jazyce je (routa to odmítá; pojistka pro starší a souběžné
+  // joby – kontext mezitím přepsal import nebo jiný překlad): placené volání bez
+  // užitku se nespustí, nic se nerezervuje.
+  if ((contextLanguage ?? 'cs') === targetLanguage) {
+    throw new JobError('unknown', 'Kontext svazku už je v cílovém jazyce – překlad se nespustil');
+  }
 
   await prisma.processingJob.update({
     where: { id: jobId },

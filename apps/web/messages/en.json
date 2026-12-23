@@ -465,6 +465,7 @@
     "reparseFailed": "The stored model response could not be parsed again",
     "noProcessedDocuments": "No processed documents",
     "noDocumentContexts": "No document in this volume has a context to fix",
+    "contextAlreadyInLanguage": "The volume context is already in this language – no translation needed",
     "pageAlreadyProcessed": "The page has already been processed",
     "pageArchived": "The page has been deleted",
     "transcriptionTranslationRequired": "transcription and translation are required",

@@ -1965,7 +1965,7 @@ function WorkspaceContent(): React.JSX.Element {
                       ...c,
                       context,
                       contextUrls,
-                      // Obnovení verze vrací i jazyk – podle něj se nabízí překlad kontextu
+                      // Obnovení verze a import vrací i jazyk – podle něj se nabízí překlad kontextu
                       ...(contextLanguage !== undefined ? { contextLanguage } : {}),
                     }
                   : c,

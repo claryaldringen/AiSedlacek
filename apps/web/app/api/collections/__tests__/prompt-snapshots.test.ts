@@ -124,6 +124,9 @@ describe('prompty POST /api/collections/[id]/fetch-context – přesné znění'
     });
   }
 
+  /** Tělo poslední odpovědi routy. */
+  let lastResponse: Record<string, unknown> = {};
+
   /** Počká i na extrakci metadat spuštěnou na pozadí (druhé volání modelu). */
   async function run(
     body: unknown,
@@ -131,6 +134,7 @@ describe('prompty POST /api/collections/[id]/fetch-context – přesné znění'
   ): Promise<unknown[]> {
     const res = await fetchContext(request(body, headers), ctx);
     expect(res.status).toBe(200);
+    lastResponse = (await res.json()) as Record<string, unknown>;
     await vi.waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(2));
     return sentPrompts();
   }
@@ -198,6 +202,8 @@ describe('prompty POST /api/collections/[id]/fetch-context – přesné znění'
         (await run({ text: 'Town chronicle, 15th-century manuscript.' }, { 'x-locale': 'en' }))[0],
       ).toMatchSnapshot();
       expect(savedContextLanguage()).toBe('en');
+      // Klient podle jazyka z odpovědi pozná, že kontext už je v jazyce rozhraní
+      expect(lastResponse.contextLanguage).toBe('en');
     });
 
     it('URL, svazek bez kontextu, Accept-Language de-DE (bez X-Locale)', async () => {

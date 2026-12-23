@@ -226,6 +226,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   return NextResponse.json({
     context,
     contextUrls: updatedUrls,
+    // Jazyk, ve kterém je kontext napsaný a uložený – klient podle něj nabízí překlad
+    contextLanguage,
     inputTokens: response.usage.input_tokens,
     outputTokens: response.usage.output_tokens,
   });

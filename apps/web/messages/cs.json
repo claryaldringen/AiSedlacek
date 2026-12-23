@@ -465,6 +465,7 @@
     "reparseFailed": "Uloženou odpověď modelu se nepodařilo znovu zpracovat",
     "noProcessedDocuments": "Žádné zpracované dokumenty",
     "noDocumentContexts": "Žádný dokument svazku nemá kontext, který by šlo opravit",
+    "contextAlreadyInLanguage": "Kontext svazku už je v tomto jazyce – překlad není potřeba",
     "pageAlreadyProcessed": "Stránka už byla zpracována",
     "pageArchived": "Stránka je smazaná",
     "transcriptionTranslationRequired": "transcription a translation jsou povinné",
