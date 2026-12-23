@@ -511,8 +511,14 @@ systemctl reload caddy
 
 Od 2026-12 AiSedlacek výpis z Fio sám nečte. Účet čte jen **Účtárna** (platební jádro
 vlastníka): aplikace si u ní pro každé dobití založí platební požadavek, Účtárna přidělí
-variabilní symbol a složí QR Platbu, po spárování platby pošle webhook. Platba kartou
-(Stripe) se nemění.
+variabilní symbol a složí QR Platbu, po spárování platby pošle webhook.
+
+Platba kartou v AiSedlacku (vlastní Stripe Checkout, `/api/billing/checkout` + `webhook`) se
+nemění. Účtárna od 2026-12 umí ke každému požadavku i vlastní veřejnou platební stránku
+s kartou (`payment.pageUrl`, `payment.cardUrl`) – **AiSedlacek tyto odkazy uživateli
+neukazuje** a id požadavku v Účtárně do prohlížeče neposílá. Kdyby přesto někdo požadavek
+kartou na stránce Účtárny zaplatil, pozná se to stejně jako převod a připíše se (v ledgeru
+s popisem „Platba kartou (Účtárna)“).
 
 **Jak to běží**
 
@@ -531,6 +537,10 @@ variabilní symbol a složí QR Platbu, po spárování platby pošle webhook. P
    nepřipíšou dvakrát.
 
 **Zapnutí**
+
+Minimální verze Účtárny: commit `6f99526` („aplikace se dozví skutečně zaplacenou částku“)
+nebo novější – starší neposílá `paidAmount` a zaplacené požadavky by se nepřipsaly
+(log „zaplacený, ale bez zaplacené částky“).
 
 V Účtárně (na jejím serveru, v jejím adresáři):
 
@@ -569,6 +579,15 @@ platit) → nový klíč do `.env` → restart webu. Nové tajemství webhooku v
   ručním zápisem do ledgeru.
 - **Platba po vypršení nebo po zrušení požadavku** – po vypršení ji Účtárna spáruje sama, po
   zrušení ručně; AiSedlacek ji v obou případech připíše (zaplaceno je zaplaceno).
+- **Převod se starým šestimístným VS uživatele** (z doby přímého čtení Fio, např. uložený
+  trvalý příkaz nebo šablona v bance) – Účtárna takový VS nezná a platbu podrží na stránce
+  **Platby**; AiSedlacek se o ní nedozví. Komu patří, se dohledá podle `User.variableSymbol`
+  v DB a kredit se připíše ručně.
+- **Testovací platba kartou** (`payer.test`, Stripe Účtárny v testovacím režimu) – nejsou za
+  ní skutečné peníze, kredit se nepřipíše (log „testovací platbou“).
+- **Vratka** (`payment_request.refunded`, `refundedAmount` > 0) – kredit se neodebírá, v logu
+  je varování „byla vrácena … kredit zkontrolovat ručně“. Vratka dřív, než se platba stihla
+  připsat, připsání zastaví (ručně).
 - **Webhook pro neznámý požadavek** (např. po obnově DB ze starší zálohy) – jen se zaloguje;
   dohledat v Účtárně podle id a `metadata.userId` a připsat ručně.
 - **Zaplacený požadavek bez `paidAmount`**, nesoulad reference / uživatele / měny, částka

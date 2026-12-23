@@ -153,11 +153,37 @@ describe('parsePaymentRequest', () => {
     );
     expect(parsed?.paidAmountHalere).toBe(45_050);
     expect(parsed?.payer).toEqual({
+      method: 'bank',
+      test: false,
       account: '123456789/0100',
       name: 'Jan Novák',
       transactionId: 'fio:27123456789',
       bookedOn: '2027-01-15',
     });
+    // Starší Účtárna `refundedAmount` neposílá.
+    expect(parsed?.refundedAmountHalere).toBe(0);
+  });
+
+  it('přečte platbu kartou: způsob, testovací režim a vratku', () => {
+    const parsed = parsePaymentRequest(
+      remote({
+        status: 'paid',
+        paidAt: '2027-01-15T08:00:00.000Z',
+        paidAmount: '500.00',
+        refundedAmount: '120.50',
+        payer: {
+          method: 'card',
+          account: null,
+          name: 'Jan Novák',
+          transactionId: 'stripe:pi_123',
+          bookedOn: '2027-01-15',
+          test: true,
+        },
+      }),
+    );
+    expect(parsed?.payer).toMatchObject({ method: 'card', test: true, account: null });
+    expect(parsed?.refundedAmountHalere).toBe(12_050);
+    expect(parsePaymentRequest(remote({ refundedAmount: '0.00' }))?.refundedAmountHalere).toBe(0);
   });
 
   it.each([
@@ -169,6 +195,15 @@ describe('parsePaymentRequest', () => {
     ['chybějící platební údaje', { payment: null }],
     ['SPAYD, který nezačíná SPD*', { payment: { account: 'a', iban: 'b', spayd: 'javascript:1' } }],
     ['neplatné datum', { expiresAt: 'zítra' }],
+    ['vratku mimo formát', { refundedAmount: 12 }],
+    [
+      'příznak testovací platby, který není boolean',
+      { payer: { transactionId: 'stripe:pi_1', bookedOn: '2027-01-15', test: 'false' } },
+    ],
+    [
+      'neznámý způsob platby',
+      { payer: { transactionId: 'x:1', bookedOn: '2027-01-15', method: 'crypto' } },
+    ],
   ])('odmítne %s', (_name, overrides) => {
     expect(parsePaymentRequest(remote(overrides))).toBeNull();
   });

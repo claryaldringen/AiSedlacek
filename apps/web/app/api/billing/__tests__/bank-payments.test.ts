@@ -99,6 +99,7 @@ function remote(overrides: Record<string, unknown> = {}): Record<string, unknown
     expiresAt: null,
     paidAt: null,
     paidAmountHalere: null,
+    refundedAmountHalere: 0,
     payer: null,
     metadata: { userId: 'user-1' },
     payment: { account: '2803462929/2010', iban: 'CZ3920100000002803462929', spayd: SPAYD },
@@ -137,6 +138,7 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   resetRateLimit('bank-payment-create:user-1');
   resetRateLimit('bank-payment-check:user-1');
+  resetRateLimit('bank-payment-cancel:user-1');
   mockAuth.mockResolvedValue({ userId: 'user-1' });
   mockCount.mockResolvedValue(0);
   mockFindMany.mockResolvedValue([]);
@@ -386,6 +388,21 @@ describe('POST /api/billing/bank-payments/[id]/cancel', () => {
     expect(mockUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'pr-1', creditedAt: null } }),
     );
+  });
+
+  it('jedenácté zrušení v okně → 429, Účtárna se nevolá', async () => {
+    mockFindFirst.mockResolvedValue(row());
+    mockCancelRemote.mockResolvedValue(remote({ status: 'cancelled' }));
+    mockFindUnique.mockResolvedValue(row({ status: 'cancelled' }));
+    for (let i = 0; i < 10; i++) {
+      expect((await CANCEL(cancelRequest(), ctx)).status).toBe(200);
+    }
+
+    const res = await CANCEL(cancelRequest(), ctx);
+
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ error: cs.api.rateLimited });
+    expect(mockCancelRemote).toHaveBeenCalledTimes(10);
   });
 
   it('výpadek Účtárny → 502, lokální stav se nemění', async () => {

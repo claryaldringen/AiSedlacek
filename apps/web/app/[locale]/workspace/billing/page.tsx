@@ -114,7 +114,12 @@ function BillingContent(): React.JSX.Element {
   // Poslední známý seznam – podle něj se pozná platba, která se mezitím zaplatila.
   const bankPaymentsRef = useRef<BankPayment[]>([]);
   const [bankChecking, setBankChecking] = useState(false);
-  const [bankResult, setBankResult] = useState<{ credited: number; balance: number } | null>(null);
+  /** Výsledek ověření u tlačítka; `unverified` = stav se nepodařilo zjistit. */
+  const [bankResult, setBankResult] = useState<{ credited: number; unverified: boolean } | null>(
+    null,
+  );
+  // Ověření právě běží – další tick průběžného dotazování se přeskočí.
+  const bankCheckRunning = useRef(false);
 
   // Success/cancel banner
   const [banner, setBanner] = useState<{ type: 'success' | 'cancelled'; message: string } | null>(
@@ -223,15 +228,21 @@ function BillingContent(): React.JSX.Element {
     }
   };
 
-  const loadBankPayments = useCallback(async (): Promise<void> => {
+  /**
+   * Načte přehled plateb (bez dotazu do Účtárny). Vrací, kolik plateb se od
+   * posledního známého přehledu zaplatilo; `null`, když se načíst nepodařilo.
+   */
+  const loadBankPayments = useCallback(async (): Promise<number | null> => {
     try {
       const res = await apiFetch('/api/billing/bank-payments');
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const data = (await res.json()) as { requests: BankPayment[] };
+      const newlyPaid = countNewlyPaid(bankPaymentsRef.current, data.requests);
       bankPaymentsRef.current = data.requests;
       setBankPayments(data.requests);
+      return newlyPaid;
     } catch {
-      // ignore
+      return null;
     }
   }, []);
 
@@ -242,14 +253,25 @@ function BillingContent(): React.JSX.Element {
    */
   const runBankCheck = useCallback(
     async (silent: boolean): Promise<void> => {
+      // Průběžný dotaz se s běžícím ověřením nepřekrývá (pomalá Účtárna).
+      if (silent && bankCheckRunning.current) return;
+      bankCheckRunning.current = true;
       if (!silent) {
         setBankChecking(true);
         setBankResult(null);
       }
       try {
         const res = await apiFetch('/api/billing/bank-payments/check', { method: 'POST' });
-        // Limit četnosti: jiné ověření právě proběhlo, stav je čerstvý.
-        if (res.status === 429) return;
+        if (res.status === 429) {
+          // Limit četnosti: jiné ověření proběhlo před chvílí, stav na serveru je
+          // čerstvý. Ruční ověření proto ukáže výsledek z přehledu, ne ticho.
+          if (!silent) {
+            const newlyPaid = await loadBankPayments();
+            await loadBalance();
+            setBankResult({ credited: newlyPaid ?? 0, unverified: newlyPaid === null });
+          }
+          return;
+        }
         const data = (await res.json()) as BankCheckResponse;
         if (!res.ok) {
           if (!silent) setBanner({ type: 'cancelled', message: t('verificationError') });
@@ -267,20 +289,20 @@ function BillingContent(): React.JSX.Element {
         setBankPayments(data.requests);
         setBalance(data.balance);
         if (!silent || credited > 0) {
-          setBankResult({ credited, balance: data.balance });
-        }
-        if (!silent && data.incomplete) {
-          setBanner({ type: 'cancelled', message: t('bankUnavailable') });
+          // Účtárna neodpověděla a nic se nepřipsalo: „žádné nové platby“ by
+          // nebyla pravda – stav se jen nepodařilo ověřit.
+          setBankResult({ credited, unverified: data.incomplete && credited === 0 });
         }
         // Historie transakcí se mění jen s novou platbou.
         if (credited > 0) void loadBalance();
       } catch {
         if (!silent) setBanner({ type: 'cancelled', message: t('serverError') });
       } finally {
+        bankCheckRunning.current = false;
         if (!silent) setBankChecking(false);
       }
     },
-    [loadBalance, t],
+    [loadBalance, loadBankPayments, t],
   );
 
   // Při otevření stránky načíst platby a jednou je ověřit (webhook nemusel dorazit).
@@ -316,6 +338,8 @@ function BillingContent(): React.JSX.Element {
       const data = (await res.json()) as { request?: BankPayment; error?: string };
       if (!res.ok || !data.request) {
         setBanner({ type: 'cancelled', message: data.error ?? t('checkoutError') });
+        // Strop nezaplacených plateb: přehled v této záložce může být zastaralý.
+        if (res.status === 409) void loadBankPayments();
         return;
       }
       const created = data.request;
@@ -327,6 +351,8 @@ function BillingContent(): React.JSX.Element {
       setSelectedPaymentId(created.id);
     } catch {
       setBanner({ type: 'cancelled', message: t('serverError') });
+      // Ztratila se jen odpověď? Platba mohla vzniknout – načíst přehled.
+      void loadBankPayments();
     } finally {
       setBankCreating(false);
     }
@@ -839,12 +865,14 @@ function BillingContent(): React.JSX.Element {
                     <span className="text-green-600">
                       {t('paymentsCredited', {
                         credited: bankResult.credited,
-                        balance: formatTokens(bankResult.balance),
+                        balance: formatTokens(balance ?? 0),
                       })}
                     </span>
+                  ) : bankResult.unverified ? (
+                    <span className="text-amber-700">{t('bankUnavailable')}</span>
                   ) : (
                     <span className="text-slate-500">
-                      {t('noNewPayments', { balance: formatTokens(bankResult.balance) })}
+                      {t('noNewPayments', { balance: formatTokens(balance ?? 0) })}
                     </span>
                   )}
                 </p>

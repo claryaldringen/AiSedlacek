@@ -96,11 +96,15 @@ export class UctarnaError extends Error {
 export type UctarnaPaymentStatus = 'pending' | 'paid' | 'expired' | 'cancelled';
 
 export interface UctarnaPayer {
+  /** Převodem na účet, nebo kartou na platební stránce Účtárny. */
+  method: 'bank' | 'card';
   account: string | null;
   name: string | null;
-  /** Označení pohybu v bance, např. `fio:27123456789`. */
+  /** Označení platby, např. `fio:27123456789` nebo `stripe:pi_…`. */
   transactionId: string;
   bookedOn: string;
+  /** Platba kartou v testovacím režimu brány – nejsou za ní skutečné peníze. */
+  test: boolean;
 }
 
 export interface UctarnaPaymentRequest {
@@ -115,6 +119,8 @@ export interface UctarnaPaymentRequest {
   paidAt: Date | null;
   /** Kolik skutečně přišlo (haléře); `null`, dokud není uhrazeno převodem. */
   paidAmountHalere: number | null;
+  /** Součet vratek platby kartou (haléře); 0, když se nic nevracelo. */
+  refundedAmountHalere: number;
   payer: UctarnaPayer | null;
   metadata: Record<string, unknown>;
   payment: { account: string; iban: string; spayd: string };
@@ -180,6 +186,13 @@ export function parsePaymentRequest(value: unknown): UctarnaPaymentRequest | nul
     return null;
   }
 
+  // Starší Účtárna pole neposílá – bez něj se nic nevracelo.
+  const refundedAmountHalere =
+    value.refundedAmount === null || value.refundedAmount === undefined
+      ? 0
+      : parseCzkAmount(value.refundedAmount);
+  if (refundedAmountHalere === null) return null;
+
   const expiresAt = optionalDate(value.expiresAt);
   const paidAt = optionalDate(value.paidAt);
   if (expiresAt === undefined || paidAt === undefined) return null;
@@ -194,9 +207,16 @@ export function parsePaymentRequest(value: unknown): UctarnaPaymentRequest | nul
 
   let payer: UctarnaPayer | null = null;
   if (isRecord(value.payer)) {
-    const { transactionId, bookedOn } = value.payer;
+    const { transactionId, bookedOn, method, test } = value.payer;
     if (typeof transactionId !== 'string' || typeof bookedOn !== 'string') return null;
+    // `method` přibyl s platbou kartou; starší Účtárna zná jen převod.
+    if (method !== undefined && method !== 'bank' && method !== 'card') return null;
+    // `test` chodí jen u testovací platby; cokoli jiného než chybějící/boolean
+    // je nečekaný tvar – takovou odpověď raději nezpracovat než připsat kredit.
+    if (test !== undefined && typeof test !== 'boolean') return null;
     payer = {
+      method: method ?? 'bank',
+      test: test === true,
       account: optionalText(value.payer.account),
       name: optionalText(value.payer.name),
       transactionId: transactionId.slice(0, 200),
@@ -214,6 +234,7 @@ export function parsePaymentRequest(value: unknown): UctarnaPaymentRequest | nul
     expiresAt,
     paidAt,
     paidAmountHalere,
+    refundedAmountHalere,
     payer,
     metadata: isRecord(value.metadata) ? value.metadata : {},
     payment: { account, iban, spayd },

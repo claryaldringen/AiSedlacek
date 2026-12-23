@@ -40,6 +40,11 @@ const LATE_CHECK_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
 const LATE_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const MAX_LATE_CHECKS = 5;
 const MAX_PENDING_CHECKS = 10;
+/**
+ * Celkový čas jednoho ověření na vyžádání. Stránka se ptá každých 20 s –
+ * pomalá Účtárna (timeout 10 s na dotaz) nesmí nechat ověření běžet přes sebe.
+ */
+const CHECK_TIME_BUDGET_MS = 15_000;
 /** Kolik uzavřených požadavků se vrací v přehledu. */
 const LISTED_CLOSED_REQUESTS = 5;
 
@@ -172,7 +177,17 @@ export async function syncPaymentRequest(
       `[uctarna] Požadavek ${local.uctarnaId} (uživatel ${local.userId}) nesedí s lokálním ` +
         `záznamem: ${mismatch} – nepřipisuje se, vyřešit ručně`,
     );
-    return { outcome: 'manual', request: local };
+    return { outcome: 'manual', request: await touch(local, now) };
+  }
+
+  if (remote.refundedAmountHalere > 0) {
+    // Vratka platby kartou (ve Stripe Účtárny). Kredit se automaticky neodebírá
+    // (mohl být utracen a zůstatek nesmí do minusu) – jen stopa k ručnímu dořešení.
+    console.warn(
+      `[uctarna] Platba ${local.uctarnaId} (uživatel ${local.userId}) byla vrácena: ` +
+        `${formatHalere(remote.refundedAmountHalere)} Kč z ` +
+        `${formatHalere(remote.paidAmountHalere ?? 0)} Kč – kredit zkontrolovat ručně`,
+    );
   }
 
   if (remote.status !== 'paid') {
@@ -186,8 +201,14 @@ export async function syncPaymentRequest(
     }
     // Podmíněně: souběžný běh mohl platbu mezitím připsat (tento běh četl stav
     // z Účtárny ještě před spárováním) – připsaný záznam se zpět nepřepisuje.
+    // „pending“ z Účtárny smí potvrdit jen lokální „pending“: opožděný zápis by
+    // jinak vrátil mezi čekající požadavek, který uživatel mezitím zrušil.
     const updated = await prisma.paymentRequest.updateMany({
-      where: { id: local.id, creditedAt: null, status: { not: 'paid' } },
+      where: {
+        id: local.id,
+        creditedAt: null,
+        status: remote.status === 'pending' ? 'pending' : { not: 'paid' },
+      },
       data: { status: remote.status, lastCheckedAt: now },
     });
     const request = (await prisma.paymentRequest.findUnique({ where: { id: local.id } })) ?? local;
@@ -226,6 +247,24 @@ export async function syncPaymentRequest(
     return { outcome: 'already_credited', request: local };
   }
 
+  if (remote.payer?.test) {
+    // Testovací režim platební brány – žádné skutečné peníze, nic se nepřipisuje.
+    console.error(
+      `[uctarna] Požadavek ${local.uctarnaId} (uživatel ${local.userId}) je zaplacený ` +
+        `testovací platbou (${formatHalere(paid)} Kč) – nepřipisuje se`,
+    );
+    return { outcome: 'manual', request: await touch(local, now) };
+  }
+
+  if (remote.refundedAmountHalere > 0) {
+    // Vráceno dřív, než se stihlo připsat – připsání nechat na ručním rozhodnutí.
+    console.error(
+      `[uctarna] Požadavek ${local.uctarnaId} (uživatel ${local.userId}) má vratku ještě ` +
+        'před připsáním kreditu – nepřipisuje se, vyřešit ručně',
+    );
+    return { outcome: 'manual', request: await touch(local, now) };
+  }
+
   const tokens = czkToTokens(paid);
   if (!Number.isSafeInteger(tokens) || tokens <= 0 || tokens > MAX_LEDGER_AMOUNT) {
     console.error(
@@ -255,7 +294,10 @@ export async function syncPaymentRequest(
     type: 'topup_bank',
     amount: tokens,
     amountCzk: paid,
-    description: `Bankovní převod: ${formatHalere(paid)} Kč`,
+    description:
+      remote.payer?.method === 'card'
+        ? `Platba kartou (Účtárna): ${formatHalere(paid)} Kč`
+        : `Bankovní převod: ${formatHalere(paid)} Kč`,
     referenceId: ledgerReferenceId(local.uctarnaId),
   });
 
@@ -306,18 +348,30 @@ export async function checkUserPayments(
   const now = new Date();
   const [pending, late] = await Promise.all([
     prisma.paymentRequest.findMany({
-      where: { userId, status: 'pending' },
+      where: { userId, status: 'pending', expiresAt: { gt: now } },
       orderBy: { createdAt: 'desc' },
       take: MAX_PENDING_CHECKS,
     }),
+    // Zrušené a prošlé – a také „pending“ po lhůtě: požadavek, který nejde ověřit
+    // (404, nesoulad, zaplaceno bez částky), by jinak zůstal čekající navždy
+    // a ověřoval se při každém dotazu. Všechny jen občas a jen v okně.
     prisma.paymentRequest.findMany({
       where: {
         userId,
-        status: { in: ['expired', 'cancelled'] },
         createdAt: { gt: new Date(now.getTime() - LATE_CHECK_WINDOW_MS) },
-        OR: [
-          { lastCheckedAt: null },
-          { lastCheckedAt: { lt: new Date(now.getTime() - LATE_CHECK_INTERVAL_MS) } },
+        AND: [
+          {
+            OR: [
+              { status: { in: ['expired', 'cancelled'] } },
+              { status: 'pending', expiresAt: { lte: now } },
+            ],
+          },
+          {
+            OR: [
+              { lastCheckedAt: null },
+              { lastCheckedAt: { lt: new Date(now.getTime() - LATE_CHECK_INTERVAL_MS) } },
+            ],
+          },
         ],
       },
       orderBy: { createdAt: 'desc' },
@@ -326,13 +380,23 @@ export async function checkUserPayments(
   ]);
 
   const summary: CheckSummary = { credited: 0, failed: 0 };
+  const startedAt = Date.now();
   for (const request of [...pending, ...late]) {
+    if (Date.now() - startedAt > CHECK_TIME_BUDGET_MS) {
+      // Zbytek se ověří příště (nebo webhookem) – výsledek je neúplný.
+      summary.failed++;
+      break;
+    }
     try {
       const result = await syncPaymentRequest(config, request);
       if (result.outcome === 'credited') summary.credited++;
     } catch (err) {
       summary.failed++;
       logSyncError(request.uctarnaId, err);
+      // Účtárna požadavek nezná – zaznamenat pokus, ať se po lhůtě ptáme jen občas.
+      if (err instanceof UctarnaError && err.kind === 'not_found') {
+        await touch(request, new Date()).catch(() => undefined);
+      }
       // Účtárna neodpovídá – další dotazy by jen čekaly na timeout.
       if (err instanceof UctarnaError && err.kind === 'unavailable') break;
     }

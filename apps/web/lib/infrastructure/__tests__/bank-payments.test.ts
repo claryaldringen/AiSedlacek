@@ -83,6 +83,7 @@ function remote(overrides: Record<string, unknown> = {}): Record<string, unknown
     expiresAt: new Date('2027-01-20T12:00:00Z'),
     paidAt: null,
     paidAmountHalere: null,
+    refundedAmountHalere: 0,
     payer: null,
     metadata: { userId: 'user-1' },
     payment: { account: 'a', iban: 'b', spayd: 'SPD*1.0' },
@@ -95,7 +96,14 @@ function paid(overrides: Record<string, unknown> = {}): Record<string, unknown> 
     status: 'paid',
     paidAt: new Date('2027-01-15T08:00:00Z'),
     paidAmountHalere: 50_000,
-    payer: { account: null, name: null, transactionId: 'fio:1', bookedOn: '2027-01-15' },
+    payer: {
+      method: 'bank',
+      test: false,
+      account: null,
+      name: null,
+      transactionId: 'fio:1',
+      bookedOn: '2027-01-15',
+    },
     ...overrides,
   });
 }
@@ -215,8 +223,14 @@ describe('syncPaymentRequest', () => {
       expect(result.request.status).toBe(status);
       expect(mockCreateTransaction).not.toHaveBeenCalled();
       // Jen dosud nepřipsaný záznam – připsanou platbu zápis stavu nepřepíše.
+      // „pending“ z Účtárny potvrdí jen lokální „pending“ – právě zrušený požadavek
+      // se opožděným zápisem mezi čekající nevrátí.
       expect(mockUpdateMany).toHaveBeenCalledWith({
-        where: { id: 'pr-1', creditedAt: null, status: { not: 'paid' } },
+        where: {
+          id: 'pr-1',
+          creditedAt: null,
+          status: status === 'pending' ? 'pending' : { not: 'paid' },
+        },
         data: { status, lastCheckedAt: expect.any(Date) },
       });
       expect(mockUpdate).not.toHaveBeenCalled();
@@ -236,6 +250,86 @@ describe('syncPaymentRequest', () => {
     expect(mockCreateTransaction).not.toHaveBeenCalled();
     expect(mockUpdateMany).not.toHaveBeenCalled();
     expect(errorSpy).toHaveBeenCalled();
+    // Pokus se zaznamená – po lhůtě se takový požadavek ověřuje jen občas.
+    expect(mockUpdate).toHaveBeenCalledWith({
+      where: { id: 'pr-1' },
+      data: { lastCheckedAt: expect.any(Date) },
+    });
+  });
+
+  it('testovací platba kartou se nepřipíše', async () => {
+    mockGetPaymentRequest.mockResolvedValue(
+      paid({
+        payer: {
+          method: 'card',
+          test: true,
+          account: null,
+          name: null,
+          transactionId: 'stripe:pi_test',
+          bookedOn: '2027-01-15',
+        },
+      }),
+    );
+
+    const result = await syncPaymentRequest(config, local());
+
+    expect(result.outcome).toBe('manual');
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(mockUpdateMany).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('testovací platbou'));
+  });
+
+  it('ostrá platba kartou se připíše s popisem platby kartou', async () => {
+    mockGetPaymentRequest.mockResolvedValue(
+      paid({
+        payer: {
+          method: 'card',
+          test: false,
+          account: null,
+          name: null,
+          transactionId: 'stripe:pi_live',
+          bookedOn: '2027-01-15',
+        },
+      }),
+    );
+
+    const result = await syncPaymentRequest(config, local());
+
+    expect(result.outcome).toBe('credited');
+    expect(mockCreateTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'topup_bank',
+        amountCzk: 50_000,
+        description: 'Platba kartou (Účtárna): 500 Kč',
+        referenceId: `uctarna-${ID}`,
+      }),
+    );
+  });
+
+  it('vratka už připsané platby: jen varování, kredit se neodebírá', async () => {
+    mockGetPaymentRequest.mockResolvedValue(paid({ refundedAmountHalere: 20_000 }));
+
+    const result = await syncPaymentRequest(
+      config,
+      local({ status: 'paid', paidAmountCzk: 50_000, creditedAt: new Date() }),
+    );
+
+    expect(result.outcome).toBe('already_credited');
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(ID));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('user-1'));
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('200 Kč z 500 Kč – kredit zkontrolovat ručně'),
+    );
+  });
+
+  it('vratka ještě před připsáním: nepřipíše se, ručně', async () => {
+    mockGetPaymentRequest.mockResolvedValue(paid({ refundedAmountHalere: 50_000 }));
+
+    const result = await syncPaymentRequest(config, local());
+
+    expect(result.outcome).toBe('manual');
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
   });
 
   it('zaplaceno bez zaplacené částky → ručně, nic nepřipíše', async () => {
@@ -326,11 +420,58 @@ describe('checkUserPayments', () => {
     const summary = await checkUserPayments(config, 'user-1');
 
     expect(summary).toEqual({ credited: 1, failed: 0 });
-    expect(mockFindMany.mock.calls[0]![0].where).toEqual({ userId: 'user-1', status: 'pending' });
-    expect(mockFindMany.mock.calls[1]![0].where).toMatchObject({
+    // Čekající jen v platnosti – ty se ověřují pokaždé.
+    expect(mockFindMany.mock.calls[0]![0].where).toEqual({
       userId: 'user-1',
-      status: { in: ['expired', 'cancelled'] },
+      status: 'pending',
+      expiresAt: { gt: expect.any(Date) },
     });
+    // Uzavřené a „pending“ po lhůtě (neověřitelné) jen občas a jen v okně.
+    const lateWhere = mockFindMany.mock.calls[1]![0].where;
+    expect(lateWhere.userId).toBe('user-1');
+    expect(lateWhere.createdAt).toEqual({ gt: expect.any(Date) });
+    expect(lateWhere.AND[0].OR).toEqual([
+      { status: { in: ['expired', 'cancelled'] } },
+      { status: 'pending', expiresAt: { lte: expect.any(Date) } },
+    ]);
+    expect(lateWhere.AND[1].OR).toEqual([
+      { lastCheckedAt: null },
+      { lastCheckedAt: { lt: expect.any(Date) } },
+    ]);
+  });
+
+  it('požadavek, který Účtárna nezná (404), zaznamená pokus a pokračuje dalším', async () => {
+    mockFindMany.mockResolvedValueOnce([local(), local({ id: 'pr-2' })]).mockResolvedValueOnce([]);
+    mockGetPaymentRequest
+      .mockRejectedValueOnce(new UctarnaError('not_found', 'HTTP 404', 404))
+      .mockResolvedValueOnce(remote());
+
+    const summary = await checkUserPayments(config, 'user-1');
+
+    expect(summary).toEqual({ credited: 0, failed: 1 });
+    expect(mockUpdate).toHaveBeenCalledWith({
+      where: { id: 'pr-1' },
+      data: { lastCheckedAt: expect.any(Date) },
+    });
+    expect(mockGetPaymentRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('po vyčerpání časového stropu skončí a výsledek označí za neúplný', async () => {
+    mockFindMany
+      .mockResolvedValueOnce([local(), local({ id: 'pr-2' }), local({ id: 'pr-3' })])
+      .mockResolvedValueOnce([]);
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    // První dotaz trvá 16 s – přes strop 15 s.
+    mockGetPaymentRequest.mockImplementation(async () => {
+      clock += 16_000;
+      return remote();
+    });
+
+    const summary = await checkUserPayments(config, 'user-1');
+
+    expect(summary).toEqual({ credited: 0, failed: 1 });
+    expect(mockGetPaymentRequest).toHaveBeenCalledTimes(1);
   });
 
   it('při výpadku Účtárny skončí po prvním dotazu', async () => {

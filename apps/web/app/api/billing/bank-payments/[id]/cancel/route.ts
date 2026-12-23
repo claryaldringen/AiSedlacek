@@ -2,8 +2,13 @@ import { NextResponse } from 'next/server';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { prisma } from '@/lib/infrastructure/db';
+import { rateLimit } from '@/lib/infrastructure/rate-limit';
 import { logSyncError, syncPaymentRequest, toView } from '@/lib/infrastructure/bank-payments';
 import { cancelPaymentRequest, getUctarnaConfig, UctarnaError } from '@/lib/infrastructure/uctarna';
+
+/** Nejvýš tolik zrušení na uživatele za okno (víc než kolik jde požadavků založit). */
+const CANCEL_LIMIT = 10;
+const CANCEL_WINDOW_MS = 10 * 60 * 1000;
 
 /**
  * Zruší nezaplacený požadavek (v Účtárně i lokálně). Když Účtárna zrušení
@@ -33,6 +38,15 @@ export async function POST(
   const config = getUctarnaConfig();
   if (!config) {
     return NextResponse.json({ error: t('bankTransferNotConfigured') }, { status: 503 });
+  }
+
+  // Každé zrušení je volání Účtárny – stejně jako u ověření ho držet na uzdě.
+  const limit = rateLimit(`bank-payment-cancel:${userId}`, CANCEL_LIMIT, CANCEL_WINDOW_MS);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: t('rateLimited'), retryAfterSeconds: limit.retryAfterSeconds },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } },
+    );
   }
 
   try {
