@@ -7,6 +7,7 @@ import { JobError } from '../lib/job-error';
 import { LANGUAGE_NAMES, LANGUAGE_NAMES_CS_GENITIVE } from '../lib/languages';
 import { prisma } from '@ai-sedlacek/db';
 import { LLM_MAX_TOKENS, TEXT_MODEL } from '@ai-sedlacek/shared';
+import { finishRunningJob } from '../lib/job-status';
 
 const STEPS_CS = {
   loading: 'Načítám dokument…',
@@ -178,14 +179,11 @@ Return ONLY the updated translation in markdown, nothing else.`;
     chargedCredits: chargedCreditsOf(billing),
   });
 
-  // Mark job as completed
-  await prisma.processingJob.update({
-    where: { id: jobId },
-    data: {
-      status: 'completed',
-      currentStep: s.done,
-      completedPages: 1,
-    },
+  // Mark job as completed (zrušený job se nepřepisuje)
+  await finishRunningJob(jobId, {
+    status: 'completed',
+    currentStep: s.done,
+    completedPages: 1,
   });
 }
 

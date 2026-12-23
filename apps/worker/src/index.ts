@@ -1,11 +1,15 @@
 /**
- * Processing Worker — polls Neon DB for queued ProcessingJobs and processes them.
+ * Processing Worker — polls the PostgreSQL queue (ProcessingJob) and processes queued jobs.
  *
  * Concurrency model:
  * - Jobs run in parallel by default
  * - OCR jobs for the SAME collection run sequentially (to preserve page context)
  * - Everything else (retranslate, generate-context, fix-contexts, OCR of different
  *   collections) runs concurrently
+ *
+ * Shutdown (SIGTERM/SIGINT): stop claiming jobs, let running jobs reach a safe
+ * boundary (see lib/shutdown.ts), then exit. PM2 `kill_timeout` must be longer
+ * than SHUTDOWN_TIMEOUT_MS (ecosystem.config.cjs).
  *
  * Run: npm start (or npm run dev for watch mode)
  */
@@ -21,6 +25,8 @@ import { reclaimStuckJobs, STALE_JOB_MS } from './lib/reclaim';
 import { parseOcrJobOptions } from './lib/job-options';
 import { assertLlmProviderAllowed } from './lib/startup-checks';
 import { handleJobFailure } from './lib/job-failure';
+import { requestShutdown, waitForIdle } from './lib/shutdown';
+import { configureSharp } from './lib/sharp-config';
 
 // Fail-fast na nebezpečnou konfiguraci dřív, než worker začne brát joby (SEC-12)
 try {
@@ -30,10 +36,18 @@ try {
   process.exit(1);
 }
 
+configureSharp();
+
 const POLL_INTERVAL_MS = 3000;
 const MAX_CONCURRENT_JOBS = 5;
+// Jak dlouho po signálu čekat na běžící joby. Musí být kratší než `kill_timeout`
+// v ecosystem.config.cjs (300 s), jinak PM2 pošle SIGKILL dřív.
+const SHUTDOWN_TIMEOUT_MS = 4 * 60 * 1000;
 let running = true;
-let activeJobCount = 0;
+
+// Joby běžící v tomto procesu – limit souběhu, čekání při ukončení a výjimka
+// z periodického úklidu (reclaimStuckJobs).
+const activeJobIds = new Set<string>();
 
 // Track which collections have an active OCR job (to keep OCR sequential per collection)
 const activeOcrCollections = new Set<string>();
@@ -86,7 +100,7 @@ async function executeJob(job: {
       default:
         throw new Error(`Neznámý typ jobu: ${jobType}`);
     }
-    console.log(`[Worker] Job ${job.id} (${jobType}) completed`);
+    console.log(`[Worker] Job ${job.id} (${jobType}) finished`);
   } catch (err) {
     // Chyba s kódem pro UI (kredit blokovaný jinou akcí = credit_busy), viz job-failure.ts
     await handleJobFailure({ id: job.id, type: jobType, pageIds: job.pageIds }, err);
@@ -99,7 +113,7 @@ async function executeJob(job: {
         err instanceof Error ? err.message : err,
       );
     });
-    activeJobCount--;
+    activeJobIds.delete(job.id);
     if (jobType === 'ocr') {
       activeOcrCollections.delete(collectionKey);
     }
@@ -114,10 +128,10 @@ async function pollForJobs(): Promise<void> {
       // Periodic backstop sweep for jobs orphaned while the worker kept running.
       if (Date.now() - lastStaleSweep > STALE_JOB_MS) {
         lastStaleSweep = Date.now();
-        await reclaimStuckJobs(false);
+        await reclaimStuckJobs(false, activeJobIds);
       }
 
-      if (activeJobCount >= MAX_CONCURRENT_JOBS) {
+      if (activeJobIds.size >= MAX_CONCURRENT_JOBS) {
         // At capacity — wait before polling
         await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
         continue;
@@ -130,7 +144,7 @@ async function pollForJobs(): Promise<void> {
       });
 
       for (const job of jobs) {
-        if (activeJobCount >= MAX_CONCURRENT_JOBS) break;
+        if (!running || activeJobIds.size >= MAX_CONCURRENT_JOBS) break;
 
         const jobType = job.type || 'ocr';
         const collectionKey = job.collectionId ?? job.id;
@@ -148,23 +162,27 @@ async function pollForJobs(): Promise<void> {
 
         if (claimed.count === 0) continue;
 
+        // Signál k ukončení přišel během claimu – job vrátit, nespouštět.
+        if (!running) {
+          await prisma.processingJob.updateMany({
+            where: { id: job.id, status: 'running' },
+            data: { status: 'queued', currentStep: null },
+          });
+          break;
+        }
+
         // Track and launch concurrently
-        activeJobCount++;
+        activeJobIds.add(job.id);
         if (jobType === 'ocr') {
           activeOcrCollections.add(collectionKey);
         }
         void executeJob(job);
       }
     } catch (err) {
+      // Jen log a další pokus za POLL_INTERVAL_MS. Prisma se po výpadku připojí
+      // sama; `$disconnect()` by tu ukončil spojení i běžícím jobům uprostřed
+      // transakcí (vyúčtování, uložení výsledku).
       console.error('[Worker] Poll error:', err instanceof Error ? err.message : err);
-      // Reconnect on connection loss
-      try {
-        await prisma.$disconnect();
-        await prisma.$connect();
-        console.log('[Worker] Reconnected to database');
-      } catch {
-        console.error('[Worker] Failed to reconnect, will retry next poll');
-      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
@@ -172,14 +190,35 @@ async function pollForJobs(): Promise<void> {
 }
 
 // Graceful shutdown
-process.on('SIGTERM', () => {
-  console.log('[Worker] Shutting down…');
+let shutdownStarted = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (shutdownStarted) return;
+  shutdownStarted = true;
   running = false;
-});
-process.on('SIGINT', () => {
-  console.log('[Worker] Shutting down…');
-  running = false;
-});
+  requestShutdown();
+  console.log(
+    `[Worker] ${signal} – shutting down, waiting for ${activeJobIds.size} running job(s) ` +
+      `(max ${SHUTDOWN_TIMEOUT_MS / 1000}s)…`,
+  );
+
+  const idle = await waitForIdle(() => activeJobIds.size, SHUTDOWN_TIMEOUT_MS);
+  if (idle) {
+    console.log('[Worker] All jobs finished, exiting');
+  } else {
+    // Zbylé joby zůstanou `running` a vrátí je startovní reclaim (se značkou –
+    // job, který nedoběhne ani za limit, se do MAX_RECLAIMS počítat má).
+    console.error(
+      `[Worker] Shutdown timeout – exiting with ${activeJobIds.size} job(s) still running: ` +
+        [...activeJobIds].join(', '),
+    );
+  }
+  await prisma.$disconnect().catch(() => {});
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
 // Never let a stray rejection/exception silently kill the worker without a trace.
 process.on('unhandledRejection', (reason) => {

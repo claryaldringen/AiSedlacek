@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   prisma: {
-    processingJob: { update: vi.fn() },
+    processingJob: { update: vi.fn(), updateMany: vi.fn() },
     document: { findUnique: vi.fn(), update: vi.fn() },
     translation: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
     documentVersion: { findFirst: vi.fn(), create: vi.fn() },
@@ -39,6 +39,7 @@ function setup(opts: { atStart: string | null; atSave: string | null }): void {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.prisma.processingJob.update.mockResolvedValue({});
+  mocks.prisma.processingJob.updateMany.mockResolvedValue({ count: 1 });
   mocks.prisma.document.update.mockResolvedValue({});
   mocks.prisma.translation.create.mockResolvedValue({});
   mocks.prisma.translation.updateMany.mockResolvedValue({ count: 1 });
@@ -81,9 +82,7 @@ describe('retranslate – souběžná ruční úprava překladu', () => {
       }),
     ]);
     // Job se neoznačí jako dokončený
-    expect(mocks.prisma.processingJob.update).not.toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) }),
-    );
+    expect(mocks.prisma.processingJob.updateMany).not.toHaveBeenCalled();
   });
 
   it('beze změny: verzuje aktuální text a přepíše ho podmíněně', async () => {
@@ -121,8 +120,8 @@ describe('retranslate – souběžná ruční úprava překladu', () => {
       data: { updatedAt: expect.any(Date) },
       select: { id: true },
     });
-    expect(mocks.prisma.processingJob.update).toHaveBeenLastCalledWith({
-      where: { id: 'job-r' },
+    expect(mocks.prisma.processingJob.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 'job-r', status: 'running' },
       data: expect.objectContaining({ status: 'completed' }),
     });
   });

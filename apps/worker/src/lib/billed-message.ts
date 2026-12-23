@@ -49,8 +49,35 @@ export async function createBilledMessage(
       },
     ],
   );
+  if (!outcome.ok) logUnbilledCall(billing, result, outcome.error);
   return { response: result, billing: outcome };
 }
+
+/**
+ * Volání proběhlo (Anthropic ho účtuje), ale odečet kreditu selhal (chyba DB).
+ * Strukturovaný záznam, podle kterého jde položku doúčtovat ručně – hledat
+ * `UNBILLED_LLM_CALL` v logu workeru.
+ */
+function logUnbilledCall(billing: CallBilling, response: LlmResponse, error: unknown): void {
+  console.error(
+    '[Billing] UNBILLED_LLM_CALL',
+    JSON.stringify({
+      userId: billing.userId,
+      jobId: billing.jobId,
+      referenceId: billing.referenceId,
+      description: billing.description,
+      collectionId: billing.collectionId ?? null,
+      model: response.model,
+      inputTokens: response.inputTokens,
+      outputTokens: response.outputTokens,
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+}
+
+/** Hláška do `errors` jobu, který se zastavil kvůli selhanému odečtu kreditu. */
+export const BILLING_FAILED_MESSAGE =
+  'Odečet kreditu selhal – výsledek posledního kroku je uložen, zpracování zastaveno';
 
 /** Kredity skutečně odečtené za volání, nebo null, když vyúčtování selhalo (BIL-11). */
 export function chargedCreditsOf(outcome: BillingOutcome): number | null {

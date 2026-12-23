@@ -2,9 +2,8 @@
  * Worker handler for fixing document-level contexts against collection context.
  */
 
-import { createBilledMessage } from '../lib/billed-message';
+import { BILLING_FAILED_MESSAGE, createBilledMessage } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
-import { createVersion } from '@ai-sedlacek/db/versioning';
 import { chargedReferenceIds } from '@ai-sedlacek/db/billing';
 import { describeJobError } from '../lib/job-error';
 import {
@@ -14,11 +13,75 @@ import {
   type JobErrorCode,
 } from '@ai-sedlacek/shared';
 import { errorsKeepingReclaimMarkers } from '../lib/reclaim';
+import { isShuttingDown, requeueForShutdown } from '../lib/shutdown';
 
 // Poznámka k dokumentu, který opakovaný běh přeskočil (FIX_CONTEXT_SKIPPED_NOTE) –
 // výsledek předchozího běhu (i případná chyba, např. useknutý výstup po
 // vyúčtování) se tak neztratí a UI podle ní spočítá přeskočené dokumenty.
 export { FIX_CONTEXT_SKIPPED_NOTE };
+
+/**
+ * Poznámka k dokumentu, jehož kontext uživatel během běhu jobu ručně upravil –
+ * ruční úprava má přednost, oprava od modelu se neuloží (spotřeba je zaúčtovaná).
+ */
+export const FIX_CONTEXT_CHANGED_NOTE =
+  'kontext byl mezitím ručně upraven – oprava se neuložila, ruční úprava zůstala';
+
+const SAVE_MAX_ATTEMPTS = 3;
+
+function isUniqueViolation(e: unknown): boolean {
+  return (
+    typeof e === 'object' && e !== null && 'code' in e && (e as { code: unknown }).code === 'P2002'
+  );
+}
+
+/**
+ * Zapíše opravený kontext – jen pokud kontext v DB pořád odpovídá stavu, ze
+ * kterého job vycházel (dokumenty se načítají na začátku a job běží i desítky
+ * minut). V jedné transakci podmíněný zápis `updateMany where context = výchozí`
+ * (podmínku vyhodnotí Postgres po zamčení řádku) a verze s předchozím kontextem.
+ * Kolize čísla verze (P2002) transakci vrátí a zopakuje.
+ *
+ * @returns false, pokud se kontext mezitím změnil (nic se nezapsalo)
+ */
+async function saveFixedContext(
+  documentId: string,
+  baseContext: string,
+  newContext: string,
+  model: string,
+): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const { count } = await tx.document.updateMany({
+          where: { id: documentId, context: baseContext },
+          data: { context: newContext },
+        });
+        if (count === 0) return false;
+
+        const last = await tx.documentVersion.findFirst({
+          where: { documentId },
+          orderBy: { version: 'desc' },
+          select: { version: true },
+        });
+        await tx.documentVersion.create({
+          data: {
+            documentId,
+            version: (last?.version ?? 0) + 1,
+            field: 'context',
+            content: baseContext,
+            source: 'ai_regenerate',
+            model,
+          },
+        });
+        return true;
+      });
+    } catch (e) {
+      if (isUniqueViolation(e) && attempt < SAVE_MAX_ATTEMPTS) continue;
+      throw e;
+    }
+  }
+}
 
 export interface FixContextsJobData {
   collectionId: string;
@@ -80,9 +143,12 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
   let failed = 0;
   // Kredit nestačí (insufficient_credit) nebo ho blokuje jiná akce (credit_busy)
   let creditStop: JobErrorCode | null = null;
+  // Odečet kreditu selhal (chyba DB) – další dokumenty se nevolají, jinak by
+  // model běžel dál na účet provozovatele (stejně jako OCR dávky).
+  let billingFailed = false;
   const errors: string[] = [];
 
-  for (const doc of documents) {
+  for (const [docIndex, doc] of documents.entries()) {
     const referenceId = `fix-context:${jobId}:${doc.id}`;
 
     if (paid.has(referenceId)) {
@@ -103,7 +169,7 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
       // Rezervace před každým voláním a vyúčtování hned po něm (BIL-1) – spotřeba
       // vznikla, i když se výsledek neuloží. Deterministický referenceId (bez
       // Date.now()) – opakovaný běh jobu neúčtuje tentýž dokument dvakrát.
-      const { response } = await createBilledMessage(
+      const { response, billing } = await createBilledMessage(
         {
           userId,
           jobId,
@@ -142,6 +208,10 @@ Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.`,
         },
       );
 
+      // Nevyúčtovanou položku zalogoval createBilledMessage (UNBILLED_LLM_CALL);
+      // výsledek tohoto dokumentu se ještě uloží, smyčka skončí pod try/catch.
+      if (!billing.ok) billingFailed = true;
+
       // Useknutý (max_tokens) nebo odmítnutý výstup kontext nepřepíše
       if (response.stopReason !== 'end_turn') {
         throw new Error(
@@ -151,16 +221,21 @@ Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.`,
 
       const newContext = response.text;
 
+      let saved = true;
       if (newContext && newContext !== doc.context) {
-        await createVersion(doc.id, 'context', doc.context, 'ai_regenerate', response.model);
-        await prisma.document.update({
-          where: { id: doc.id },
-          data: { context: newContext },
-        });
+        saved = await saveFixedContext(doc.id, doc.context, newContext, response.model);
       }
 
       completed++;
-      succeeded++;
+      if (saved) {
+        succeeded++;
+      } else {
+        // Ruční úprava během jobu má přednost – ani úspěch, ani chyba
+        console.warn(
+          `[Worker:fix-contexts] Context of document ${doc.id} changed during the job – fix discarded`,
+        );
+        errors.push(`Dokument ${doc.id}: ${FIX_CONTEXT_CHANGED_NOTE}`);
+      }
     } catch (err) {
       const described = describeJobError(err);
       if (described.code === 'insufficient_credit' || described.code === 'credit_busy') {
@@ -186,6 +261,11 @@ Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.`,
       errors.push(`Dokument ${doc.id}: ${message}`);
     }
 
+    if (billingFailed) {
+      errors.push(BILLING_FAILED_MESSAGE);
+      break;
+    }
+
     await prisma.processingJob.update({
       where: { id: jobId },
       data: {
@@ -202,6 +282,13 @@ Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.`,
     if (jobRecord?.status === 'cancelled') {
       return;
     }
+
+    // Řízené ukončení workeru: zbylé dokumenty dodělá job po restartu (zaplacené
+    // přeskočí podle ledgeru). Bez značky reclaimu – viz requeueForShutdown.
+    if (isShuttingDown() && docIndex < documents.length - 1) {
+      await requeueForShutdown(jobId);
+      return;
+    }
   }
 
   // Mark job as completed. Přeskočené dokumenty (zaplacené v přerušeném běhu)
@@ -211,9 +298,10 @@ Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.`,
   await prisma.processingJob.update({
     where: { id: jobId },
     data: {
-      status: creditStop || allFailed ? 'error' : 'completed',
-      currentStep:
-        creditStop === 'credit_busy'
+      status: creditStop || billingFailed || allFailed ? 'error' : 'completed',
+      currentStep: billingFailed
+        ? 'Odečet kreditu selhal'
+        : creditStop === 'credit_busy'
           ? 'Kredit rezervovaný jiným zpracováním'
           : creditStop
             ? 'Nedostatečný kredit'

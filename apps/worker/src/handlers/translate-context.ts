@@ -6,6 +6,8 @@ import { createBilledMessage } from '../lib/billed-message';
 import { LANGUAGE_NAMES } from '../lib/languages';
 import { prisma } from '@ai-sedlacek/db';
 import { LLM_MAX_TOKENS, TEXT_MODEL } from '@ai-sedlacek/shared';
+import { saveCollectionContext } from '../lib/collection-context';
+import { finishRunningJob } from '../lib/job-status';
 
 export interface TranslateContextJobData {
   collectionId: string;
@@ -21,12 +23,15 @@ export async function handleTranslateContext(
 
   const collection = await prisma.collection.findUnique({
     where: { id: collectionId },
-    select: { context: true, contextLanguage: true, name: true },
+    select: { userId: true, context: true, contextLanguage: true, name: true },
   });
 
-  if (!collection || !collection.context) {
+  // Svazek musí patřit uživateli, na jehož účet job běží (stejně jako ostatní handlery)
+  if (!collection || collection.userId !== userId || !collection.context) {
     throw new Error(`Collection ${collectionId} not found or has no context`);
   }
+  // Kontext na začátku jobu – překlad ho nahrazuje, jen pokud se mezitím nezměnil
+  const baseContext = collection.context;
 
   await prisma.processingJob.update({
     where: { id: jobId },
@@ -70,18 +75,18 @@ ${collection.context}`,
     throw new Error('Model nevrátil kompletní překlad kontextu – kontext svazku zůstal beze změny');
   }
 
-  await prisma.collection.update({
-    where: { id: collectionId },
-    data: { context, contextLanguage: targetLanguage },
+  await saveCollectionContext({
+    jobId,
+    collectionId,
+    baseContext,
+    context,
+    contextLanguage: targetLanguage,
   });
 
-  // Mark job as completed
-  await prisma.processingJob.update({
-    where: { id: jobId },
-    data: {
-      status: 'completed',
-      currentStep: 'Hotovo',
-      completedPages: 1,
-    },
+  // Mark job as completed (zrušený job se nepřepisuje)
+  await finishRunningJob(jobId, {
+    status: 'completed',
+    currentStep: 'Hotovo',
+    completedPages: 1,
   });
 }

@@ -61,8 +61,17 @@ export async function errorsKeepingReclaimMarkers(
  * touches jobs that have been stale for STALE_JOB_MS as a backstop.
  *
  * Job, který už byl vrácen MAX_RECLAIMS-krát, se znovu nespouští a skončí `error`.
+ *
+ * `activeJobIds` jsou joby, které v TOMTO procesu právě běží – periodický úklid
+ * je vynechá, i když jejich řádek dlouho nikdo neaktualizoval (dlouhé volání
+ * modelu bez průběhu). Vrácení do fronty by job spustilo podruhé souběžně
+ * s prvním během a uvolnilo by mu rezervaci kreditu pod rukama. Startovní
+ * úklid je ignoruje (při startu nic neběží).
  */
-export async function reclaimStuckJobs(onStartup: boolean): Promise<void> {
+export async function reclaimStuckJobs(
+  onStartup: boolean,
+  activeJobIds: ReadonlySet<string> = new Set(),
+): Promise<void> {
   // Rezervace kreditu po vypršení (pád webu uprostřed chatu apod., BIL-1) –
   // nezávisle na jobech, chyba úklidu nesmí zastavit obnovu jobů.
   await releaseExpiredHolds().catch((err: unknown) => {
@@ -83,10 +92,16 @@ export async function reclaimStuckJobs(onStartup: boolean): Promise<void> {
     const where = onStartup
       ? { status: 'running' }
       : { status: 'running', updatedAt: { lt: new Date(Date.now() - STALE_JOB_MS) } };
-    const stuck = await prisma.processingJob.findMany({
+    const found = await prisma.processingJob.findMany({
       where,
       select: { id: true, pageIds: true, errors: true },
     });
+    const stuck = onStartup ? found : found.filter((j) => !activeJobIds.has(j.id));
+    if (stuck.length < found.length) {
+      console.warn(
+        `[Worker] Stale sweep skipped ${found.length - stuck.length} job(s) still running in this process`,
+      );
+    }
     if (stuck.length === 0) return;
 
     const requeue = stuck.filter((j) => countReclaims(j.errors) < MAX_RECLAIMS);

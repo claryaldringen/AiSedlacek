@@ -5,10 +5,16 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     collection: { findUnique: vi.fn() },
     page: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-    document: { aggregate: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    document: {
+      findMany: vi.fn(),
+      findUnique: vi.fn(),
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+    },
     documentVersion: { createMany: vi.fn() },
     translation: { create: vi.fn(), upsert: vi.fn() },
-    processingJob: { update: vi.fn(), findUnique: vi.fn() },
+    processingJob: { update: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
     $transaction: vi.fn(),
   },
   // Klient uvnitř prisma.$transaction (regenerace, DAT-1)
@@ -32,6 +38,8 @@ vi.mock('@ai-sedlacek/ocr', async (importOriginal) => ({
   OcrRefusalError: (await importOriginal<typeof import('@ai-sedlacek/ocr')>()).OcrRefusalError,
   ocrBatchReservationCredits: (await importOriginal<typeof import('@ai-sedlacek/ocr')>())
     .ocrBatchReservationCredits,
+  parseJsonObjectLenient: (await importOriginal<typeof import('@ai-sedlacek/ocr')>())
+    .parseJsonObjectLenient,
   prepareImage: mocks.prepareImage,
   processWithClaudeBatch: mocks.processWithClaudeBatch,
   processWithClaudeBatchCli: vi.fn(),
@@ -52,10 +60,14 @@ import {
   COPY_FAILED_MESSAGE,
   RESULT_SAVE_FAILED_MESSAGE,
   TRANSLATION_FAILED_MESSAGE,
+  TRANSLATION_UNPARSEABLE_MESSAGE,
+  ocrUserPrompt,
+  parseTranslatedDocument,
 } from '../handlers/process-pages';
 import { OcrRefusalError } from '@ai-sedlacek/ocr';
 import { RECLAIM_MARKER } from '../lib/reclaim';
 import { JobError } from '../lib/job-error';
+import { requestShutdown, resetShutdownForTests, SHUTDOWN_REQUEUED_STEP } from '../lib/shutdown';
 import {
   billing,
   blockReservationsByOtherHolds,
@@ -138,7 +150,16 @@ beforeEach(() => {
   );
   mocks.prisma.page.update.mockResolvedValue({});
   mocks.prisma.page.updateMany.mockResolvedValue({ count: 0 });
-  mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 2000 } });
+  mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 2000 }]);
+  // Zdroj překladu existujícího dokumentu (loadTranslationSource) – z fixture stránky
+  mocks.prisma.document.findUnique.mockImplementation(
+    async ({ where }: { where: { id: string } }) => {
+      const doc = [...pages.values()].find((p) => p.document?.id === where.id)?.document;
+      return doc ? { ...doc, translations: doc.translations.slice(0, 1) } : null;
+    },
+  );
+  mocks.prisma.processingJob.updateMany.mockResolvedValue({ count: 1 });
+  resetShutdownForTests();
   mocks.prisma.document.findFirst.mockResolvedValue(null);
   let docCounter = 0;
   mocks.prisma.document.create.mockImplementation(async () => ({ id: `doc-${++docCounter}` }));
@@ -309,7 +330,7 @@ describe('processPages – deduplikace (SEC-2)', () => {
 describe('processPages – obrázky až pro konkrétní dávku (PERF-1)', () => {
   it('v přípravě obrázky jen hashuje a pro OCR je načte až těsně před svou dávkou', async () => {
     // Průměr 8000 tokenů/stránku → createBatches dá max. 2 stránky na dávku
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     addPage('p1');
     addPage('p2');
     addPage('p3');
@@ -425,7 +446,7 @@ describe('processPages – useknutý výstup dávky (LLM-2)', () => {
 describe('processPages – selhání billingu po volání API (R-9)', () => {
   it('výsledky už zaplacené dávky uloží a další dávky zastaví', async () => {
     // Průměr 8000 tokenů/stránku → max. 2 stránky na dávku: [p1, p2], [p3]
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     addPage('p1');
     addPage('p2');
     addPage('p3');
@@ -587,7 +608,7 @@ describe('processPages – nejednoznačné přiřazení výsledků dávky (LLM-3
 describe('processPages – deterministický referenceId odečtu dávky (BIL-3)', () => {
   it('po reclaimu nová dávka s jinými stránkami nekoliduje s klíčem staré dávky', async () => {
     // Max. 2 stránky na dávku → [p1, p2], [p3]
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     addPage('p1');
     addPage('p2');
     addPage('p3');
@@ -1068,7 +1089,7 @@ describe('processPages – přepis errors zachová značky reclaimu', () => {
 
   it('mezikrokový i závěrečný zápis errors značky ponechá', async () => {
     // Max. 2 stránky na dávku → [p1, p2] (odmítnuto), [p3]
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     addPage('p1');
     addPage('p2');
     addPage('p3');
@@ -1225,7 +1246,7 @@ describe('processPages – rezervace kreditu (BIL-1)', () => {
     const { ocrBatchReservationCredits } = await import('@ai-sedlacek/ocr');
     const twoPages = ocrBatchReservationCredits(
       2,
-      '\nPřepiš text z tohoto rukopisu.',
+      `\n${ocrUserPrompt('cs')}`,
       'transcribe+translate',
     );
     billing.getCreditState.mockResolvedValue({
@@ -1340,7 +1361,7 @@ describe('processPages – stream přerušený uprostřed generování', () => {
 
   it('přerušená dávka, která něco uložila, nezastaví job – pokračuje dalšími dávkami', async () => {
     // Průměr 8000 tokenů/stránku → max. 2 stránky na dávku: [p1, p2], [p3]
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     addPage('p1');
     addPage('p2');
     addPage('p3');
@@ -1370,7 +1391,7 @@ describe('processPages – stream přerušený uprostřed generování', () => {
 
   // Výpadek API: další dávky by platily vstup (obrázky) znovu za nic
   it('přerušená dávka bez uložené stránky: zbytek fronty nespustí, vrátí ho a job skončí api_error', async () => {
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) addPage(id);
     mocks.processWithClaudeBatch.mockResolvedValueOnce(interruptedResult([]));
 
@@ -1402,7 +1423,7 @@ describe('processPages – stream přerušený uprostřed generování', () => {
   });
 
   it('dvě přerušené dávky po sobě (i s uloženými stránkami): třetí nespustí', async () => {
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) addPage(id);
     mocks.processWithClaudeBatch
       .mockResolvedValueOnce(interruptedResult([0]))
@@ -1425,7 +1446,7 @@ describe('processPages – stream přerušený uprostřed generování', () => {
   });
 
   it('úspěšná dávka mezi přerušeními počítadlo přerušení vynuluje', async () => {
-    mocks.prisma.document.aggregate.mockResolvedValue({ _avg: { outputTokens: 8000 } });
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
     for (const id of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7']) addPage(id);
     const ocrDefault = mocks.processWithClaudeBatch.getMockImplementation()!;
     mocks.processWithClaudeBatch
@@ -1702,5 +1723,357 @@ describe('processPages – hlášky stránek bez surových chyb', () => {
       where: { id: 'p1', status: { not: 'archived' } },
       data: { status: 'done', errorMessage: expect.stringContaining('nevrátil kompletní překlad') },
     });
+  });
+});
+
+// ── Audit 2026-12 ────────────────────────────────────────────
+const DEDUP_SOURCE = {
+  id: 'own-doc',
+  hash: 'h',
+  rawResponse: null,
+  transcription: 'můj přepis',
+  detectedLanguage: 'la',
+  context: 'kontext',
+  model: 'claude-opus-4-6',
+  inputTokens: 100,
+  outputTokens: 50,
+  processingTimeMs: 10,
+  translations: [
+    { language: 'en', text: 'translation', model: null, inputTokens: null, outputTokens: null },
+  ],
+  glossary: [],
+};
+
+function translatablePage(id: string): void {
+  addPage(id, {
+    document: {
+      id: `doc-${id}`,
+      context: 'kontext',
+      translations: [{ language: 'en', text: 'English translation' }],
+      glossary: [],
+    },
+  });
+}
+
+function translationResponse(text: string): Record<string, unknown> {
+  return {
+    text,
+    model: 'claude-sonnet-4-6',
+    inputTokens: 1200,
+    outputTokens: 300,
+    stopReason: 'end_turn',
+  };
+}
+
+describe('processPages – řízené ukončení workeru', () => {
+  it('rozpracovanou dávku dokončí, zbylé stránky vrátí a job dá do fronty bez značky reclaimu', async () => {
+    // Max. 2 stránky na dávku: [p1, p2], [p3]
+    mocks.prisma.document.findMany.mockResolvedValue([{ outputTokens: 8000 }]);
+    addPage('p1');
+    addPage('p2');
+    addPage('p3');
+    const ocrDefault = mocks.processWithClaudeBatch.getMockImplementation()!;
+    mocks.processWithClaudeBatch.mockImplementation(async (...args: unknown[]) => {
+      requestShutdown(); // SIGTERM přišel během volání modelu
+      return ocrDefault(...args);
+    });
+
+    await processPages({ ...baseJob, pageIds: ['p1', 'p2', 'p3'] });
+
+    // První dávka doběhla celá: vyúčtování i uložení
+    expect(mocks.processWithClaudeBatch).toHaveBeenCalledTimes(1);
+    expect(billing.settleCreditHold).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.document.create.mock.calls.map((c) => c[0].data.pageId)).toEqual([
+      'p1',
+      'p2',
+    ]);
+    // Zbylá stránka zpět do výchozího stavu
+    expect(mocks.prisma.page.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['p3'] }, status: 'processing' },
+      data: { status: 'pending', errorMessage: null },
+    });
+    // Job zpět do fronty – bez errors (žádná značka reclaimu), jen pokud pořád běží
+    expect(mocks.prisma.processingJob.updateMany).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.processingJob.updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', status: 'running' },
+      data: { status: 'queued', currentStep: SHUTDOWN_REQUEUED_STEP },
+    });
+    const statusWrites = mocks.prisma.processingJob.update.mock.calls.filter(
+      (c) => c[0].data.status !== undefined,
+    );
+    expect(statusWrites).toEqual([]);
+    expect(JSON.stringify(mocks.prisma.processingJob.update.mock.calls)).not.toContain(
+      RECLAIM_MARKER,
+    );
+  });
+
+  it('ukončení během poslední dávky: job se normálně dokončí', async () => {
+    addPage('p1');
+    const ocrDefault = mocks.processWithClaudeBatch.getMockImplementation()!;
+    mocks.processWithClaudeBatch.mockImplementation(async (...args: unknown[]) => {
+      requestShutdown();
+      return ocrDefault(...args);
+    });
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    expect(mocks.prisma.processingJob.updateMany).not.toHaveBeenCalled();
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data.status).toBe('completed');
+  });
+
+  it('ukončení během přípravy: další placený překlad nespustí a job vrátí do fronty', async () => {
+    translatablePage('p1');
+    translatablePage('p2');
+    mocks.createMessage.mockImplementation(async () => {
+      requestShutdown();
+      return translationResponse('{"translation": "Český překlad", "context": "", "glossary": []}');
+    });
+
+    await processPages({ ...baseJob, pageIds: ['p1', 'p2'] });
+
+    // Rozpracovaný překlad p1 se uložil, p2 se už nepřekládá
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.translation.upsert).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.processingJob.updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', status: 'running' },
+      data: { status: 'queued', currentStep: SHUTDOWN_REQUEUED_STEP },
+    });
+    expect(mocks.processWithClaudeBatch).not.toHaveBeenCalled();
+  });
+});
+
+describe('processPages – zrušení jobu během přípravy', () => {
+  it('zrušený job už nespustí placený překlad existujícího dokumentu', async () => {
+    translatablePage('p1');
+    mocks.prisma.processingJob.findUnique.mockResolvedValue({ status: 'cancelled' });
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    expect(charges()).toEqual([]);
+    // Stav zrušeného jobu se nepřepisuje ani se job nevrací do fronty
+    expect(mocks.prisma.processingJob.updateMany).not.toHaveBeenCalled();
+    expect(mocks.prisma.processingJob.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: expect.anything() }) }),
+    );
+    // Stránky zpět z `processing`
+    expect(mocks.prisma.page.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['p1'] }, status: 'processing' },
+      data: { status: 'pending', errorMessage: null },
+    });
+  });
+
+  it('zrušený job už nedělá placenou deduplikovanou kopii', async () => {
+    addPage('p1');
+    mocks.prisma.document.findFirst.mockResolvedValue(DEDUP_SOURCE);
+    mocks.prisma.processingJob.findUnique.mockResolvedValue({ status: 'cancelled' });
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    expect(billing.consumeCredits).not.toHaveBeenCalled();
+    expect(mocks.prisma.document.create).not.toHaveBeenCalled();
+  });
+
+  it('zrušení během posledního překladu: závěrečný zápis nepřepíše cancelled', async () => {
+    translatablePage('p1');
+    mocks.createMessage.mockImplementation(async () => {
+      // Uživatel job zrušil během volání modelu
+      mocks.prisma.processingJob.findUnique.mockResolvedValue({ status: 'cancelled' });
+      return translationResponse('{"translation": "Český překlad"}');
+    });
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    // Zaplacený překlad se uložil, ale stav jobu zůstal na zrušení
+    expect(mocks.prisma.translation.upsert).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.processingJob.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: expect.anything() }) }),
+    );
+  });
+});
+
+describe('processPages – nepovedený JSON překladu existujícího dokumentu', () => {
+  beforeEach(() => translatablePage('p1'));
+
+  it('nenaparsovatelný výstup neuloží jako překlad, stránka dostane chybu, spotřeba se účtuje', async () => {
+    mocks.createMessage.mockResolvedValue(
+      // end_turn, ale JSON je rozbitý (chybí konec) – dřív se uložil surový text
+      translationResponse('{"translation": "Český překlad, "context": [nesmysl'),
+    );
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    expect(mocks.prisma.translation.upsert).not.toHaveBeenCalled();
+    expect(chargeRows()).toEqual([
+      [1200, 300, 'translate-doc-job-1-doc-p1-cs', 'claude-sonnet-4-6'],
+    ]);
+    expect(mocks.prisma.page.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', status: { not: 'archived' } },
+      data: { status: 'done', errorMessage: TRANSLATION_UNPARSEABLE_MESSAGE },
+    });
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data.errors).toEqual([`Stránka p1: ${TRANSLATION_UNPARSEABLE_MESSAGE}`]);
+  });
+
+  it('JSON bez pole translation neuloží', async () => {
+    mocks.createMessage.mockResolvedValue(translationResponse('{"context": "jen kontext"}'));
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    expect(mocks.prisma.translation.upsert).not.toHaveBeenCalled();
+  });
+
+  it('neescapované uvozovky a ```json plot opraví a překlad uloží', async () => {
+    mocks.createMessage.mockResolvedValue(
+      translationResponse(
+        '```json\n{"translation": "Řekl „ano" a odešel.", "context": "k", "glossary": [{"term": "a", "definition": "b"}, "šum"]}\n```',
+      ),
+    );
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    const upsert = mocks.prisma.translation.upsert.mock.calls[0]![0];
+    expect(upsert.create).toMatchObject({
+      language: 'cs',
+      text: 'Řekl „ano" a odešel.',
+      context: 'k',
+      glossaryJson: JSON.stringify([{ term: 'a', definition: 'b' }]),
+    });
+  });
+
+  it('parseTranslatedDocument: text, pole ani prázdný překlad neprojdou', () => {
+    expect(parseTranslatedDocument('Omlouvám se, překlad nemohu dodat.')).toBeNull();
+    expect(parseTranslatedDocument('["x"]')).toBeNull();
+    expect(parseTranslatedDocument('{"translation": "  "}')).toBeNull();
+    expect(parseTranslatedDocument('{"translation": "x"}')).toEqual({
+      translation: 'x',
+      context: '',
+      glossary: [],
+    });
+  });
+
+  it('nepovedený překlad deduplikované kopie se poznamená u stránky', async () => {
+    pages.clear();
+    addPage('p9');
+    mocks.prisma.document.findFirst.mockResolvedValue(DEDUP_SOURCE);
+    mocks.createMessage.mockResolvedValue(translationResponse('není to JSON'));
+
+    await processPages({ ...baseJob, pageIds: ['p9'] });
+
+    // Kopie zůstává (stránka done), překlad do cs se neuložil
+    expect(mocks.prisma.translation.upsert).not.toHaveBeenCalled();
+    expect(mocks.prisma.page.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p9', status: { not: 'archived' } },
+      data: { status: 'done', errorMessage: TRANSLATION_UNPARSEABLE_MESSAGE },
+    });
+  });
+});
+
+describe('processPages – dotazy přípravy jobu', () => {
+  it('stránky načítá bez textů dokumentu a rawResponse', async () => {
+    addPage('p1');
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    const query = mocks.prisma.page.findUnique.mock.calls.find((c) => c[0].where.id === 'p1')![0];
+    expect(query.include).toBeUndefined();
+    expect(query.select.document).toEqual({
+      select: { id: true, batchId: true, translations: { select: { language: true } } },
+    });
+  });
+
+  it('zdroj překladu dotáhne jen pro stránku, která se překládá', async () => {
+    addPage('p1');
+    translatablePage('p2');
+    mocks.createMessage.mockResolvedValue(translationResponse('{"translation": "Překlad"}'));
+
+    await processPages({ ...baseJob, pageIds: ['p1', 'p2'] });
+
+    expect(mocks.prisma.document.findUnique).toHaveBeenCalledTimes(1);
+    const query = mocks.prisma.document.findUnique.mock.calls[0]![0];
+    expect(query.where).toEqual({ id: 'doc-p2' });
+    expect(query.select.rawResponse).toBeUndefined();
+    expect(query.select.translations).toMatchObject({ take: 1, orderBy: { createdAt: 'asc' } });
+  });
+
+  it('průměrný výstup odhaduje z posledních dokumentů uživatele, ne z celé tabulky', async () => {
+    addPage('p1');
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    expect(mocks.prisma.document.findMany).toHaveBeenCalledWith({
+      where: { page: { userId: 'user-1' }, outputTokens: { not: null } },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+      select: { outputTokens: true },
+    });
+  });
+});
+
+describe('processPages – jazyk překladu určuje job, ne model', () => {
+  it('překlad uloží pod jazykem jobu, i když model vrátí jiný kód', async () => {
+    addPage('p1');
+    mocks.processWithClaudeBatch.mockImplementation(async (images: { index: number }[]) => ({
+      results: images.map((img) => ({
+        index: img.index,
+        result: { ...ocrResult(img.index), translationLanguage: 'cs-CZ' },
+      })),
+      rawResponse: '{}',
+      processingTimeMs: 1000,
+      model: 'claude-opus-4-6',
+      inputTokens: 1000,
+      outputTokens: 500,
+      stopReason: 'end_turn',
+      declinedAttempts: [],
+    }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    const data = mocks.prisma.document.create.mock.calls[0]![0].data;
+    expect(data.translations.create.language).toBe('cs');
+    expect(mocks.createVersion).toHaveBeenCalledWith(
+      expect.any(String),
+      'translation:cs',
+      'překlad 0',
+      'ai_initial',
+      'claude-opus-4-6',
+    );
+    // Odchylka modelu jen do logu
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('cs-CZ'))).toBe(true);
+    warn.mockRestore();
+  });
+
+  it('cílový jazyk je v uživatelském promptu výslovně pro všechny jazyky překladu', async () => {
+    expect(ocrUserPrompt('cs')).toContain('česky');
+    expect(ocrUserPrompt('cs')).toContain('"cs"');
+    for (const [code, name] of [
+      ['en', 'English'],
+      ['de', 'German'],
+      ['fr', 'French'],
+      ['la', 'Latin'],
+    ] as const) {
+      const prompt = ocrUserPrompt(code);
+      expect(prompt).toContain(`in ${name}`);
+      expect(prompt).toContain(`"${code}"`);
+      // Český text by model sváděl k českému překladu
+      expect(prompt).not.toMatch(/Přepiš|česky/);
+    }
+  });
+
+  it('německý job: prompt i uvození kontextu svazku anglicky s výslovným jazykem', async () => {
+    addPage('p1', { collection: { id: 'col-1', context: 'Kontext svazku' } });
+
+    await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
+
+    const [, userPrompt, options] = mocks.processWithClaudeBatch.mock.calls[0]!;
+    expect(userPrompt).toContain('in German');
+    expect(userPrompt).toContain('Context of the work');
+    expect(userPrompt).not.toContain('Kontext díla');
+    expect(options.language).toBe('de');
+    expect(mocks.prisma.document.create.mock.calls[0]![0].data.translations.create.language).toBe(
+      'de',
+    );
   });
 });

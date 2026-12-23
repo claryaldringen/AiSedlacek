@@ -1,8 +1,7 @@
 export type { StructuredOcrResult, ProcessingMode, ImageMediaType } from './types';
 export {
-  detectMediaType,
-  sniffMediaType,
   parseOcrJson,
+  parseJsonObjectLenient,
   parseOcrJsonBatch,
   parseOcrJsonBatchChecked,
 } from './parse';
@@ -18,6 +17,8 @@ export {
   processWithClaudeBatch,
   OcrRefusalError,
   OcrStreamInterruptedError,
+  OCR_STREAM_IDLE_TIMEOUT_MS,
+  previousContextPrefix,
 } from './process';
 export type { OcrAttemptUsage, OcrPartialUsage } from './process';
 export { processWithClaudeCli, processWithClaudeBatchCli } from './process-cli';
