@@ -7,28 +7,15 @@ vi.mock('../client', () => ({
       create: vi.fn(),
       findFirst: vi.fn(),
     },
-    user: {
-      findFirst: vi.fn(),
-      findUnique: vi.fn(),
-      updateMany: vi.fn(),
-    },
     $transaction: vi.fn(),
   },
 }));
 
 import { prisma } from '../client';
-import {
-  createTransaction,
-  czkToTokens,
-  ensureVariableSymbol,
-  generateVariableSymbol,
-} from '../billing';
+import { createTransaction, czkToTokens } from '../billing';
 
 const mockCreate = prisma.tokenTransaction.create as ReturnType<typeof vi.fn>;
 const mockFindFirst = prisma.tokenTransaction.findFirst as ReturnType<typeof vi.fn>;
-const mockUserFindFirst = prisma.user.findFirst as ReturnType<typeof vi.fn>;
-const mockUserFindUnique = prisma.user.findUnique as ReturnType<typeof vi.fn>;
-const mockUserUpdateMany = prisma.user.updateMany as ReturnType<typeof vi.fn>;
 
 describe('billing', () => {
   beforeEach(() => {
@@ -187,79 +174,6 @@ describe('billing', () => {
     it('floors partial tokens from odd halire values', () => {
       expect(czkToTokens(7)).toBe(1400);
       expect(czkToTokens(33)).toBe(6600);
-    });
-  });
-
-  describe('generateVariableSymbol', () => {
-    it('returns a number in the range 100000–999999', async () => {
-      mockUserFindFirst.mockResolvedValue(null);
-      const vs = await generateVariableSymbol();
-      expect(vs).toBeGreaterThanOrEqual(100000);
-      expect(vs).toBeLessThanOrEqual(999999);
-    });
-
-    it('returns on first attempt when no collision', async () => {
-      mockUserFindFirst.mockResolvedValue(null);
-      await generateVariableSymbol();
-      expect(mockUserFindFirst).toHaveBeenCalledTimes(1);
-    });
-
-    it('retries on collision and returns a unique symbol', async () => {
-      mockUserFindFirst
-        .mockResolvedValueOnce({ id: 'existing-1' })
-        .mockResolvedValueOnce({ id: 'existing-2' })
-        .mockResolvedValueOnce(null);
-      const vs = await generateVariableSymbol();
-      expect(mockUserFindFirst).toHaveBeenCalledTimes(3);
-      expect(vs).toBeGreaterThanOrEqual(100000);
-      expect(vs).toBeLessThanOrEqual(999999);
-    });
-
-    it('throws after 100 failed attempts', async () => {
-      mockUserFindFirst.mockResolvedValue({ id: 'always-exists' });
-      await expect(generateVariableSymbol()).rejects.toThrow(
-        'Nepodařilo se vygenerovat unikátní variabilní symbol',
-      );
-      expect(mockUserFindFirst).toHaveBeenCalledTimes(100);
-    });
-
-    it('queries user table with the generated variableSymbol', async () => {
-      mockUserFindFirst.mockResolvedValue(null);
-      const vs = await generateVariableSymbol();
-      expect(mockUserFindFirst).toHaveBeenCalledWith({
-        where: { variableSymbol: vs },
-      });
-    });
-  });
-  describe('ensureVariableSymbol', () => {
-    it('vrátí existující VS a nic nezapisuje', async () => {
-      mockUserFindUnique.mockResolvedValue({ variableSymbol: 123456 });
-
-      expect(await ensureVariableSymbol('user-1')).toBe(123456);
-      expect(mockUserUpdateMany).not.toHaveBeenCalled();
-    });
-
-    it('přidělí VS jen prázdnému uživateli a vrátí uloženou hodnotu (souběh nepřepíše)', async () => {
-      // Souběžný request mezitím uložil 222222 – náš zápis nic nezmění.
-      mockUserFindUnique
-        .mockResolvedValueOnce({ variableSymbol: null })
-        .mockResolvedValueOnce({ variableSymbol: 222222 });
-      mockUserFindFirst.mockResolvedValue(null);
-      mockUserUpdateMany.mockResolvedValue({ count: 0 });
-
-      expect(await ensureVariableSymbol('user-1')).toBe(222222);
-      expect(mockUserUpdateMany).toHaveBeenCalledWith({
-        where: { id: 'user-1', variableSymbol: null },
-        data: { variableSymbol: expect.any(Number) },
-      });
-    });
-
-    it('bez uloženého VS vyhodí chybu', async () => {
-      mockUserFindUnique.mockResolvedValue(null);
-      mockUserFindFirst.mockResolvedValue(null);
-      mockUserUpdateMany.mockResolvedValue({ count: 0 });
-
-      await expect(ensureVariableSymbol('ghost')).rejects.toThrow('Variabilní symbol');
     });
   });
 });

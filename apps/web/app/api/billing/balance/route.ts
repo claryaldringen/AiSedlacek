@@ -1,6 +1,7 @@
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { prisma } from '@/lib/infrastructure/db';
-import { getCreditState, ensureVariableSymbol, czkToTokens } from '@/lib/infrastructure/billing';
+import { getCreditState, czkToTokens } from '@/lib/infrastructure/billing';
+import { isUctarnaEnabled } from '@/lib/infrastructure/uctarna';
 
 export async function GET(): Promise<Response> {
   const authResult = await getAuthenticatedUserId();
@@ -11,8 +12,6 @@ export async function GET(): Promise<Response> {
   // nové akce můžou čerpat jen `available`.
   const { balance, reserved, available } = await getCreditState(userId);
 
-  const variableSymbol = await ensureVariableSymbol(userId);
-
   const transactions = await prisma.tokenTransaction.findMany({
     where: { userId },
     orderBy: { createdAt: 'desc' },
@@ -22,15 +21,16 @@ export async function GET(): Promise<Response> {
   // Price info: tokens per 100 CZK (1 CZK = 100 halire)
   const tokensPer100Czk = czkToTokens(100 * 100);
 
-  const fioEnabled = !!process.env.FIO_API_TOKEN;
+  // Dobíjení (převod / QR i karta) jde přes Účtárnu; bez její konfigurace
+  // stránka dobíjení řekne, že platby nejsou dostupné.
+  const topUpEnabled = isUctarnaEnabled();
 
   return Response.json({
     balance,
     reserved,
     available,
-    variableSymbol,
     tokensPer100Czk,
-    fioEnabled,
+    topUpEnabled,
     transactions,
   });
 }
