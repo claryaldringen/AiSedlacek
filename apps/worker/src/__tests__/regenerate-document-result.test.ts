@@ -245,7 +245,7 @@ beforeEach(() => {
 });
 
 describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => {
-  it('změna všeho: předchozí hodnoty jako verze s novým modelem, dokument, překlad a glosář přepsané', async () => {
+  it('změna všeho: předchozí hodnoty jako verze s modelem, který je vytvořil, dokument, překlad a glosář přepsané', async () => {
     const before = initialStore();
 
     expect(await regenerate()).toEqual({ id: 'doc-1' });
@@ -253,9 +253,9 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     expect(fake.state.transactions).toBe(1);
     expect(fake.state.store.versions.slice(0, 4)).toEqual(before.versions);
     expect(newVersions()).toEqual([
-      [5, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-nový'],
-      [6, 'context', 'starý kontext', 'ai_regenerate', 'claude-nový'],
-      [7, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-nový'],
+      [5, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-starý'],
+      [6, 'context', 'starý kontext', 'ai_regenerate', 'claude-starý'],
+      [7, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
     expect(fake.state.store.document).toEqual(NEW_DOCUMENT);
     expect(translation('cs')).toEqual({
@@ -302,7 +302,7 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     await regenerate({ context: 'starý kontext', translation: 'starý překlad' });
 
     expect(newVersions()).toEqual([
-      [5, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-nový'],
+      [5, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-starý'],
     ]);
   });
 
@@ -310,7 +310,7 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     await regenerate({ transcription: 'starý přepis', context: 'starý kontext' });
 
     expect(newVersions()).toEqual([
-      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-nový'],
+      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
     expect(translation('cs')).toMatchObject({ text: 'nový překlad' });
   });
@@ -328,7 +328,7 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     });
 
     expect(newVersions()).toEqual([
-      [5, 'context:cs', 'vlastní kontext překladu', 'ai_regenerate', 'claude-nový'],
+      [5, 'context:cs', 'vlastní kontext překladu', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
     expect(translation('cs')).toMatchObject({ context: null, glossaryJson: null });
   });
@@ -352,8 +352,8 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     await regenerate({}, 'de');
 
     expect(newVersions()).toEqual([
-      [5, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-nový'],
-      [6, 'context', 'starý kontext', 'ai_regenerate', 'claude-nový'],
+      [5, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-starý'],
+      [6, 'context', 'starý kontext', 'ai_regenerate', 'claude-starý'],
     ]);
     expect(translation('de')).toEqual({
       documentId: 'doc-1',
@@ -376,12 +376,26 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     expect(translation('en')).toEqual(before.translations[1]);
   });
 
-  it('prázdný předchozí kontext dokumentu se i tak uloží jako (prázdná) verze', async () => {
+  it('prázdný předchozí kontext dokumentu se jako verze neukládá', async () => {
     fake.state.store.document['context'] = '';
 
     await regenerate({ transcription: 'starý přepis', translation: 'starý překlad' });
 
-    expect(newVersions()).toEqual([[5, 'context', '', 'ai_regenerate', 'claude-nový']]);
+    expect(newVersions()).toEqual([]);
+    expect(fake.state.store.document['context']).toBe('nový kontext');
+  });
+
+  it('překlad bez modelu: verze překladu nese dosavadní model dokumentu, ne nový', async () => {
+    translation('cs')!['model'] = null;
+
+    await regenerate();
+
+    expect(newVersions().map((v) => [v[1], v[4]])).toEqual([
+      ['transcription', 'claude-starý'],
+      ['context', 'claude-starý'],
+      ['translation:cs', 'claude-starý'],
+    ]);
+    expect(fake.state.store.document['model']).toBe('claude-nový');
   });
 
   it('neznámý odečet (chargedCredits nezadané) se zapíše jako null', async () => {
@@ -412,20 +426,20 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     expect(fake.state.transactions).toBe(2);
     expect(newVersions()).toEqual([
       [5, 'translation:en', 'souběžná ruční úprava', 'manual_edit', undefined],
-      [6, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-nový'],
-      [7, 'context', 'starý kontext', 'ai_regenerate', 'claude-nový'],
-      [8, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-nový'],
+      [6, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-starý'],
+      [7, 'context', 'starý kontext', 'ai_regenerate', 'claude-starý'],
+      [8, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
     expect(fake.state.store.document).toEqual(NEW_DOCUMENT);
   });
 
-  it('opakovaná kolize: po třech pokusech chybu propustí a dokument zůstane beze změny', async () => {
+  it('opakovaná kolize: po pěti pokusech chybu propustí a dokument zůstane beze změny', async () => {
     fake.state.collisions = 99;
     const before = initialStore();
 
     await expect(regenerate()).rejects.toMatchObject({ code: 'P2002' });
 
-    expect(fake.state.transactions).toBe(3);
+    expect(fake.state.transactions).toBe(5);
     expect(fake.state.store.document).toEqual(before.document);
     expect(fake.state.store.translations).toEqual(before.translations);
     expect(fake.state.store.glossary).toEqual(before.glossary);

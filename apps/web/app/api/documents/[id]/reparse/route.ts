@@ -8,9 +8,6 @@ import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-// Kolikrát se zápis nejvýš zkusí při kolizi čísla verze se souběžným zápisem.
-const MAX_ATTEMPTS = 5;
-
 /**
  * Re-parse a document from its stored rawResponse without calling the LLM again.
  * Returns the updated document if successful, or 422 if parsing still fails.
@@ -66,21 +63,19 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     existing[0]?.language ??
     reported ??
     'cs';
-  const model = doc.model ?? undefined;
 
   // Stejný zápis jako regenerace ve workeru (applyOcrResultToDocument): verze
   // předchozího obsahu i zápis v jedné transakci – při selhání uprostřed nesmí
-  // zůstat verze bez změny ani nový přepis se starým překladem. Bez `processing`:
-  // metadata zpracování ani `chargedCredits` se nemění, reparse nic nestojí.
+  // zůstat verze bez změny ani nový přepis se starým překladem. Reparse přepisuje
+  // i ručně upravený obsah – předchozí stav jde do historie s modelem, který ho
+  // vytvořil (čte se v téže transakci). Bez `processing`:
+  // metadata zpracování ani `chargedCredits` dokumentu se nemění, reparse nic
+  // nestojí. Když se text překladu přepíše, přestane u něj svítit cena a model
+  // dřívější retranslace (text už z ní nepochází) – ledger zůstává.
   await applyOcrResultToDocument(prisma, {
     documentId: id,
     result: parsed,
     language: lang,
-    // Reparse přepisuje i ručně upravený obsah – předchozí stav jde do historie
-    // s modelem uloženého dokumentu (žádné nové volání modelu neproběhlo).
-    versionModel: model,
-    versionEmptyContext: false,
-    maxAttempts: MAX_ATTEMPTS,
   });
 
   // Mark page as done – archivovanou („smazanou") stránku nechat archivovanou.

@@ -4,6 +4,11 @@ import {
   addChatUsage,
   addChatUsageToDocument,
   chatUsageFromEvent,
+  isChatRefusal,
+  isChatTruncated,
+  markLastAnswerTruncated,
+  messagesAfterChatError,
+  toChatRequestMessages,
 } from '../chat-usage';
 
 const USAGE = { inputTokens: 1200, outputTokens: 80, model: 'claude-sonnet-4-6' };
@@ -86,5 +91,73 @@ describe('addChatUsageToDocument – spotřeba jen k dokumentu, ke kterému odpo
 
   it('nechá prázdný panel prázdný (stránka se ještě načítá)', () => {
     expect(addChatUsageToDocument(null, 'doc-a', USAGE)).toBeNull();
+  });
+});
+
+describe('konec odpovědi chatu – odmítnutí a zkrácení', () => {
+  const USER = { role: 'user' as const, content: 'Co tu stojí?' };
+
+  it('odmítnutí pozná jen z error s reason refusal; i tak nese vyúčtovanou spotřebu', () => {
+    const refusal = {
+      type: 'error',
+      error: 'Model odmítl',
+      reason: 'refusal',
+      usage: USAGE,
+      chargedCredits: 900,
+    };
+    expect(isChatRefusal(refusal)).toBe(true);
+    expect(chatUsageFromEvent(refusal)).toEqual({ ...USAGE, chargedCredits: 900 });
+    expect(isChatRefusal({ type: 'error', error: 'x' })).toBe(false);
+    expect(isChatRefusal({ type: 'done', reason: 'refusal' })).toBe(false);
+  });
+
+  it('zkrácení pozná jen z done s truncated', () => {
+    expect(isChatTruncated({ type: 'done', usage: USAGE, truncated: true })).toBe(true);
+    expect(isChatTruncated({ type: 'done', usage: USAGE })).toBe(false);
+    expect(isChatTruncated({ type: 'error', truncated: true })).toBe(false);
+  });
+
+  it('odmítnutí: rozepsaná odpověď (i s návrhem úpravy) se zahodí, zůstane jen hláška', () => {
+    const partial = {
+      role: 'assistant' as const,
+      content: '<update field="context">\nnávrh\n</update>',
+    };
+    expect(messagesAfterChatError([USER, partial], 'Chyba: odmítnuto', true)).toEqual([
+      USER,
+      { role: 'assistant', content: 'Chyba: odmítnuto' },
+    ]);
+  });
+
+  it('jiná chyba: rozepsaný text zůstává, prázdná bublina mizí', () => {
+    const partial = { role: 'assistant' as const, content: 'Rozepsaná odpo' };
+    expect(messagesAfterChatError([USER, partial], 'Chyba: spojení', false)).toEqual([
+      USER,
+      partial,
+      { role: 'assistant', content: 'Chyba: spojení' },
+    ]);
+    expect(
+      messagesAfterChatError([USER, { role: 'assistant', content: '' }], 'Chyba: x', false),
+    ).toEqual([USER, { role: 'assistant', content: 'Chyba: x' }]);
+  });
+
+  it('odmítnutí před první bublinou odpovědi zprávu uživatele nezahodí', () => {
+    expect(messagesAfterChatError([USER], 'Chyba: x', true)).toEqual([
+      USER,
+      { role: 'assistant', content: 'Chyba: x' },
+    ]);
+  });
+
+  it('zkrácení označí poslední odpověď a text nechá; do API se značka neposílá', () => {
+    const answer = { role: 'assistant' as const, content: 'Dlouhá odpověď, která se neveš' };
+    const marked = markLastAnswerTruncated([USER, answer]);
+    expect(marked).toEqual([USER, { ...answer, truncated: true }]);
+    expect(markLastAnswerTruncated([USER])).toEqual([USER]);
+    expect(toChatRequestMessages(marked)).toEqual([USER, answer]);
+  });
+
+  it('prázdná useknutá odpověď se do API neposílá', () => {
+    const marked = markLastAnswerTruncated([USER, { role: 'assistant', content: '' }]);
+    const next = { role: 'user' as const, content: 'Pokračuj' };
+    expect(toChatRequestMessages([...marked, next])).toEqual([USER, next]);
   });
 });

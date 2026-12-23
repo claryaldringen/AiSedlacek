@@ -22,6 +22,66 @@ export interface ChatStreamEvent {
   error?: string;
   usage?: { inputTokens: number; outputTokens: number; model: string };
   chargedCredits?: number;
+  /** Jen u `done`: odpověď narazila na limit výstupu (`max_tokens`) a je useknutá. */
+  truncated?: boolean;
+  /**
+   * Jen u `error`: `refusal` = model odmítl odpovědět. Rozepsaný text odpovědi
+   * se pak zahazuje (nesmí z něj vzniknout návrh úpravy dokumentu).
+   */
+  reason?: string;
+}
+
+/** Zpráva konverzace v panelu chatu. */
+export interface ChatPanelMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  /** Odpověď modelu byla useknuta limitem výstupu – UI k ní připíše poznámku. */
+  truncated?: boolean;
+}
+
+/** Model odpověď odmítl (`error` s `reason: 'refusal'`)? */
+export function isChatRefusal(event: ChatStreamEvent): boolean {
+  return event.type === 'error' && event.reason === 'refusal';
+}
+
+/** Odpověď skončila useknutá limitem výstupu (`done` s `truncated`)? */
+export function isChatTruncated(event: ChatStreamEvent): boolean {
+  return event.type === 'done' && event.truncated === true;
+}
+
+/**
+ * Konverzace po chybě odpovědi: prázdná rozepsaná bublina zmizí a přidá se
+ * chybová zpráva. Při odmítnutí (`dropPartialAnswer`) se zahodí i už rozepsaný
+ * text poslední odpovědi – jinak by z něj panel dál nabízel návrh úpravy.
+ */
+export function messagesAfterChatError(
+  messages: readonly ChatPanelMessage[],
+  errorText: string,
+  dropPartialAnswer: boolean,
+): ChatPanelMessage[] {
+  const last = messages[messages.length - 1];
+  const kept = dropPartialAnswer && last?.role === 'assistant' ? messages.slice(0, -1) : messages;
+  return [...kept.filter((m) => m.content !== ''), { role: 'assistant', content: errorText }];
+}
+
+/** Označí poslední odpověď modelu jako useknutou. */
+export function markLastAnswerTruncated(messages: readonly ChatPanelMessage[]): ChatPanelMessage[] {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'assistant') return [...messages];
+  return [...messages.slice(0, -1), { ...last, truncated: true }];
+}
+
+/**
+ * Zprávy ve tvaru, který bere API chatu (jen role a text). Prázdné bubliny
+ * (odpověď useknutá dřív, než model napsal text) se neposílají – server by
+ * celý požadavek odmítl jako neplatný.
+ */
+export function toChatRequestMessages(
+  messages: readonly ChatPanelMessage[],
+): { role: 'user' | 'assistant'; content: string }[] {
+  return messages
+    .filter((m) => m.content.trim() !== '')
+    .map(({ role, content }) => ({ role, content }));
 }
 
 /**

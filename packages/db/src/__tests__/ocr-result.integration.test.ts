@@ -117,9 +117,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      versionModel: 'nový-model',
-      versionEmptyContext: true,
-      maxAttempts: 3,
       processing: {
         rawResponse: 'nová odpověď',
         model: 'nový-model',
@@ -137,9 +134,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      versionModel: 'starý-model',
-      versionEmptyContext: false,
-      maxAttempts: 5,
     };
   }
 
@@ -206,10 +200,11 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     const after = await load(id);
     expect(after.versions).toEqual([
       ...before.versions,
-      [3, 'transcription', 'starý přepis', 'ai_regenerate', 'nový-model'],
-      [4, 'context', 'starý kontext', 'ai_regenerate', 'nový-model'],
-      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'nový-model'],
-      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'nový-model'],
+      // Model, který přepisovaný obsah vytvořil – ne model nového zpracování
+      [3, 'transcription', 'starý přepis', 'ai_regenerate', 'starý-model'],
+      [4, 'context', 'starý kontext', 'ai_regenerate', 'starý-model'],
+      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'model-retranslace'],
+      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'model-retranslace'],
     ]);
     expect(after.doc).toMatchObject({
       id,
@@ -243,7 +238,7 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     ]);
   });
 
-  it('reparse: metadata zpracování, účtování i model překladu zůstávají', async () => {
+  it('reparse: metadata zpracování dokumentu zůstávají, přepsaný překlad ztrácí spotřebu retranslace', async () => {
     const id = await seedDocument();
     const before = await load(id);
 
@@ -253,8 +248,8 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     expect(after.versions.slice(2)).toEqual([
       [3, 'transcription', 'starý přepis', 'ai_regenerate', 'starý-model'],
       [4, 'context', 'starý kontext', 'ai_regenerate', 'starý-model'],
-      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'starý-model'],
-      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'starý-model'],
+      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'model-retranslace'],
+      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'model-retranslace'],
     ]);
     expect(after.doc).toMatchObject({
       transcription: 'nový přepis',
@@ -268,13 +263,62 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       batchId: 'starý-job',
       chargedCredits: 444,
     });
+    // Text teď pochází z OCR odpovědi dokumentu – model dokumentu, žádná cena retranslace
     expect(after.cs).toEqual({
       ...before.cs,
       text: 'nový překlad',
+      model: 'starý-model',
+      inputTokens: null,
+      outputTokens: null,
+      chargedCredits: null,
       context: null,
       glossaryJson: null,
     });
     expect(after.en).toEqual(before.en);
+  });
+
+  it('reparse beze změny textu překladu: model, tokeny i odečet retranslace zůstávají', async () => {
+    const id = await seedDocument();
+    const before = await load(id);
+
+    await apply(prisma, {
+      ...reparseParams(id),
+      result: { ...result, translation: 'starý překlad' },
+    });
+
+    const after = await load(id);
+    expect(after.cs).toEqual({ ...before.cs, context: null, glossaryJson: null });
+    expect(after.doc.transcription).toBe('nový přepis');
+  });
+
+  it('reparse do nového jazyka: překlad se založí s modelem dokumentu a bez ceny', async () => {
+    const id = await seedDocument();
+
+    await apply(prisma, { ...reparseParams(id), language: 'de' });
+
+    const after = await load(id);
+    expect(after.doc.translations.find((t) => t.language === 'de')).toMatchObject({
+      text: 'nový překlad',
+      model: 'starý-model',
+      inputTokens: null,
+      outputTokens: null,
+      chargedCredits: null,
+    });
+  });
+
+  it('prázdný předchozí kontext dokumentu: žádná prázdná verze, kontext se přepíše', async () => {
+    const id = await seedDocument();
+    await prisma.document.update({ where: { id }, data: { context: '' } });
+
+    await apply(prisma, regenerateParams(id));
+
+    const after = await load(id);
+    expect(after.versions.slice(2).map((v) => v[1])).toEqual([
+      'transcription',
+      'translation:cs',
+      'context:cs',
+    ]);
+    expect(after.doc.context).toBe('nový kontext');
   });
 
   it('opakované použití téhož výsledku: žádná další verze, glosář se nezdvojí', async () => {
@@ -358,7 +402,7 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     const id = await seedDocument();
 
     await Promise.all([
-      // Každý neúspěch znamená cizí potvrzený zápis – ty jsou dva, tři pokusy stačí
+      // Každý neúspěch znamená cizí potvrzený zápis – ty jsou dva, pět pokusů stačí
       apply(prisma, regenerateParams(id)),
       createVersion(id, 'transcription', 'ruční úprava A', 'manual_edit'),
       createVersion(id, 'translation:en', 'ruční úprava B', 'manual_edit'),

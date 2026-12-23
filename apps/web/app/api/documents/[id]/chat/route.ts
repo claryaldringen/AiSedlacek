@@ -274,7 +274,36 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
           `Chat s dokumentem ${id}`,
         );
 
-        send({ type: 'done', usage, chargedCredits });
+        // Spotřeba je vyúčtovaná (API ji účtuje i u odmítnutí a useknutí) – teprve
+        // teď se vyhodnotí, jak odpověď skončila.
+        if (finalMsg.stop_reason === 'refusal') {
+          // Odmítnutí: klient dostane srozumitelnou hlášku místo (případně
+          // rozepsaného) textu; `reason` mu říká, že rozepsanou odpověď má zahodit,
+          // aby z ní nenabízel návrh úpravy dokumentu. Starší klient pole ignoruje.
+          console.warn(
+            `[Chat] Model odmítl odpovědět: model=${usage.model} ` +
+              `in=${usage.inputTokens} out=${usage.outputTokens}`,
+          );
+          send({
+            type: 'error',
+            error: t('chatRefused'),
+            reason: 'refusal',
+            usage,
+            chargedCredits,
+          });
+        } else if (
+          finalMsg.stop_reason === 'max_tokens' ||
+          finalMsg.stop_reason === 'model_context_window_exceeded'
+        ) {
+          // Useknutá odpověď: odeslaný text zůstává, klient k němu připíše poznámku.
+          console.warn(
+            `[Chat] Odpověď useknuta (${finalMsg.stop_reason}): model=${usage.model} ` +
+              `in=${usage.inputTokens} out=${usage.outputTokens}`,
+          );
+          send({ type: 'done', usage, chargedCredits, truncated: true });
+        } else {
+          send({ type: 'done', usage, chargedCredits });
+        }
       } catch (err) {
         // Přerušená odpověď (klient zavřel spojení, chyba API uprostřed streamu) už
         // stála peníze – naúčtujeme spotřebu, která vznikla: nese ji

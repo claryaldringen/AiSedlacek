@@ -248,8 +248,9 @@ Sdílený kód, který se nesmí znovu kopírovat (dřív výjimky):
   překladu `context:<jazyk>` jako verze `ai_regenerate`, přepíše dokument, překlad a glosář a při kolizi
   čísla verze transakci zopakuje. Volá ho regenerace ve workeru (`regenerateDocumentResult` – s `processing`,
   tj. s metadaty a cenou nového zpracování) i reparse (bez `processing` – metadata ani účtování se nemění).
-  Jazyk překladu a ověření vlastníka zůstávají u volajícího. Zděděné rozdíly obou volajících jsou parametry
-  (`versionModel`, `versionEmptyContext`, `maxAttempts`) – sjednocení je vědomá změna chování, ne refaktor.
+  Jazyk překladu a ověření vlastníka zůstávají u volajícího. Oba volající se chovají stejně: verze nese model,
+  který přepisovaný obsah vytvořil (čte se v transakci), prázdný předchozí kontext se neverzuje, nejvýš 5 pokusů.
+  Reparse u překladu, jehož text skutečně přepíše, nastaví model dokumentu a vynuluje tokeny a `chargedCredits`.
   Výsledný stav hlídají `reparse-state.test.ts` (web), `regenerate-document-result.test.ts` (worker)
   a `ocr-result*.test.ts` (db, integrační proti PostgreSQL).
 

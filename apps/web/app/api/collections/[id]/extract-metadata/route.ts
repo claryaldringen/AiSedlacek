@@ -93,6 +93,18 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     throw err;
   }
 
+  // Spotřeba je vyúčtovaná. Odmítnutý (refusal) nebo useknutý (max_tokens) výstup
+  // se do svazku nezapisuje – ani kdyby se z něj podařilo něco naparsovat.
+  // Log bez obsahu kontextu a odpovědi.
+  if (response.stopReason !== 'end_turn') {
+    console.warn(
+      `[extract-metadata] Neúplný výstup modelu (stop_reason=${response.stopReason}, ` +
+        `model=${response.model}, in=${response.inputTokens}, out=${response.outputTokens}) ` +
+        `– metadata svazku ${id} se nemění`,
+    );
+    return NextResponse.json({ error: t('metadataIncomplete') }, { status: 422 });
+  }
+
   const text = response.text;
   if (!text) {
     return NextResponse.json({ error: t('aiNoResult') }, { status: 500 });

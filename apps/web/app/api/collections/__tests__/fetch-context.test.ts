@@ -269,6 +269,36 @@ describe('POST /api/collections/[id]/fetch-context', () => {
       );
     });
 
+    it.each(['refusal', 'max_tokens'])(
+      'stop_reason %s u metadat: vyúčtuje, zaloguje bez obsahu a do svazku nic nezapíše',
+      async (stopReason) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        mockCreate
+          .mockResolvedValueOnce(modelResponse('end_turn', '# Kontext'))
+          .mockResolvedValueOnce({
+            model: 'claude-sonnet-4-6-20261001',
+            stop_reason: stopReason,
+            content: [{ type: 'text', text: '{"title": "Kroni"}' }],
+            usage: { input_tokens: 300, output_tokens: 40 },
+          });
+
+        const res = await POST(makeRequest({ text: 'Text z katalogu knihovny' }), ctx);
+
+        // Kontext se uložil, routa uspěla – metadata jsou best-effort
+        expect(res.status).toBe(200);
+        await vi.waitFor(() => expect(mockCharges).toHaveBeenCalledTimes(2));
+        expect(mockCharges.mock.calls[1]![1]).toEqual([
+          expect.objectContaining({ inputTokens: 300, outputTokens: 40, collectionId: 'col-1' }),
+        ]);
+        await vi.waitFor(() =>
+          expect(JSON.stringify(warn.mock.calls)).toContain(`stop_reason=${stopReason}`),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('Kroni');
+        expect(mockCollectionUpdate).not.toHaveBeenCalled();
+        warn.mockRestore();
+      },
+    );
+
     it('bez kreditu na metadata se uložený kontext nemění a metadata se přeskočí', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       mockCreate.mockResolvedValueOnce(modelResponse('end_turn', '# Kontext'));

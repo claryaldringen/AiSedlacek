@@ -381,6 +381,8 @@
     "tooManyFiles": "Najednou lze nahrát jen jeden soubor",
     "tooManyUrls": "Najednou lze nahrát nejvýše {max} URL. Z CLI aktualizujte na verzi 0.2.0 nebo novější (npm i -g ai-sedlacek-cli) – ta posílá URL po dávkách.",
     "contextIncomplete": "Model nevrátil kompletní kontext – stávající kontext zůstal beze změny. Zkuste kratší text.",
+    "chatRefused": "Model na tuto zprávu odmítl odpovědět – zkuste dotaz formulovat jinak. Spotřeba odpovědi byla vyúčtována.",
+    "metadataIncomplete": "Model nevrátil kompletní metadata – údaje svazku zůstaly beze změny. Zkuste to prosím znovu.",
     "unsupportedLanguage": "Nepodporovaný jazyk překladu",
     "invalidMessages": "Neplatný formát zpráv",
     "invalidStatus": "Neplatný stav stránky",
@@ -746,7 +748,8 @@
     "serverError": "Chyba serveru",
     "missingStream": "Chybí response stream",
     "unknownError": "Neznámá chyba",
-    "errorMessage": "Chyba: {message}"
+    "errorMessage": "Chyba: {message}",
+    "truncated": "Odpověď byla zkrácena – dosáhla maximální délky. Požádejte o pokračování nebo o stručnější odpověď."
   },
   "markdownEditor": {
     "bold": "Tučné (Ctrl+B)",
