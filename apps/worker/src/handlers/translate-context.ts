@@ -5,7 +5,7 @@
 import { createBilledMessage } from '../lib/billed-message';
 import { LANGUAGE_NAMES } from '../lib/languages';
 import { prisma } from '@ai-sedlacek/db';
-import { LLM_MAX_TOKENS, TEXT_MODEL } from '@ai-sedlacek/shared';
+import { LLM_MAX_TOKENS, TEXT_MODEL, buildTranslateContextPrompt } from '@ai-sedlacek/shared';
 import { saveCollectionContext } from '../lib/collection-context';
 import { finishRunningJob } from '../lib/job-status';
 
@@ -38,8 +38,7 @@ export async function handleTranslateContext(
     data: { currentStep: 'Translating context…' },
   });
 
-  const sourceLang =
-    LANGUAGE_NAMES[collection.contextLanguage ?? 'cs'] ?? collection.contextLanguage ?? 'Czech';
+  // Název cílového jazyka pro popis odečtu (prompt si názvy jazyků doplní sám)
   const targetLang = LANGUAGE_NAMES[targetLanguage] ?? targetLanguage;
 
   // Rezervace před voláním, vyúčtování hned po něm (BIL-1) – i když se výsledek
@@ -60,9 +59,11 @@ export async function handleTranslateContext(
       messages: [
         {
           role: 'user',
-          content: `Translate the following historical manuscript context from ${sourceLang} to ${targetLang}. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
-
-${collection.context}`,
+          content: buildTranslateContextPrompt({
+            contextLanguage: collection.contextLanguage,
+            targetLanguage,
+            context: collection.context,
+          }),
         },
       ],
     },

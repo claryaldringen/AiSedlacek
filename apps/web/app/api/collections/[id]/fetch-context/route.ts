@@ -16,7 +16,12 @@ import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
   TEXT_EFFORT,
+  buildContextFromTextPrompt,
+  buildContextFromUrlPrompt,
+  buildContextMetadataPrompt,
+  buildMergeContextPrompt,
   estimateInputTokens,
+  fetchContextSourceLabel,
   reservationCredits,
 } from '@ai-sedlacek/shared';
 
@@ -100,10 +105,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     if (newContent.length < 50) {
       return NextResponse.json({ error: 'Stránka neobsahuje dostatek textu' }, { status: 422 });
     }
-    sourceLabel = `z URL ${url}`;
+    sourceLabel = fetchContextSourceLabel(url);
   } else {
     newContent = text!.trim();
-    sourceLabel = 'zadané uživatelem';
+    sourceLabel = fetchContextSourceLabel();
   }
 
   const existingContext = collection.context || '';
@@ -113,57 +118,11 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   let response: Anthropic.Message;
   {
     const hasExisting = existingContext.trim().length > 0;
-    let prompt: string;
-
-    if (hasExisting) {
-      prompt = `Máš existující kontext historického rukopisu/díla a nové informace ${sourceLabel}. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
-
-Existující kontext:
-${existingContext}
-
----
-
-Nové informace ${sourceLabel}:
-${newContent}`;
-    } else if (hasUrl) {
-      prompt = `Z následujícího textu webové stránky extrahuj informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
-
-- Název díla
-- Autor / původ
-- Datace
-- Jazyk
-- Knihovna / úložiště
-- Signatura
-- Fyzický popis (materiál, rozměry, počet folií)
-- Obsah / popis díla
-- Historický kontext
-- Provenance (dějiny vlastnictví)
-
-Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
-
-URL: ${url}
-
-Text stránky:
-${newContent}`;
-    } else {
-      prompt = `Z následujícího textu extrahuj a uspořádej informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
-
-- Název díla
-- Autor / původ
-- Datace
-- Jazyk
-- Knihovna / úložiště
-- Signatura
-- Fyzický popis (materiál, rozměry, počet folií)
-- Obsah / popis díla
-- Historický kontext
-- Provenance (dějiny vlastnictví)
-
-Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je.
-
-Text:
-${newContent}`;
-    }
+    const prompt = hasExisting
+      ? buildMergeContextPrompt({ existingContext, sourceLabel, newContent })
+      : hasUrl
+        ? buildContextFromUrlPrompt(url!, newContent)
+        : buildContextFromTextPrompt(newContent);
 
     // Rezervace maximální ceny před voláním, vyúčtování skutečné spotřeby hned
     // po něm (BIL-1) – i když se výsledek neuloží (useknutý výstup).
@@ -271,20 +230,7 @@ async function extractMetadata(
   userId: string,
 ): Promise<void> {
   try {
-    const prompt = `Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
-
-Formát:
-{
-  "title": "název díla nebo null",
-  "author": "autor nebo null",
-  "yearFrom": číslo nebo null,
-  "yearTo": číslo nebo null,
-  "librarySignature": "signatura nebo null",
-  "abstract": "stručný popis do 200 znaků nebo null"
-}
-
-Kontext:
-${context}`;
+    const prompt = buildContextMetadataPrompt(context);
 
     // I toto volání se platí (dřív bylo zadarmo) – s rezervací předem (BIL-1).
     // Bez volného kreditu se metadata přeskočí (best-effort), kontext už je uložený.

@@ -12,9 +12,13 @@ import { writeFile, unlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { randomUUID } from 'crypto';
-import { TRANSLATE_ONLY_SYSTEM_PROMPT, BATCH_OCR_INSTRUCTION } from '@ai-sedlacek/shared';
+import {
+  buildCliImagePrompt,
+  buildCliOcrUserPrompt,
+  ocrBatchSystemPrompt,
+  ocrSystemPrompt,
+} from '@ai-sedlacek/shared';
 import { parseOcrJson } from './parse';
-import { SYSTEM_PROMPT, previousContextPrefix } from './process';
 import type { OcrAttemptUsage } from './process';
 import type { ProcessingMode, StructuredOcrResult } from './types';
 
@@ -61,7 +65,7 @@ async function callCli(
   imagePath: string,
 ): Promise<{ result: StructuredOcrResult; rawResponse: string }> {
   // Prepend image read instruction — this is the only CLI-specific part
-  const prompt = `First, read the image file at ${imagePath}. Then:\n\n${userPrompt}`;
+  const prompt = buildCliImagePrompt(imagePath, userPrompt);
 
   const tmpFiles: string[] = [];
   try {
@@ -197,15 +201,10 @@ export async function processWithClaudeCli(
 
   try {
     // Build user prompt — same structure as process.ts
-    let fullPrompt = '';
-    if (previousContext) {
-      const prefix = previousContextPrefix(language);
-      fullPrompt += `${prefix}\n${previousContext}\n\n`;
-    }
-    fullPrompt += userPrompt;
+    const fullPrompt = buildCliOcrUserPrompt(userPrompt, previousContext, language);
 
     // Same system prompt selection as process.ts
-    const systemPrompt = mode === 'translate' ? TRANSLATE_ONLY_SYSTEM_PROMPT : SYSTEM_PROMPT;
+    const systemPrompt = ocrSystemPrompt(mode);
 
     onProgress?.(0, estimated);
 
@@ -264,19 +263,15 @@ export async function processWithClaudeBatchCli(
 
   for (const img of images) {
     // Build user prompt — same text blocks as process.ts batch version
-    let fullPrompt = '';
-    if (options?.previousContext) {
-      const prefix = previousContextPrefix(options?.language);
-      fullPrompt += `${prefix}\n${options.previousContext}\n\n`;
-    }
-    fullPrompt += userPrompt;
+    const fullPrompt = buildCliOcrUserPrompt(
+      userPrompt,
+      options?.previousContext,
+      options?.language,
+    );
 
     // Same system prompt as batch API version (includes BATCH_OCR_INSTRUCTION
     // for consistency, though with single image it's not strictly needed)
-    const systemPrompt =
-      (options?.mode === 'translate' ? TRANSLATE_ONLY_SYSTEM_PROMPT : SYSTEM_PROMPT) +
-      '\n\n' +
-      BATCH_OCR_INSTRUCTION;
+    const systemPrompt = ocrBatchSystemPrompt(options?.mode);
 
     const tmpPath = await saveTempImage(img.buffer);
     try {

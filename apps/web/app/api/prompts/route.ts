@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { SYSTEM_PROMPT } from '@ai-sedlacek/ocr';
-import { TRANSLATE_ONLY_SYSTEM_PROMPT, BATCH_OCR_INSTRUCTION } from '@ai-sedlacek/shared';
+import { ocrBatchSystemPrompt, ocrSystemPrompt } from '@ai-sedlacek/shared';
 import { resolveUserId } from '@/lib/infrastructure/auth-utils';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
@@ -11,9 +10,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const mode = searchParams.get('mode') ?? 'transcribe+translate';
 
   const prompts: Record<string, string> = {
-    'transcribe+translate': SYSTEM_PROMPT,
-    translate: TRANSLATE_ONLY_SYSTEM_PROMPT,
-    batch: SYSTEM_PROMPT + '\n\n' + BATCH_OCR_INSTRUCTION,
+    'transcribe+translate': ocrSystemPrompt('transcribe+translate'),
+    translate: ocrSystemPrompt('translate'),
+    batch: ocrBatchSystemPrompt('transcribe+translate'),
   };
 
   const prompt = prompts[mode];

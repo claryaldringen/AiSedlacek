@@ -7,8 +7,10 @@ import type {
   BetaMessageParam,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import {
-  BATCH_OCR_INSTRUCTION,
-  TRANSLATE_ONLY_SYSTEM_PROMPT,
+  buildPreviousContextBlock,
+  ocrBatchSystemPrompt,
+  ocrImageIndexLabel,
+  ocrSystemPrompt,
   OCR_EFFORT,
   OCR_MODEL,
   MAX_IMAGE_INPUT_TOKENS,
@@ -18,22 +20,6 @@ import {
 import { parseOcrJson, parseOcrJsonBatchChecked } from './parse';
 import { prepareImage } from './prepare-image';
 import type { ImageMediaType, ProcessingMode, StructuredOcrResult } from './types';
-
-export const SYSTEM_PROMPT = `You are an expert in paleography and historical manuscripts. Transcribe the text from this manuscript. Use your knowledge of historical orthography to disambiguate unclear characters (e.g. long ſ looks like f — always transcribe it as s). Then translate the transcribed text fully into the modern standard form of the language the user writes in. Do not summarize — translate the complete text. Preserve all references and citations. Use square brackets to clarify archaic terms or add context a modern reader would need. Then add a brief contextual explanation and a glossary. Respond in the user's language.
-
-IMPORTANT: Return your response as valid JSON with this exact structure:
-{
-  "transcription": "the transcribed original text in markdown (use headings, bold for initials etc.). Rejoin words broken by line-end hyphens (e.g. 'prá-\\nvem' → 'právem'). Use paragraph breaks, not line-for-line breaks from the source layout.",
-  "detectedLanguage": "ISO language code of the original, e.g. cs-old, de-old, la",
-  "translation": "full translation in markdown (preserve structure and headings, use paragraph breaks, not line-for-line breaks)",
-  "translationLanguage": "ISO code of translation language, e.g. cs, en, de",
-  "context": "page-specific context only: identify biblical quotes, literary references, named persons, places, or events mentioned on THIS page. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context. Focus on what helps the reader understand this specific page.",
-  "glossary": [
-    {"term": "term", "definition": "definition"}
-  ]
-}
-
-Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdown fences, no extra text.`;
 
 /**
  * Rezerva výstupních tokenů na jednu stránku dávky. Hustá stránka (přepis, překlad,
@@ -74,26 +60,6 @@ export function batchMaxTokens(pageCount: number): number {
 export const OCR_STREAM_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
- * Uvozovací věta kontextu předchozích stránek. Česky jen pro český (a neurčený)
- * cílový jazyk – český text v požadavku by jinak model sváděl k českému
- * překladu i u `de`/`fr`/`la`.
- */
-export function previousContextPrefix(language: string | undefined): string {
-  return language === undefined || language === 'cs'
-    ? 'Kontext z předchozích stránek rukopisu:'
-    : 'Context from previous pages of the manuscript:';
-}
-
-/** Systémový prompt OCR dávky podle režimu. */
-function batchSystemPrompt(mode: ProcessingMode | undefined): string {
-  return (
-    (mode === 'translate' ? TRANSLATE_ONLY_SYSTEM_PROMPT : SYSTEM_PROMPT) +
-    '\n\n' +
-    BATCH_OCR_INSTRUCTION
-  );
-}
-
-/**
  * Kredity, které se rezervují před OCR dávkou (BIL-1) – horní odhad ceny volání:
  *
  * - vstup: strop tokenů na obrázek × počet stránek + systémový prompt + text
@@ -116,7 +82,7 @@ export function ocrBatchReservationCredits(
   const pages = Math.max(1, pageCount);
   const inputTokens =
     pages * (MAX_IMAGE_INPUT_TOKENS + estimateInputTokens('imageIndex 00:')) +
-    estimateInputTokens(batchSystemPrompt(mode)) +
+    estimateInputTokens(ocrBatchSystemPrompt(mode)) +
     estimateInputTokens(promptText);
   return reservationCredits([OCR_MODEL], 2 * inputTokens, batchMaxTokens(pages));
 }
@@ -447,7 +413,7 @@ export async function processWithClaude(
   } = await streamOcrRequest({
     // Thinking (vždy zapnutý) se počítá do max_tokens – rezerva navíc k odpovědi.
     maxTokens: THINKING_TOKENS_RESERVE + BATCH_OUTPUT_TOKENS_PER_PAGE,
-    system: mode === 'translate' ? TRANSLATE_ONLY_SYSTEM_PROMPT : SYSTEM_PROMPT,
+    system: ocrSystemPrompt(mode),
     messages: [
       {
         role: 'user',
@@ -464,7 +430,7 @@ export async function processWithClaude(
             ? [
                 {
                   type: 'text' as const,
-                  text: `${previousContextPrefix(language)}\n${previousContext}`,
+                  text: buildPreviousContextBlock(language, previousContext),
                 },
               ]
             : []),
@@ -554,7 +520,7 @@ export async function processWithClaudeBatch(
 
   for (const [i, img] of preparedImages.entries()) {
     // Popisek s indexem před každým obrázkem – model nemusí pořadí odvozovat (LLM-3)
-    content.push({ type: 'text', text: `imageIndex ${i}:` });
+    content.push({ type: 'text', text: ocrImageIndexLabel(i) });
     content.push({
       type: 'image',
       source: {
@@ -566,10 +532,9 @@ export async function processWithClaudeBatch(
   }
 
   if (options?.previousContext) {
-    const prefix = previousContextPrefix(options?.language);
     content.push({
       type: 'text',
-      text: `${prefix}\n${options.previousContext}`,
+      text: buildPreviousContextBlock(options.language, options.previousContext),
     });
   }
 
@@ -583,7 +548,7 @@ export async function processWithClaudeBatch(
   try {
     streamResult = await streamOcrRequest({
       maxTokens,
-      system: batchSystemPrompt(options?.mode),
+      system: ocrBatchSystemPrompt(options?.mode),
       messages: [{ role: 'user', content }],
       onText: (delta) => {
         streamedLength += delta.length;

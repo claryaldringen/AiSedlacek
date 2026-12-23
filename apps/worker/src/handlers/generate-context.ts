@@ -4,7 +4,12 @@
 
 import { createBilledMessage } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
-import { LLM_MAX_TOKENS, TEXT_MODEL } from '@ai-sedlacek/shared';
+import {
+  LLM_MAX_TOKENS,
+  TEXT_MODEL,
+  buildContextMetadataPrompt,
+  buildGenerateContextPrompt,
+} from '@ai-sedlacek/shared';
 import { saveCollectionContext, type CollectionMetadata } from '../lib/collection-context';
 import { finishRunningJob } from '../lib/job-status';
 
@@ -66,36 +71,13 @@ export async function handleGenerateContext(
     },
   });
 
-  // Concatenate transcriptions with page labels
-  let concatenated = pagesWithDocs
-    .map((page, idx) => {
-      const label = page.displayName || page.filename;
-      return `--- Stránka ${idx + 1}: ${label} ---\n${page.document?.transcription ?? ''}`;
-    })
-    .join('\n\n');
-
-  // Truncate to ~100k characters if too long
-  if (concatenated.length > 100_000) {
-    concatenated = concatenated.slice(0, 100_000) + '\n\n[... text zkrácen ...]';
-  }
-
-  const prompt = `Jsi expert na historické rukopisy. Z následujících přepisů stránek starého textu vytvoř podrobný kontext díla v českém jazyce.
-
-Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
-- Název díla
-- Autor / původ
-- Datace (přibližný rok nebo období vzniku)
-- Jazyk textu
-- Knihovna / úložiště a signatura
-- Fyzický popis (počet listů, rozměry, materiál)
-- Obsah a struktura díla
-- Historický kontext
-- Provenience (dějiny vlastnictví)
-
-Výstup formátuj jako přehledný markdown s nadpisy a tabulkami.
-
-Přepisy stránek:
-${concatenated}`;
+  // Přepisy s popisky stránek; nad ~100k znaků se v promptu zkrátí
+  const prompt = buildGenerateContextPrompt(
+    pagesWithDocs.map((page) => ({
+      label: page.displayName || page.filename,
+      transcription: page.document?.transcription ?? '',
+    })),
+  );
 
   // Call Claude Sonnet – s rezervací maximální ceny a vyúčtováním hned po volání
   // (BIL-1), ne až po zápisu do DB. Bez volného kreditu se model nezavolá.
@@ -160,20 +142,7 @@ ${concatenated}`;
         messages: [
           {
             role: 'user',
-            content: `Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
-
-Formát:
-{
-  "title": "název díla nebo null",
-  "author": "autor nebo null",
-  "yearFrom": číslo nebo null,
-  "yearTo": číslo nebo null,
-  "librarySignature": "signatura nebo null",
-  "abstract": "stručný popis do 200 znaků nebo null"
-}
-
-Kontext:
-${context}`,
+            content: buildContextMetadataPrompt(context),
           },
         ],
       },

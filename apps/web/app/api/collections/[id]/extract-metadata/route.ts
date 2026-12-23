@@ -10,6 +10,7 @@ import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
   TEXT_EFFORT,
+  buildContextMetadataPrompt,
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
@@ -49,36 +50,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     'cs';
   const locale = rawLocale === 'cs' || rawLocale === 'en' ? rawLocale : 'cs';
 
-  const prompt =
-    locale === 'cs'
-      ? `Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
-
-Formát:
-{
-  "title": "název díla nebo null",
-  "author": "autor nebo null",
-  "yearFrom": číslo nebo null,
-  "yearTo": číslo nebo null,
-  "librarySignature": "signatura nebo null",
-  "abstract": "stručný popis do 200 znaků nebo null"
-}
-
-Kontext:
-${collection.context}`
-      : `Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in ${locale === 'en' ? 'English' : locale}.
-
-Format:
-{
-  "title": "work title or null",
-  "author": "author or null",
-  "yearFrom": number or null,
-  "yearTo": number or null,
-  "librarySignature": "library signature or null",
-  "abstract": "brief description up to 200 characters or null"
-}
-
-Context:
-${collection.context}`;
+  const prompt = buildContextMetadataPrompt(collection.context, locale);
 
   // Rezervace maximální ceny před voláním, vyúčtování hned po něm – bez ohledu
   // na to, jak dopadne parsování níže (BIL-1). Bez volného kreditu 402.

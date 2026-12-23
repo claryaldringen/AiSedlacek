@@ -21,14 +21,8 @@ export type { IStorageProvider, StorageResult, StoredImageExtension } from './do
 export { STORED_IMAGE_EXTENSIONS } from './domain/storage';
 export type { IEmailProvider } from './domain/email';
 
-export {
-  CLASSIFY_LAYOUT_PROMPT,
-  OCR_TRANSCRIPTION_PROMPT,
-  buildConsolidationPrompt,
-  buildPolishPrompt,
-  BATCH_OCR_INSTRUCTION,
-  TRANSLATE_ONLY_SYSTEM_PROMPT,
-} from './prompts';
+// Prompty – seznam exportů je v prompts/index.ts
+export * from './prompts';
 
 export { TRANSLATION_LANGUAGES, isTranslationLanguage } from './languages';
 export type { TranslationLanguage } from './languages';

@@ -7,7 +7,7 @@ import { prisma } from '@ai-sedlacek/db';
 import { createVersion } from '@ai-sedlacek/db/versioning';
 import type { CreditTx } from '@ai-sedlacek/db/billing';
 import type { StructuredOcrResult } from '@ai-sedlacek/ocr';
-import { NON_DEDUP_MODELS } from '@ai-sedlacek/shared';
+import { NON_DEDUP_MODELS, buildPreviousPagesContext } from '@ai-sedlacek/shared';
 import { getStorage } from './storage';
 import { truncateContext } from './batch-utils';
 
@@ -41,13 +41,11 @@ export async function getPreviousPageContext(
     include: { document: { select: { transcription: true } } },
   });
   if (previousPages.length === 0) return undefined;
-  const text = previousPages
-    .reverse()
-    .map(
-      (p: { document?: { transcription: string } | null }, i: number) =>
-        `[Stránka ${i + 1}]\n${p.document?.transcription ?? ''}`,
-    )
-    .join('\n\n---\n\n');
+  const text = buildPreviousPagesContext(
+    previousPages
+      .reverse()
+      .map((p: { document?: { transcription: string } | null }) => p.document?.transcription ?? ''),
+  );
   return truncateContext(text, 500);
 }
 
