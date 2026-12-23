@@ -41,10 +41,14 @@ export interface ApplyOcrResultParams {
   /**
    * Vyplněné = výsledek nového volání modelu (regenerace): přepíšou se i metadata
    * dokumentu (`rawResponse`, model, tokeny, čas, `chargedCredits`, `batchId`)
-   * a u přepsaného překladu se nastaví model a vynulují tokeny a `chargedCredits`
-   * (překlad je součástí OCR, cena je u dokumentu).
-   * Vynechané = jiné čtení už uloženého výstupu (reparse): metadata dokumentu
-   * ani překladu a žádné účtování se nemění.
+   * a u překladu se vždy nastaví model nového zpracování a vynulují tokeny
+   * a `chargedCredits` (překlad je součástí OCR, cena je u dokumentu).
+   * Vynechané = jiné čtení už uloženého výstupu (reparse): metadata dokumentu se
+   * nemění a nic se neúčtuje. Metadata překladu se mění jen tehdy, když se jeho
+   * text skutečně přepíše (nebo překlad vzniká): text pak pochází z OCR odpovědi
+   * dokumentu, takže dostane model dokumentu a tokeny i `chargedCredits` dřívější
+   * retranslace se vynulují. Ledger (`TokenTransaction`) zůstává – zaplacená
+   * retranslace je dál v ceně svazku, jen se nezobrazuje u textu, který z ní není.
    */
   processing?: OcrResultProcessing;
 }
@@ -172,17 +176,26 @@ export async function applyOcrResultToDocument(
           },
         });
 
+        // Odkud text překladu po zápisu pochází: z nového zpracování, nebo (reparse)
+        // z uložené OCR odpovědi dokumentu – tedy z modelu dokumentu.
+        const newTranslationModel = processing ? processing.model : current.model;
+        // Reparse, který text překladu nemění, nechává jeho metadata (retranslace
+        // je dál autorem zobrazeného textu).
+        const translationReplaced =
+          processing !== undefined || currentTranslation?.text !== result.translation;
+
         await tx.translation.upsert({
           where: { documentId_language: { documentId, language } },
           update: {
             text: result.translation,
-            ...(processing
+            ...(translationReplaced
               ? {
-                  model: processing.model,
+                  model: newTranslationModel,
                   inputTokens: null,
                   outputTokens: null,
                   // Překlad je teď součástí OCR (cena v Document.chargedCredits) – odečet
-                  // dřívější retranslace by se u něj jinak dál zobrazoval (BIL-11)
+                  // dřívější retranslace by se u něj jinak dál zobrazoval (BIL-11).
+                  // Null s nulovými tokeny UI neodhaduje (documentCharge → žádná cena).
                   chargedCredits: null,
                 }
               : {}),
@@ -193,7 +206,7 @@ export async function applyOcrResultToDocument(
             documentId,
             language,
             text: result.translation,
-            ...(processing ? { model: processing.model } : {}),
+            ...(newTranslationModel ? { model: newTranslationModel } : {}),
           },
         });
 

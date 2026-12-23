@@ -162,7 +162,7 @@ describe('applyOcrResultToDocument', () => {
     },
   );
 
-  it('bez `processing` (reparse): metadata dokumentu ani účtování překladu nezapisuje', async () => {
+  it('bez `processing` (reparse), text překladu se mění: metadata dokumentu nezapisuje, překlad dostane model dokumentu a spotřeba retranslace se vynuluje', async () => {
     await applyOcrResultToDocument(db, reparse);
 
     expect(opArgs('document.update')).toEqual({
@@ -171,9 +171,74 @@ describe('applyOcrResultToDocument', () => {
     });
     expect(opArgs('translation.upsert')).toEqual({
       where: { documentId_language: { documentId: 'doc-1', language: 'cs' } },
+      update: {
+        text: 'nový překlad',
+        model: 'model-dokumentu',
+        inputTokens: null,
+        outputTokens: null,
+        chargedCredits: null,
+        context: null,
+        glossaryJson: null,
+      },
+      create: {
+        documentId: 'doc-1',
+        language: 'cs',
+        text: 'nový překlad',
+        model: 'model-dokumentu',
+      },
+    });
+  });
+
+  it('bez `processing` (reparse), text překladu se nemění: metadata překladu nechává', async () => {
+    findDocument.mockResolvedValue({
+      transcription: 'starý přepis',
+      context: 'starý kontext',
+      model: 'model-dokumentu',
+      translations: [{ text: 'nový překlad', context: null, model: 'model-překladu' }],
+    });
+
+    await applyOcrResultToDocument(db, reparse);
+
+    expect(opArgs('translation.upsert')).toMatchObject({
       update: { text: 'nový překlad', context: null, glossaryJson: null },
+    });
+    expect(Object.keys(opArgs('translation.upsert')['update'] as object).sort()).toEqual([
+      'context',
+      'glossaryJson',
+      'text',
+    ]);
+  });
+
+  it('s `processing` se metadata překladu přepíšou i při nezměněném textu', async () => {
+    findDocument.mockResolvedValue({
+      transcription: 'starý přepis',
+      context: 'starý kontext',
+      model: 'model-dokumentu',
+      translations: [{ text: 'nový překlad', context: null, model: 'model-překladu' }],
+    });
+
+    await applyOcrResultToDocument(db, regenerate);
+
+    expect(opArgs('translation.upsert')).toMatchObject({
+      update: { model: 'nový-model', inputTokens: null, outputTokens: null, chargedCredits: null },
+    });
+  });
+
+  it('bez `processing`, dokument bez modelu: překlad se zakládá bez modelu', async () => {
+    findDocument.mockResolvedValue({
+      transcription: 'starý přepis',
+      context: 'starý kontext',
+      model: null,
+      translations: [],
+    });
+
+    await applyOcrResultToDocument(db, reparse);
+
+    expect(opArgs('translation.upsert')).toMatchObject({
+      update: { model: null, chargedCredits: null },
       create: { documentId: 'doc-1', language: 'cs', text: 'nový překlad' },
     });
+    expect(opArgs('translation.upsert')['create']).not.toHaveProperty('model');
   });
 
   it('s `processing` (regenerace): přepíše metadata dokumentu a vynuluje spotřebu překladu', async () => {

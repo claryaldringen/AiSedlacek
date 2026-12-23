@@ -138,6 +138,7 @@ vi.mock('@/lib/infrastructure/auth-utils', () => ({
 }));
 
 import { POST } from '@/app/api/documents/[id]/reparse/route';
+import { resultCharges } from '@/lib/pricing';
 
 // ── Výchozí stav ─────────────────────────────────────────────
 
@@ -254,7 +255,7 @@ beforeEach(() => {
 });
 
 describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)', () => {
-  it('změna všeho: předchozí hodnoty jako verze s modelem, který je vytvořil, obsah přepsaný, metadata a účtování beze změny', async () => {
+  it('změna všeho: předchozí hodnoty jako verze s modelem, který je vytvořil, obsah přepsaný, metadata a účtování dokumentu beze změny', async () => {
     const before = given();
 
     const res = await reparse();
@@ -275,10 +276,15 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
       detectedLanguage: 'cs-old',
       context: 'nový kontext',
     });
-    // U překladu se mění jen text; model, tokeny i odečet retranslace zůstávají
+    // Text překladu teď pochází z OCR odpovědi dokumentu: model dokumentu,
+    // tokeny a odečet dřívější retranslace se u něj už neukazují
     expect(translation('cs')).toEqual({
       ...before.translations[0],
       text: 'nový překlad',
+      model: 'claude-starý',
+      inputTokens: null,
+      outputTokens: null,
+      chargedCredits: null,
       context: null,
       glossaryJson: null,
     });
@@ -325,6 +331,41 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
     expect(translation('cs')).toMatchObject({ text: 'nový překlad' });
   });
 
+  it('přepsaný překlad: UI u něj neukáže cenu retranslace ani odhad, cena OCR zůstává', async () => {
+    const charges = (): ReturnType<typeof resultCharges> => {
+      const doc = fake.state.store.document;
+      const tr = translation('cs')!;
+      return resultCharges(
+        {
+          chargedCredits: doc['chargedCredits'] as number | null,
+          model: doc['model'] as string | null,
+          inputTokens: doc['inputTokens'] as number | null,
+          outputTokens: doc['outputTokens'] as number | null,
+          translationChargedCredits: tr['chargedCredits'] as number | null,
+          translationModel: tr['model'] as string | null,
+          translationInputTokens: tr['inputTokens'] as number | null,
+          translationOutputTokens: tr['outputTokens'] as number | null,
+        },
+        false,
+      );
+    };
+    expect(charges().translation).toMatchObject({ credits: 77, estimated: false });
+
+    await reparse();
+
+    expect(charges().translation).toBeNull();
+    expect(charges().ocr).toMatchObject({ credits: 444, estimated: false });
+    expect(charges().total).toMatchObject({ credits: 444, estimated: false });
+  });
+
+  it('nezměněný text překladu: cena retranslace u něj zůstává', async () => {
+    const before = given({ translation: 'starý překlad' });
+
+    await reparse();
+
+    expect(translation('cs')).toEqual(before.translations[0]);
+  });
+
   it('překlad s vlastním kontextem: kontext jde do verze context:<jazyk> i při nezměněném textu a nuluje se', async () => {
     given(SAME_CONTENT);
     Object.assign(translation('cs')!, {
@@ -353,7 +394,7 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
     ]);
   });
 
-  it('nový jazyk (dokument bez překladů): překlad se založí jen s textem', async () => {
+  it('nový jazyk (dokument bez překladů): překlad se založí s textem a modelem dokumentu', async () => {
     given({ translationLanguage: 'de' });
     fake.state.store.translations = [];
 
@@ -364,7 +405,7 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
       [6, 'context', 'starý kontext', 'ai_regenerate', 'claude-starý'],
     ]);
     expect(fake.state.store.translations).toEqual([
-      { documentId: 'doc-1', language: 'de', text: 'nový překlad' },
+      { documentId: 'doc-1', language: 'de', text: 'nový překlad', model: 'claude-starý' },
     ]);
   });
 

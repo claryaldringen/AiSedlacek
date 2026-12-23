@@ -169,8 +169,39 @@ describe('POST /api/documents/[id]/reparse', () => {
 
     expect(opArgs('translation.upsert')).toEqual({
       where: { documentId_language: { documentId: 'doc-1', language: 'cs' } },
-      update: { text: 'Nový překlad', context: null, glossaryJson: null },
-      create: { documentId: 'doc-1', language: 'cs', text: 'Nový překlad' },
+      // Text překladu se mění → model dokumentu, spotřeba dřívější retranslace pryč
+      update: {
+        text: 'Nový překlad',
+        model: 'claude-opus-4-6',
+        inputTokens: null,
+        outputTokens: null,
+        chargedCredits: null,
+        context: null,
+        glossaryJson: null,
+      },
+      create: {
+        documentId: 'doc-1',
+        language: 'cs',
+        text: 'Nový překlad',
+        model: 'claude-opus-4-6',
+      },
+    });
+  });
+
+  it('keeps the usage of the translation when its text does not change', async () => {
+    mockTxDocFind.mockResolvedValue({
+      transcription: 'Starý přepis',
+      context: 'Ručně upravený kontext',
+      model: 'claude-opus-4-6',
+      translations: [{ text: 'Nový překlad', model: 'claude-sonnet-4-6' }],
+    });
+
+    await POST(makeRequest(), routeContext);
+
+    expect(opArgs('translation.upsert')['update']).toEqual({
+      text: 'Nový překlad',
+      context: null,
+      glossaryJson: null,
     });
   });
 

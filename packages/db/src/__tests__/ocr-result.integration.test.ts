@@ -238,7 +238,7 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     ]);
   });
 
-  it('reparse: metadata zpracování, účtování i model překladu zůstávají', async () => {
+  it('reparse: metadata zpracování dokumentu zůstávají, přepsaný překlad ztrácí spotřebu retranslace', async () => {
     const id = await seedDocument();
     const before = await load(id);
 
@@ -263,13 +263,47 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       batchId: 'starý-job',
       chargedCredits: 444,
     });
+    // Text teď pochází z OCR odpovědi dokumentu – model dokumentu, žádná cena retranslace
     expect(after.cs).toEqual({
       ...before.cs,
       text: 'nový překlad',
+      model: 'starý-model',
+      inputTokens: null,
+      outputTokens: null,
+      chargedCredits: null,
       context: null,
       glossaryJson: null,
     });
     expect(after.en).toEqual(before.en);
+  });
+
+  it('reparse beze změny textu překladu: model, tokeny i odečet retranslace zůstávají', async () => {
+    const id = await seedDocument();
+    const before = await load(id);
+
+    await apply(prisma, {
+      ...reparseParams(id),
+      result: { ...result, translation: 'starý překlad' },
+    });
+
+    const after = await load(id);
+    expect(after.cs).toEqual({ ...before.cs, context: null, glossaryJson: null });
+    expect(after.doc.transcription).toBe('nový přepis');
+  });
+
+  it('reparse do nového jazyka: překlad se založí s modelem dokumentu a bez ceny', async () => {
+    const id = await seedDocument();
+
+    await apply(prisma, { ...reparseParams(id), language: 'de' });
+
+    const after = await load(id);
+    expect(after.doc.translations.find((t) => t.language === 'de')).toMatchObject({
+      text: 'nový překlad',
+      model: 'starý-model',
+      inputTokens: null,
+      outputTokens: null,
+      chargedCredits: null,
+    });
   });
 
   it('prázdný předchozí kontext dokumentu: žádná prázdná verze, kontext se přepíše', async () => {

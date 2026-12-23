@@ -69,7 +69,9 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   // zůstat verze bez změny ani nový přepis se starým překladem. Reparse přepisuje
   // i ručně upravený obsah – předchozí stav jde do historie s modelem, který ho
   // vytvořil (čte se v téže transakci). Bez `processing`:
-  // metadata zpracování ani `chargedCredits` se nemění, reparse nic nestojí.
+  // metadata zpracování ani `chargedCredits` dokumentu se nemění, reparse nic
+  // nestojí. Když se text překladu přepíše, přestane u něj svítit cena a model
+  // dřívější retranslace (text už z ní nepochází) – ledger zůstává.
   await applyOcrResultToDocument(prisma, {
     documentId: id,
     result: parsed,
