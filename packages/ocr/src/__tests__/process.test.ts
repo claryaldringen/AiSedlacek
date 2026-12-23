@@ -18,13 +18,16 @@ const mockMessagesStream = vi.fn();
 
 // OCR volá beta endpoint (serverový fallback při odmítnutí – Opus 5.5).
 vi.mock('@anthropic-ai/sdk', () => ({
-  default: vi.fn().mockImplementation(() => ({
-    beta: {
-      messages: {
-        stream: (...args: unknown[]) => mockMessagesStream(...args),
+  // Volá se přes `new` – od vitestu 4 musí být implementace `function`, ne šipková funkce.
+  default: vi.fn().mockImplementation(function () {
+    return {
+      beta: {
+        messages: {
+          stream: (...args: unknown[]) => mockMessagesStream(...args),
+        },
       },
-    },
-  })),
+    };
+  }),
 }));
 
 // ── Import after mocks ──────────────────────────────

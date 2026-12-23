@@ -8,7 +8,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const mockConstructEvent = vi.fn();
 const mockStripeCtor = vi.fn();
 vi.mock('stripe', () => ({
-  default: vi.fn((key: unknown) => {
+  // Volá se přes `new` – od vitestu 4 musí být implementace `function`, ne šipková funkce.
+  default: vi.fn(function (key: unknown) {
     mockStripeCtor(key);
     return { webhooks: { constructEvent: mockConstructEvent } };
   }),
