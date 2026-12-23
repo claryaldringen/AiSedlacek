@@ -251,7 +251,7 @@ Sdílený kód, který se nesmí znovu kopírovat (dřív výjimky):
 - **Texty promptů** – všechny (systémové i šablony zpráv pro OCR, retranslaci, kontexty, metadata a chat)
   jsou v `packages/shared/src/prompts/` (vstup `index.ts`, export přes `@ai-sedlacek/shared`); routy
   a handlery jen volají `build…Prompt()`. Znění promptu je chování produktu: přesný text odeslaný do API
-  hlídají snapshot testy `prompt-snapshots*.test.ts` (packages/ocr, apps/worker, apps/web) – snapshot se
+  hlídají snapshot testy (`prompt-snapshots*.test.ts`, `process-pages.test.ts`, `prompts-route.test.ts` – seznam v `docs/prompts.md`) – snapshot se
   mění jen při vědomé změně promptu, nikdy kvůli refaktoru. Mimo zůstává jen JSON schéma výstupu pro
   vývojový režim `claude-cli` (`packages/ocr/src/process-cli.ts`).
 - **`LocalStorageProvider`** – `packages/shared/src/local-storage.ts`, import jen přes
