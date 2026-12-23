@@ -97,6 +97,8 @@ const USER_TRANSLATE_DE =
   'Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").';
 const USER_CS_WITH_COLLECTION = `Kontext díla (použij pro lepší porozumění dokumentu):\n# Kronika\n\nRukopis z 15. století.\n\n---\n\n${USER_CS}`;
 const PREVIOUS = '[Stránka 1]\nIn nomine Domini\n\n---\n\n[Stránka 2]\namen.';
+// Pro jiný cílový jazyk než češtinu worker popisuje stránky anglicky (buildPreviousPagesContext)
+const PREVIOUS_EN = '[Page 1]\nIn nomine Domini\n\n---\n\n[Page 2]\namen.';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -133,7 +135,7 @@ describe('prompty OCR – přesné znění odeslané do API', () => {
     it('2 stránky, kontext předchozích stránek, němčina', async () => {
       setupStream(2);
       await processWithClaudeBatch(images(2), USER_DE, {
-        previousContext: PREVIOUS,
+        previousContext: PREVIOUS_EN,
         language: 'de',
       });
       expect(sentPrompt()).toMatchSnapshot();
@@ -189,7 +191,7 @@ describe('prompty OCR – přesné znění odeslané do API', () => {
         USER_TRANSLATE_DE,
         undefined,
         undefined,
-        PREVIOUS,
+        PREVIOUS_EN,
         'translate',
         'de',
       );

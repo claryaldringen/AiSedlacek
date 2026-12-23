@@ -2194,6 +2194,23 @@ describe('processPages – přesné znění promptů (charakterizace)', () => {
     expect(sentToOcr()).toMatchSnapshot();
   });
 
+  it.each(['cs', 'en', 'de', 'fr', 'la'])(
+    'popisky předchozích stránek podle cílového jazyka %s',
+    async (language) => {
+      addPage('p0', { collection: { id: 'col-1', context: '' } });
+      addPage('p1', { collection: { id: 'col-1', context: '' } });
+      setPreviousPages(['druhý přepis', 'první přepis']);
+
+      await processPages({ ...baseJob, language, pageIds: ['p1'] });
+
+      const { previousContext } = sentToOcr()[0] as { previousContext: string };
+      const label = language === 'cs' ? 'Stránka' : 'Page';
+      expect(previousContext).toBe(
+        `[${label} 1]\nprvní přepis\n\n---\n\n[${label} 2]\ndruhý přepis`,
+      );
+    },
+  );
+
   it('kontext předchozích stránek delší než limit se zkrátí', async () => {
     addPage('p0', { collection: { id: 'col-1', context: 'Kontext svazku' } });
     addPage('p1', { collection: { id: 'col-1', context: 'Kontext svazku' } });

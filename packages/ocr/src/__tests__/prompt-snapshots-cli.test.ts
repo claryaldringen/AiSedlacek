@@ -54,6 +54,8 @@ const USER_CS =
 const USER_TRANSLATE_DE =
   'Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").';
 const PREVIOUS = '[Stránka 1]\nIn nomine Domini';
+// Pro jiný cílový jazyk než češtinu worker popisuje stránky anglicky (buildPreviousPagesContext)
+const PREVIOUS_EN = '[Page 1]\nIn nomine Domini';
 
 /** Textové soubory předané CLI (systémový prompt a zadání), v pořadí zápisu. */
 function sentToCli(): { path: string; content: string }[] {
@@ -77,7 +79,7 @@ describe('prompty OCR přes claude CLI – přesné znění', () => {
       USER_TRANSLATE_DE,
       undefined,
       undefined,
-      PREVIOUS,
+      PREVIOUS_EN,
       'translate',
       'de',
     );

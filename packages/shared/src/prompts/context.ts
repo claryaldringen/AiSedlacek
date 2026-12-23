@@ -29,9 +29,11 @@ export function buildGenerateContextPrompt(
   pages: { label: string; transcription: string }[],
   language: TranslationLanguage = 'cs',
 ): string {
+  // Popisek stránky v jazyce výstupu (česky jen pro češtinu)
+  const pageLabel = language === 'cs' ? 'Stránka' : 'Page';
   let concatenated = pages
     .map((page, idx) => {
-      return `--- Stránka ${idx + 1}: ${page.label} ---\n${page.transcription}`;
+      return `--- ${pageLabel} ${idx + 1}: ${page.label} ---\n${page.transcription}`;
     })
     .join('\n\n');
 

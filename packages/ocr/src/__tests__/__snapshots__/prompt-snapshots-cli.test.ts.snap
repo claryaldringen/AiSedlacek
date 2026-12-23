@@ -176,7 +176,7 @@ Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdo
     "content": "First, read the image file at /tmp/ocr-uuid-1.jpg. Then:
 
 Context from previous pages of the manuscript:
-[Stránka 1]
+[Page 1]
 In nomine Domini
 
 Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").",

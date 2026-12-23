@@ -667,7 +667,11 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
 
     // Get previous context from the first page's collection
     const firstPage = batch[0]!;
-    const previousContext = await getPreviousPageContext(firstPage.collectionId, firstPage.pageId);
+    const previousContext = await getPreviousPageContext(
+      firstPage.collectionId,
+      firstPage.pageId,
+      language,
+    );
 
     // Build user prompt — localized so Claude responds in the target language
     // (česky jen pro češtinu; cílový jazyk je v promptu výslovně, viz ocrUserPrompt).

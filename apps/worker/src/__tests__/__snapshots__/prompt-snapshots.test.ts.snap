@@ -297,13 +297,13 @@ Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
 Výstup formátuj jako přehledný markdown s nadpisy a tabulkami. Write the entire output in German, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
 
 Přepisy stránek:
---- Stránka 1: fol. 1r ---
+--- Page 1: fol. 1r ---
 # Incipit
 
 In nomine Domini amen.
 Anno **MCCCXLVIII**…
 
---- Stránka 2: b.jpg ---
+--- Page 2: b.jpg ---
 Druhá strana.",
       "role": "user",
     },
@@ -331,13 +331,13 @@ Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
 Výstup formátuj jako přehledný markdown s nadpisy a tabulkami. Write the entire output in English, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
 
 Přepisy stránek:
---- Stránka 1: fol. 1r ---
+--- Page 1: fol. 1r ---
 # Incipit
 
 In nomine Domini amen.
 Anno **MCCCXLVIII**…
 
---- Stránka 2: b.jpg ---
+--- Page 2: b.jpg ---
 Druhá strana.",
       "role": "user",
     },
@@ -365,13 +365,13 @@ Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
 Výstup formátuj jako přehledný markdown s nadpisy a tabulkami. Write the entire output in French, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
 
 Přepisy stránek:
---- Stránka 1: fol. 1r ---
+--- Page 1: fol. 1r ---
 # Incipit
 
 In nomine Domini amen.
 Anno **MCCCXLVIII**…
 
---- Stránka 2: b.jpg ---
+--- Page 2: b.jpg ---
 Druhá strana.",
       "role": "user",
     },
@@ -399,13 +399,13 @@ Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
 Výstup formátuj jako přehledný markdown s nadpisy a tabulkami. Write the entire output in Latin, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
 
 Přepisy stránek:
---- Stránka 1: fol. 1r ---
+--- Page 1: fol. 1r ---
 # Incipit
 
 In nomine Domini amen.
 Anno **MCCCXLVIII**…
 
---- Stránka 2: b.jpg ---
+--- Page 2: b.jpg ---
 Druhá strana.",
       "role": "user",
     },

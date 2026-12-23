@@ -13,9 +13,14 @@ import { truncateContext } from './batch-utils';
 
 // ── getPreviousPageContext ────────────────────────────────────
 
+/**
+ * Přepisy předchozích stránek svazku jako kontext pro OCR. `language` je cílový
+ * jazyk jobu – podle něj se píší popisky stránek (česky jen pro češtinu).
+ */
 export async function getPreviousPageContext(
   collectionId: string | null,
   currentPageId: string,
+  language?: string,
   limit: number = 3,
 ): Promise<string | undefined> {
   if (!collectionId) return undefined;
@@ -45,6 +50,7 @@ export async function getPreviousPageContext(
     previousPages
       .reverse()
       .map((p: { document?: { transcription: string } | null }) => p.document?.transcription ?? ''),
+    language,
   );
   return truncateContext(text, 500);
 }

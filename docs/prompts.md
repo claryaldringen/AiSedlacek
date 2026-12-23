@@ -89,6 +89,11 @@ z tohoto obrázku…“ / „Translate the text in this image…“ –, protož
 přepis zakazuje. `GET /api/prompts?mode=…&language=…` vrací vedle systémového promptu (`prompt`)
 i tento pokyn (`userPrompt`, výchozí jazyk `cs`).
 
+**Kontext předchozích stránek** (`buildPreviousPagesContext`, až 3 předchozí přepisy) má uvozovací
+větu i popisky stránek ve stejném jazyce: `[Stránka N]` pro český (a neurčený) cílový jazyk,
+`[Page N]` pro ostatní. Stejně popisky `--- Stránka N: … ---` / `--- Page N: … ---` v promptu
+generování kontextu svazku podle jazyka kontextu.
+
 **Limit výstupu:** `batchMaxTokens(počet stránek)` – rezerva na thinking + 8 000 tokenů na
 stránku, nejvýš `BATCH_MAX_OUTPUT_TOKENS`.
 

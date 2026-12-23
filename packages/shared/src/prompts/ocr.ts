@@ -149,11 +149,14 @@ export function buildPreviousContextBlock(
 
 /**
  * Kontext z předchozích stránek svazku – jejich přepisy v pořadí stránek.
- * Zkrácení na limit tokenů dělá volající.
+ * Popisek stránky je ve stejném jazyce jako uvozovací věta
+ * (`previousContextPrefix`): česky pro český a neurčený cílový jazyk, jinak
+ * anglicky. Zkrácení na limit tokenů dělá volající.
  */
-export function buildPreviousPagesContext(transcriptions: string[]): string {
+export function buildPreviousPagesContext(transcriptions: string[], language?: string): string {
+  const pageLabel = language === undefined || language === 'cs' ? 'Stránka' : 'Page';
   return transcriptions
-    .map((transcription, i) => `[Stránka ${i + 1}]\n${transcription}`)
+    .map((transcription, i) => `[${pageLabel} ${i + 1}]\n${transcription}`)
     .join('\n\n---\n\n');
 }
 
