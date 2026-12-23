@@ -86,7 +86,8 @@ Formát nálezu:
   `output_config.effort`, `max_tokens` s rezervou na thinking
   (`THINKING_TOKENS_RESERVE`), streaming u dlouhých výstupů. Text jen z `text`
   bloků. `stop_reason` `refusal` a `max_tokens` ošetřený – ne tiše useknutý JSON.
-- Prompty (`packages/shared/src/prompts.ts`): výstupní schéma odpovídá parseru.
+- Prompty (`packages/shared/src/prompts/`): výstupní schéma odpovídá parseru. Změna znění = změna
+  snapshotu v `prompt-snapshots*.test.ts`; u refaktoru se snapshot měnit nesmí.
   Text z rukopisu nebo od uživatele nesmí přes prompt měnit účtování, oprávnění
   ani spouštět akce.
 - Logování podle CLAUDE.md: model, tokeny, čas – bez obsahu dokumentů a osobních údajů.

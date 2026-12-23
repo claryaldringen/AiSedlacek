@@ -68,7 +68,7 @@ Domain rozhraní jsou připravena v `packages/shared/src/domain/` (`ocr-engine.t
 - `ITranslator` – rozhraní pro konsolidaci a překlad
 - `ILayoutClassifier` – rozhraní pro klasifikaci layoutu
 
-Prompty pro konsolidaci v `packages/shared/src/prompts.ts` (taktéž nepoužité).
+Prompty pro konsolidaci v `packages/shared/src/prompts/ensemble.ts` (taktéž nepoužité).
 
 ---
 
