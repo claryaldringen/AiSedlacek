@@ -198,9 +198,13 @@ describe('prompty POST /api/collections/[id]/fetch-context – přesné znění'
   describe('jazyk rozhraní jiný než čeština', () => {
     it('text od uživatele, svazek bez kontextu, X-Locale en', async () => {
       setCollection('');
-      expect(
-        (await run({ text: 'Town chronicle, 15th-century manuscript.' }, { 'x-locale': 'en' }))[0],
-      ).toMatchSnapshot();
+      const sent = await run(
+        { text: 'Town chronicle, 15th-century manuscript.' },
+        { 'x-locale': 'en' },
+      );
+      expect(sent[0]).toMatchSnapshot();
+      // Metadata z anglického kontextu: anglická varianta zadání
+      expect(sent[1]).toMatchSnapshot('metadata');
       expect(savedContextLanguage()).toBe('en');
       // Klient podle jazyka z odpovědi pozná, že kontext už je v jazyce rozhraní
       expect(lastResponse.contextLanguage).toBe('en');

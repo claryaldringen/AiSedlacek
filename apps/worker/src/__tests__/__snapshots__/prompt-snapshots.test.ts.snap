@@ -541,6 +541,34 @@ Druhá strana.
 }
 `;
 
+exports[`prompty kontextu svazku – přesné znění > metadata po generování anglického kontextu – anglická varianta 1`] = `
+{
+  "messages": [
+    {
+      "content": "Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in English.
+
+Format:
+{
+  "title": "work title or null",
+  "author": "author or null",
+  "yearFrom": number or null,
+  "yearTo": number or null,
+  "librarySignature": "library signature or null",
+  "abstract": "brief description up to 200 characters or null"
+}
+
+Context:
+# Chronicle
+
+| Field | Value |
+| --- | --- |
+| Date | 1348 |",
+      "role": "user",
+    },
+  ],
+}
+`;
+
 exports[`prompty kontextu svazku – přesné znění > překlad kontextu cs → en 1`] = `
 [
   {

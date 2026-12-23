@@ -31,7 +31,11 @@ import { handleGenerateContext } from '../handlers/generate-context';
 import { handleFixContexts } from '../handlers/fix-contexts';
 import { billing, charges, resetBillingMock } from './billing-mock';
 import { resetShutdownForTests } from '../lib/shutdown';
-import { buildFixDocumentContextPrompt, buildGenerateContextPrompt } from '@ai-sedlacek/shared';
+import {
+  buildContextMetadataPrompt,
+  buildFixDocumentContextPrompt,
+  buildGenerateContextPrompt,
+} from '@ai-sedlacek/shared';
 
 interface SentMessage {
   system?: string;
@@ -182,6 +186,30 @@ describe('prompty kontextu svazku – přesné znění', () => {
     expect(sentPrompts()).toMatchSnapshot();
   });
 
+  it('metadata po generování anglického kontextu – anglická varianta', async () => {
+    setCollection('');
+    mocks.prisma.page.findMany.mockResolvedValue([
+      { displayName: null, filename: 'a.jpg', document: { transcription: TRANSCRIPTION } },
+    ]);
+    mocks.createMessage.mockResolvedValueOnce({
+      text: '# Chronicle\n\n| Field | Value |\n| --- | --- |\n| Date | 1348 |',
+      model: 'claude-test',
+      inputTokens: 100,
+      outputTokens: 50,
+      stopReason: 'end_turn',
+    });
+
+    await handleGenerateContext('job-g', {
+      collectionId: 'col-1',
+      pageIds: ['p1'],
+      userId: 'user-1',
+      language: 'en',
+    });
+
+    expect(sentPrompts()).toHaveLength(2);
+    expect(sentPrompts()[1]).toMatchSnapshot();
+  });
+
   it('generování kontextu ze 3 stránek (název stránky, název souboru, stránka bez přepisu)', async () => {
     setCollection('starý kontext');
     mocks.prisma.page.findMany.mockResolvedValue([
@@ -218,6 +246,11 @@ describe('prompty kontextu svazku – přesné znění', () => {
       expect(sentPrompts()[0]).toMatchSnapshot();
       expect(mocks.prisma.collection.updateMany.mock.calls[0]![0].data.contextLanguage).toBe(
         language,
+      );
+      // Metadata z ne-českého kontextu: anglická varianta zadání
+      expect(sentPrompts()).toHaveLength(2);
+      expect(sentPrompts()[1]!.messages[0]!.content).toBe(
+        buildContextMetadataPrompt('{"title": "Kronika"}', 'en'),
       );
     },
   );

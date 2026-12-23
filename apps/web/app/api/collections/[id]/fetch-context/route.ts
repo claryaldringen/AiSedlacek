@@ -23,6 +23,7 @@ import {
   estimateInputTokens,
   fetchContextSourceLabel,
   reservationCredits,
+  type TranslationLanguage,
 } from '@ai-sedlacek/shared';
 
 const MAX_FETCH_BYTES = 5 * 1024 * 1024; // 5 MB of HTML is plenty for context
@@ -221,7 +222,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   }
 
   // Extract structured metadata from context (fire-and-forget)
-  void extractMetadata(client, context, id, userId);
+  void extractMetadata(client, context, contextLanguage, id, userId);
 
   return NextResponse.json({
     context,
@@ -236,11 +237,13 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 async function extractMetadata(
   client: Anthropic,
   context: string,
+  contextLanguage: TranslationLanguage,
   collectionId: string,
   userId: string,
 ): Promise<void> {
   try {
-    const prompt = buildContextMetadataPrompt(context);
+    // Zadání v jazyce kontextu: česky pro český, jinak anglická varianta
+    const prompt = buildContextMetadataPrompt(context, contextLanguage === 'cs' ? 'cs' : 'en');
 
     // I toto volání se platí (dřív bylo zadarmo) – s rezervací předem (BIL-1).
     // Bez volného kreditu se metadata přeskočí (best-effort), kontext už je uložený.

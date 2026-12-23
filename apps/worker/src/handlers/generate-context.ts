@@ -162,7 +162,8 @@ export async function handleGenerateContext(
         messages: [
           {
             role: 'user',
-            content: buildContextMetadataPrompt(context),
+            // Zadání v jazyce kontextu: česky pro český, jinak anglická varianta
+            content: buildContextMetadataPrompt(context, language === 'cs' ? 'cs' : 'en'),
           },
         ],
       },

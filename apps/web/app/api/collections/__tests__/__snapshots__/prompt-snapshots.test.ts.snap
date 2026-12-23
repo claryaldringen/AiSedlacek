@@ -297,6 +297,34 @@ Newly found provenance: Zlatá Koruna abbey.",
 }
 `;
 
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > jazyk rozhraní jiný než čeština > text od uživatele, svazek bez kontextu, X-Locale en > metadata 1`] = `
+{
+  "messages": [
+    {
+      "content": "Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in English.
+
+Format:
+{
+  "title": "work title or null",
+  "author": "author or null",
+  "yearFrom": number or null,
+  "yearTo": number or null,
+  "librarySignature": "library signature or null",
+  "abstract": "brief description up to 200 characters or null"
+}
+
+Context:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+      "role": "user",
+    },
+  ],
+}
+`;
+
 exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > jazyk rozhraní jiný než čeština > text od uživatele, svazek bez kontextu, X-Locale en 1`] = `
 {
   "messages": [
