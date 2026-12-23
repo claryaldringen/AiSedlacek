@@ -9,9 +9,12 @@ const mockCollectionFindUnique = vi.fn();
 const mockJobFindFirst = vi.fn();
 const mockJobCreate = vi.fn();
 const mockCheckBalance = vi.fn();
+// Počet kontextů k opravě (countDocumentContextsToFix – úzký raw dotaz bez textů)
+const mockQueryRaw = vi.fn();
 
 vi.mock('@/lib/infrastructure/db', () => ({
   prisma: {
+    $queryRaw: (...args: unknown[]) => mockQueryRaw(...args),
     collection: { findUnique: (...args: unknown[]) => mockCollectionFindUnique(...args) },
     processingJob: {
       findFirst: (...args: unknown[]) => mockJobFindFirst(...args),
@@ -67,8 +70,9 @@ beforeEach(() => {
     id: 'col-1',
     userId: 'user-1',
     context: 'Kontext svazku',
-    pages: [{ id: 'p1', document: { context: 'Kontext stránky' } }],
+    pages: [{ id: 'p1' }],
   });
+  mockQueryRaw.mockResolvedValue([{ count: 1 }]);
   mockCheckBalance.mockResolvedValue({
     balance: 1_000_000,
     reserved: 0,
@@ -257,13 +261,10 @@ describe('fix-document-contexts – dokumenty bez kontextu', () => {
       id: 'col-1',
       userId: 'user-1',
       context: 'Kontext svazku',
-      pages: [
-        { id: 'p1', document: { context: 'Kontext stránky' } },
-        { id: 'p2', document: { context: '' } },
-        { id: 'p3', document: { context: ' \n ' } },
-        { id: 'p4', document: { context: 'Další kontext' } },
-      ],
+      pages: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }, { id: 'p4' }],
     });
+    // Dva ze čtyř dokumentů mají neprázdný kontext
+    mockQueryRaw.mockResolvedValue([{ count: 2 }]);
 
     const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);
 
@@ -276,11 +277,9 @@ describe('fix-document-contexts – dokumenty bez kontextu', () => {
       id: 'col-1',
       userId: 'user-1',
       context: 'Kontext svazku',
-      pages: [
-        { id: 'p1', document: { context: '' } },
-        { id: 'p2', document: { context: '   ' } },
-      ],
+      pages: [{ id: 'p1' }, { id: 'p2' }],
     });
+    mockQueryRaw.mockResolvedValue([{ count: 0 }]);
 
     const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);
 

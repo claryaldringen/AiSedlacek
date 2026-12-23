@@ -3,6 +3,7 @@ import { prisma } from '@/lib/infrastructure/db';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { requireCredit } from '@/lib/infrastructure/credit';
 import { runningJobConflict } from '@/lib/infrastructure/running-job';
+import { countDocumentContextsToFix } from '@/lib/infrastructure/fix-contexts-count';
 import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
@@ -33,7 +34,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     include: {
       pages: {
         where: { status: 'done', document: { isNot: null } },
-        select: { id: true, document: { select: { context: true } } },
+        select: { id: true },
       },
     },
   });
@@ -52,9 +53,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   // Opravují se jen dokumenty, které kontext mají – pro dokument bez kontextu
   // worker model nevolá (stejná podmínka jako v handleFixContexts).
-  const documentsToFix = collection.pages.filter(
-    (p) => (p.document?.context ?? '').trim() !== '',
-  ).length;
+  // Jen počet – texty kontextů se z databáze nepřenášejí.
+  const documentsToFix = await countDocumentContextsToFix(id);
   if (documentsToFix === 0) {
     return NextResponse.json({ error: t('noDocumentContexts') }, { status: 422 });
   }
