@@ -317,6 +317,120 @@ describe('PATCH /api/documents/[id]', () => {
       expect(mockTranslationUpdate).not.toHaveBeenCalled();
     });
 
+    // Prázdný vlastní kontext = překlad vlastní kontext nemá a zobrazuje kontext
+    // dokumentu (pravidlo zobrazení `||`). Vyprázdnění z editoru proto vlastní
+    // kontext ruší; předchozí text zůstane ve verzi context:<jazyk>.
+    it('vyprázdnění vlastního kontextu: uloží prázdný s verzí předchozího textu', async () => {
+      await PATCH(makePatchRequest({ context: '', contextLanguage: 'en' }), routeContext);
+
+      expect(mockCreateVersion.mock.calls).toEqual([
+        ['doc-1', 'context:en', 'Own English context', 'manual_edit'],
+      ]);
+      expect(mockTranslationUpdate.mock.calls[0]![0].data).toEqual({ context: '' });
+      expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('po vyprázdnění (vlastní kontext prázdný): běžná editace jde do kontextu dokumentu', async () => {
+      mockFindUnique.mockResolvedValue({
+        ...DOC,
+        translations: [{ language: 'en', text: 'English translation', context: '' }],
+      });
+
+      await PATCH(
+        makePatchRequest({ context: 'Nový kontext', contextLanguage: 'en' }),
+        routeContext,
+      );
+
+      expect(mockCreateVersion.mock.calls).toEqual([
+        ['doc-1', 'context', 'Kontext dokumentu', 'manual_edit'],
+      ]);
+      expect(mockUpdate.mock.calls[0]![0].data).toEqual({ context: 'Nový kontext' });
+      expect(mockTranslationUpdate).not.toHaveBeenCalled();
+    });
+
+    describe("výslovný cíl contextTarget: 'translation' (obnova verze context:<jazyk>)", () => {
+      it.each([[''], [null]])(
+        'překlad s prázdným vlastním kontextem (%j): zapíše do překladu, ne do dokumentu',
+        async (context) => {
+          mockFindUnique.mockResolvedValue({
+            ...DOC,
+            translations: [{ language: 'en', text: 'English translation', context }],
+          });
+
+          const res = await PATCH(
+            makePatchRequest({
+              context: 'Restored English context',
+              contextLanguage: 'en',
+              contextTarget: 'translation',
+            }),
+            routeContext,
+          );
+
+          expect(res.status).toBe(200);
+          expect(mockTranslationUpdate).toHaveBeenCalledWith({
+            where: { documentId_language: { documentId: 'doc-1', language: 'en' } },
+            data: { context: 'Restored English context' },
+            select: { id: true },
+          });
+          // Kontext dokumentu se nemění; prázdný předchozí kontext se neverzuje
+          expect(mockUpdate).not.toHaveBeenCalled();
+          expect(mockCreateVersion).not.toHaveBeenCalled();
+        },
+      );
+
+      it('překlad s vlastním kontextem: přepíše ho s verzí', async () => {
+        await PATCH(
+          makePatchRequest({
+            context: 'Restored English context',
+            contextLanguage: 'en',
+            contextTarget: 'translation',
+          }),
+          routeContext,
+        );
+
+        expect(mockCreateVersion.mock.calls).toEqual([
+          ['doc-1', 'context:en', 'Own English context', 'manual_edit'],
+        ]);
+        expect(mockTranslationUpdate.mock.calls[0]![0].data).toEqual({
+          context: 'Restored English context',
+        });
+      });
+
+      it('překlad v tom jazyce už neexistuje: 409, nic se nezapíše (ani do dokumentu)', async () => {
+        const res = await PATCH(
+          makePatchRequest({
+            context: 'Wiederhergestellter Kontext',
+            contextLanguage: 'de',
+            contextTarget: 'translation',
+            // Ani jiné pole z téhož požadavku
+            transcription: 'Nový přepis',
+          }),
+          routeContext,
+        );
+
+        expect(res.status).toBe(409);
+        expect(await res.json()).toEqual({
+          error: 'Překlad v tomto jazyce už dokument nemá – kontext nebylo kam obnovit',
+        });
+        expect(mockCreateVersion).not.toHaveBeenCalled();
+        expect(mockUpdate).not.toHaveBeenCalled();
+        expect(mockTranslationUpdate).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['neznámá hodnota', { context: 'x', contextLanguage: 'en', contextTarget: 'document' }],
+        ['bez contextLanguage', { context: 'x', contextTarget: 'translation' }],
+        ['bez context', { contextLanguage: 'en', contextTarget: 'translation' }],
+      ])('%s: 400, nic se neuloží', async (_name, body) => {
+        const res = await PATCH(makePatchRequest(body), routeContext);
+
+        expect(res.status).toBe(400);
+        expect(mockCreateVersion).not.toHaveBeenCalled();
+        expect(mockUpdate).not.toHaveBeenCalled();
+        expect(mockTranslationUpdate).not.toHaveBeenCalled();
+      });
+    });
+
     it('contextLanguage jiného typu než string: 400, nic se neuloží', async () => {
       const res = await PATCH(
         makePatchRequest({ context: 'Nový kontext', contextLanguage: 42 }),

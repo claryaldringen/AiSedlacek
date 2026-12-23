@@ -360,6 +360,9 @@ export function ResultViewer({
       // U kontextu: jazyk překladu, u kterého se kontext zobrazuje; `null` =
       // výslovně kontext dokumentu (obnova verze pole `context`).
       translationLanguage: string | null = result.translationLanguage,
+      // Obnova verze `context:<jazyk>`: výslovně vlastní kontext toho překladu,
+      // i když ho překlad teď nemá (jinak by text skončil v kontextu dokumentu).
+      toTranslationContext = false,
     ): Promise<DocumentResult> => {
       setSaving(true);
       setSaveError(null);
@@ -372,6 +375,7 @@ export function ResultViewer({
         // jinak kontext dokumentu) – rozhodne server podle jazyka.
         if (field === 'context' && translationLanguage !== null) {
           body.contextLanguage = translationLanguage;
+          if (toTranslationContext) body.contextTarget = 'translation';
         }
         const res = await apiFetchOk(`/api/documents/${result.id}`, {
           method: 'PATCH',
@@ -422,9 +426,10 @@ export function ResultViewer({
       field: 'transcription' | 'translation' | 'context',
       value: string,
       translationLanguage?: string | null,
+      toTranslationContext?: boolean,
     ): Promise<boolean> => {
       try {
-        await saveField(field, value, translationLanguage);
+        await saveField(field, value, translationLanguage, toTranslationContext);
         return true;
       } catch {
         return false;
@@ -824,7 +829,12 @@ export function ResultViewer({
                           );
                         } else if (field.startsWith('context:')) {
                           // Vlastní kontext překladu – verze nese jazyk v názvu pole
-                          void trySaveField('context', content, field.slice('context:'.length));
+                          void trySaveField(
+                            'context',
+                            content,
+                            field.slice('context:'.length),
+                            true,
+                          );
                         } else if (field === 'context') {
                           // Kontext dokumentu – ne kontext zobrazeného překladu
                           void trySaveField('context', content, null);

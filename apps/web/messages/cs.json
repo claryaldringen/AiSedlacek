@@ -387,6 +387,7 @@
     "nothingToUpdate": "Nic k aktualizaci",
     "pageNotFound": "Stránka nenalezena",
     "documentNotFound": "Dokument nenalezen",
+    "contextTranslationNotFound": "Překlad v tomto jazyce už dokument nemá – kontext nebylo kam obnovit",
     "collectionNotFound": "Svazek nenalezen",
     "versionNotFound": "Verze nenalezena",
     "contextTooLong": "Kontext je příliš dlouhý (nejvýš {max} znaků)",

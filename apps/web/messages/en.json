@@ -387,6 +387,7 @@
     "nothingToUpdate": "Nothing to update",
     "pageNotFound": "Page not found",
     "documentNotFound": "Document not found",
+    "contextTranslationNotFound": "The document no longer has a translation in this language – the context could not be restored",
     "collectionNotFound": "Collection not found",
     "versionNotFound": "Version not found",
     "contextTooLong": "The context is too long (at most {max} characters)",
