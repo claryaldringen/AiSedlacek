@@ -1,5 +1,6 @@
 import type { Metadata } from 'sharp';
 import { STORED_IMAGE_EXTENSIONS, type StoredImageExtension } from '@ai-sedlacek/shared';
+import { detectImageFormat, type ImageFormat } from '@ai-sedlacek/shared/image-format';
 import { MAX_INPUT_PIXELS, sharpForUntrustedInput } from '@ai-sedlacek/ocr/image-limits';
 import { renderThumbnail } from './thumbnails';
 
@@ -12,7 +13,11 @@ import { renderThumbnail } from './thumbnails';
  * extension of the detected format (see IStorageProvider.upload).
  */
 
-export type ImageFormat = 'jpeg' | 'png' | 'webp' | 'tiff' | 'gif';
+// Magic-byte detection is shared with the CLI (packages/shared/src/image-format.ts).
+// It runs before sharp so that libvips never parses anything else (SVG, PDF,
+// HEIF, ...) – smaller attack surface than letting the decoder sniff content.
+export { detectImageFormat };
+export type { ImageFormat };
 
 const FORMAT_INFO: Record<ImageFormat, { extension: StoredImageExtension; mimeType: string }> = {
   jpeg: { extension: 'jpg', mimeType: 'image/jpeg' },
@@ -50,35 +55,6 @@ export function invalidImageMessage(err: InvalidImageError, t: Translate): strin
     default:
       return t('invalidImage');
   }
-}
-
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-// Classic TIFF and BigTIFF, little and big endian.
-const TIFF_SIGNATURES = ['49492a00', '4d4d002a', '49492b00', '4d4d002b'];
-
-/**
- * Detect an allowed image format from magic bytes. Runs before sharp so that
- * libvips never parses anything else (SVG, PDF, HEIF, ...) – smaller attack
- * surface than letting the decoder sniff arbitrary content.
- */
-export function detectImageFormat(buf: Buffer): ImageFormat | null {
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
-  if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE)) return 'png';
-  if (
-    buf.length >= 12 &&
-    buf.toString('latin1', 0, 4) === 'RIFF' &&
-    buf.toString('latin1', 8, 12) === 'WEBP'
-  ) {
-    return 'webp';
-  }
-  if (buf.length >= 4 && TIFF_SIGNATURES.includes(buf.subarray(0, 4).toString('hex'))) {
-    return 'tiff';
-  }
-  if (buf.length >= 6) {
-    const sig = buf.toString('latin1', 0, 6);
-    if (sig === 'GIF87a' || sig === 'GIF89a') return 'gif';
-  }
-  return null;
 }
 
 export interface ValidatedImage {

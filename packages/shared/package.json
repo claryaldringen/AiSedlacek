@@ -11,6 +11,10 @@
     "./local-storage": {
       "types": "./src/local-storage.ts",
       "default": "./src/local-storage.ts"
+    },
+    "./image-format": {
+      "types": "./src/image-format.ts",
+      "default": "./src/image-format.ts"
     }
   },
   "scripts": {
