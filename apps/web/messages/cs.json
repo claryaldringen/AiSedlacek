@@ -572,6 +572,9 @@
     "noSharedWorkspaces": "Žádné sdílené workspacy",
     "tokenBalance": "{count} tokenů",
     "topUpTokens": "Dobít tokeny",
+    "revokeCli": "Odhlásit všechna CLI",
+    "revokeCliDone": "Odhlášeno zařízení: {count}",
+    "revokeCliError": "Odhlášení CLI se nepovedlo",
     "logout": "Odhlásit se"
   },
   "fileGrid": {

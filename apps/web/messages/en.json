@@ -572,6 +572,9 @@
     "noSharedWorkspaces": "No shared workspaces",
     "tokenBalance": "{count} tokens",
     "topUpTokens": "Top up tokens",
+    "revokeCli": "Sign out all CLI devices",
+    "revokeCliDone": "Devices signed out: {count}",
+    "revokeCliError": "Could not sign out CLI devices",
     "logout": "Sign out"
   },
   "fileGrid": {
