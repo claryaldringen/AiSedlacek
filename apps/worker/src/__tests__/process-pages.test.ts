@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
       update: vi.fn(),
     },
     documentVersion: { createMany: vi.fn() },
-    translation: { create: vi.fn(), upsert: vi.fn() },
+    translation: { create: vi.fn(), upsert: vi.fn(), findUnique: vi.fn() },
     processingJob: { update: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
     $transaction: vi.fn(),
   },
@@ -691,6 +691,63 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
       translations: existingDocument.translations,
     });
   });
+
+  // Vlastní kontext překladu (ruční úprava, placená oprava fix-contexts) regenerace
+  // nuluje – bez verze by se ztratil.
+  it('vlastní kontext přepisovaného překladu uloží jako verzi context:<jazyk>, než ho vynuluje', async () => {
+    mocks.tx.document.findUniqueOrThrow.mockResolvedValue({
+      id: 'doc-1',
+      transcription: 'starý přepis',
+      context: 'starý kontext',
+      translations: [
+        { language: 'cs', text: 'starý překlad', context: 'ručně upravený kontext překladu' },
+        { language: 'en', text: 'old translation', context: 'English context' },
+      ],
+    });
+    addPage('p1', { status: 'processing', document: existingDocument });
+
+    await processPages({ ...baseJob, pageIds: ['p1'], regenerate: true });
+
+    const query = mocks.tx.document.findUniqueOrThrow.mock.calls[0]![0];
+    expect(query.include.translations.select).toEqual({
+      language: true,
+      text: true,
+      context: true,
+    });
+    const versions = mocks.tx.documentVersion.createMany.mock.calls[0]![0].data as {
+      field: string;
+      content: string;
+      source: string;
+    }[];
+    // Jen překlad v jazyce výsledku (cs) – anglický se nemění, verzi nepotřebuje
+    expect(versions.map((v) => [v.field, v.content, v.source])).toEqual([
+      ['transcription', 'starý přepis', 'ai_regenerate'],
+      ['context', 'starý kontext', 'ai_regenerate'],
+      ['translation:cs', 'starý překlad', 'ai_regenerate'],
+      ['context:cs', 'ručně upravený kontext překladu', 'ai_regenerate'],
+    ]);
+    expect(mocks.tx.translation.upsert.mock.calls[0]![0].update).toMatchObject({ context: null });
+  });
+
+  it.each([[null], ['']])(
+    'překlad bez vlastního kontextu (%j): verze context:<jazyk> nevzniká',
+    async (context) => {
+      mocks.tx.document.findUniqueOrThrow.mockResolvedValue({
+        id: 'doc-1',
+        transcription: 'starý přepis',
+        context: 'starý kontext',
+        translations: [{ language: 'cs', text: 'starý překlad', context }],
+      });
+      addPage('p1', { status: 'processing', document: existingDocument });
+
+      await processPages({ ...baseJob, pageIds: ['p1'], regenerate: true });
+
+      const versions = mocks.tx.documentVersion.createMany.mock.calls[0]![0].data as {
+        field: string;
+      }[];
+      expect(versions.map((v) => v.field)).toEqual(['transcription', 'context', 'translation:cs']);
+    },
+  );
 
   it('stránku s dokumentem nepřeskočí, nededuplikuje a výsledek zapíše do existujícího dokumentu', async () => {
     addPage('p1', { status: 'processing', document: existingDocument });
@@ -2277,6 +2334,50 @@ describe('processPages – přesné znění promptů (charakterizace)', () => {
       await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
 
       expect(sentToTranslation()).toMatchSnapshot();
+    });
+
+    it('překlad v cílovém jazyce mezitím vznikl s vlastním kontextem: přepsaný kontext jde do verze', async () => {
+      addPage('p1', {
+        document: {
+          id: 'doc-1',
+          context: 'kontext',
+          translations: [{ language: 'cs', text: 'Český překlad.' }],
+          glossary: [],
+        },
+      });
+      mocks.prisma.translation.findUnique.mockResolvedValue({ context: 'Ručně psaný Kontext' });
+
+      await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
+
+      expect(mocks.prisma.translation.findUnique).toHaveBeenCalledWith({
+        where: { documentId_language: { documentId: 'doc-1', language: 'de' } },
+        select: { context: true },
+      });
+      expect(mocks.createVersion).toHaveBeenCalledWith(
+        'doc-1',
+        'context:de',
+        'Ručně psaný Kontext',
+        'ai_regenerate',
+        expect.any(String),
+      );
+      expect(mocks.prisma.translation.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('běžný případ (překlad v cílovém jazyce neexistuje): žádná verze kontextu', async () => {
+      addPage('p1', {
+        document: {
+          id: 'doc-1',
+          context: 'kontext',
+          translations: [{ language: 'cs', text: 'Český překlad.' }],
+          glossary: [],
+        },
+      });
+      mocks.prisma.translation.findUnique.mockResolvedValue(null);
+
+      await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
+
+      expect(mocks.prisma.translation.upsert).toHaveBeenCalledTimes(1);
+      expect(mocks.createVersion).not.toHaveBeenCalled();
     });
 
     it('nejstarší překlad pod historickým kódem (cs-CZ), vedle něj platný: zdrojem je platný', async () => {

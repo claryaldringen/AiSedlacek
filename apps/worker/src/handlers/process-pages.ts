@@ -10,6 +10,7 @@ import { LANGUAGE_NAMES, requireTranslationLanguage } from '../lib/languages';
 import { isCliMode } from '../lib/llm';
 import { chargedCreditsOf, createBilledMessage, logUnbilledCharges } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
+import { createVersion } from '@ai-sedlacek/db/versioning';
 import {
   consumeCredits,
   getCreditState,
@@ -1352,6 +1353,23 @@ async function translateExistingDocument(
         `(${response.text.length} chars, ${response.model}) – not saved`,
     );
     throw new JobError('unknown', TRANSLATION_UNPARSEABLE_MESSAGE);
+  }
+
+  // Překlad v cílovém jazyce tu běžně ještě není (stránka se jinak přeskočí). Kdyby
+  // mezitím vznikl (souběžný job, ruční úprava) a měl vlastní kontext, upsert by
+  // ho přepsal – předchozí neprázdný kontext proto jde do historie.
+  const overwritten = await prisma.translation.findUnique({
+    where: { documentId_language: { documentId: doc.id, language: targetLanguage } },
+    select: { context: true },
+  });
+  if (overwritten?.context && overwritten.context !== (parsed.context || null)) {
+    await createVersion(
+      doc.id,
+      `context:${targetLanguage}`,
+      overwritten.context,
+      'ai_regenerate',
+      response.model,
+    );
   }
 
   // Save the translated content
