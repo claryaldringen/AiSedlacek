@@ -21,13 +21,19 @@ export async function getApiTranslations(
 /**
  * Jazyk, ve kterém se píše (a pod kterým se ukládá) kontext svazku: jazyk
  * rozhraní uživatele z požadavku – hlavička `X-Locale` (posílá ji `apiFetch`),
- * jinak první jazyk z `Accept-Language`. Kód se vkládá do promptu a ukládá jako
- * `Collection.contextLanguage`, proto jen z `TRANSLATION_LANGUAGES`; cokoli
- * jiného (i chybějící hlavičky) znamená češtinu.
+ * a když chybí nebo není v seznamu, první jazyk z `Accept-Language` (primární
+ * subtag bez váhy `;q=`, malými písmeny). Kód se vkládá do promptu a ukládá
+ * jako `Collection.contextLanguage`, proto jen z `TRANSLATION_LANGUAGES`;
+ * cokoli jiného (i chybějící hlavičky a `*`) znamená češtinu.
  */
 export function contextLanguageFromRequest(request: Request): TranslationLanguage {
-  const raw =
-    request.headers.get('X-Locale') ||
-    request.headers.get('Accept-Language')?.split(',')[0]?.split('-')[0];
-  return isTranslationLanguage(raw) ? raw : 'cs';
+  const fromLocale = primaryLanguage(request.headers.get('X-Locale'));
+  if (isTranslationLanguage(fromLocale)) return fromLocale;
+  const fromAccept = primaryLanguage(request.headers.get('Accept-Language')?.split(',')[0]);
+  return isTranslationLanguage(fromAccept) ? fromAccept : 'cs';
+}
+
+/** Primární subtag jazykové značky: ` EN-us;q=0.9 ` → `en`. */
+function primaryLanguage(tag: string | null | undefined): string | undefined {
+  return tag?.split(';')[0]?.trim().toLowerCase().split('-')[0];
 }
