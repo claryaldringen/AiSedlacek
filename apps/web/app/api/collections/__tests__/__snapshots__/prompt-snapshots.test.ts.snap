@@ -154,7 +154,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 {
   "messages": [
     {
-      "content": "Máš existující kontext historického rukopisu/díla a nové informace z URL   https://katalog.example.org/rukopis/42 . Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace z URL   https://katalog.example.org/rukopis/42 . Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
 
 Existující kontext:
 # Původní kontext
@@ -259,7 +259,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 {
   "messages": [
     {
-      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa. Celý výstup napiš česky – i informace z existujícího kontextu, který je v jiném jazyce.
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa. Celý výstup napiš česky – i informace z existujícího kontextu, který je v jiném jazyce.
 
 Existující kontext:
 # Original context
@@ -280,7 +280,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 {
   "messages": [
     {
-      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa. Write the entire output in English, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa. Write the entire output in English, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
 
 Existující kontext:
 # Původní kontext
@@ -383,7 +383,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 {
   "messages": [
     {
-      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
 
 Existující kontext:
 # Původní kontext

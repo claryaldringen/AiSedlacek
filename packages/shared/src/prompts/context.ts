@@ -176,7 +176,7 @@ export function buildMergeContextPrompt(params: {
         ? ' Celý výstup napiš česky – i informace z existujícího kontextu, který je v jiném jazyce.'
         : ''
       : contextOutputLanguageInstruction(language);
-  return `Máš existující kontext historického rukopisu/díla a nové informace ${sourceLabel}. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.${languageInstruction}
+  return `Máš existující kontext historického rukopisu/díla a nové informace ${sourceLabel}. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.${languageInstruction}
 
 Existující kontext:
 ${existingContext}
