@@ -126,34 +126,49 @@ Kontext svazku se píše v **jazyce rozhraní uživatele** a pod tímtéž jazyk
 (`Collection.contextLanguage`):
 
 - routa `fetch-context` (z URL, z vloženého textu, sloučení s existujícím kontextem) bere jazyk
-  z požadavku – hlavička `X-Locale`, jinak první jazyk z `Accept-Language`
-  (`contextLanguageFromRequest` v `apps/web/lib/infrastructure/api-locale.ts`);
+  z požadavku – hlavička `X-Locale`, a když chybí nebo není v seznamu, první jazyk
+  z `Accept-Language` (primární subtag bez váhy `;q=`, malými písmeny –
+  `contextLanguageFromRequest` v `apps/web/lib/infrastructure/api-locale.ts`); jazyk vrací
+  v odpovědi (`contextLanguage`), aby klient věděl, v jakém jazyce kontext je;
 - routa `generate-context` ho stejně zjistí při zakládání jobu a předá workeru v `jobData.language`
-  (job bez něj – založený před zavedením – píše česky).
+  (job bez něj – založený před zavedením – píše česky). Běžící job se stejnými stránkami, ale
+  jiným jazykem, se nesleduje (409 `job_running_other`).
 
 Jazyk musí být z `TRANSLATION_LANGUAGES`, cokoli jiného znamená češtinu. Prompty jsou česky;
 pro češtinu je jejich znění beze změny, pro ostatní jazyky přibývá výslovný pokyn
 „Write the entire output in <Language> …“ (a z promptu generování vypadne „v českém jazyce“).
 Při sloučení je výstup celý v cílovém jazyce i tehdy, když je existující kontext v jiném – pro
 češtinu se pokyn „Celý výstup napiš česky…“ přidá jen tehdy, je-li uložený jazyk existujícího
-kontextu jiný než `cs`. Prompt metadat se neměnil (česky, v routě `extract-metadata` česky nebo
-anglicky).
+kontextu jiný než `cs`. Prompt metadat (`buildContextMetadataPrompt`) má českou a anglickou
+variantu: po generování i importu se volí podle jazyka kontextu (čeština → česká, ostatní →
+anglická), v routě `extract-metadata` podle jazyka rozhraní.
+
+Překlad kontextu (`translate-context`) do jazyka, ve kterém kontext už je (neurčený
+`contextLanguage` = čeština), routa odmítne (400) bez jobu a bez odečtu; stejnou pojistku má
+worker před rezervací.
 
 ## Oprava kontextů stránek
 
-Worker `fix-contexts` přepíše `Document.context` každé zpracované stránky svazku proti kontextu
-svazku (`buildFixDocumentContextPrompt`).
+Worker `fix-contexts` opraví proti kontextu svazku (`buildFixDocumentContextPrompt`) kontexty,
+které se u zpracovaných stránek svazku zobrazují: `Document.context` a vlastní
+`Translation.context` jednotlivých překladů (UI u překladu ukazuje vlastní kontext, jinak kontext
+dokumentu). Každý kontext je samostatné volání s vlastní rezervací, odečtem a verzí
+(`fixTargets` v `apps/worker/src/handlers/fix-contexts.ts`).
 
-- **Jazyk výstupu** zůstává jazykem kontextu stránky. `Document.context` patří k překladu, který
-  nemá vlastní `Translation.context` (ten vzniká až překladem dokumentu do dalšího jazyka). Je-li
-  takový překlad právě jeden a v jazyce z `TRANSLATION_LANGUAGES`, je to jazyk kontextu
-  (`documentContextLanguage` v `apps/worker/src/handlers/fix-contexts.ts`); pro jiný než český
-  přibude v promptu pokyn „Write it in <Language> …“. Pro češtinu a tam, kde jazyk určit nejde
-  (dokument bez překladu, dva překlady bez vlastního kontextu po regeneraci do jiného jazyka),
-  je znění beze změny.
-- **Dokument bez kontextu** (prázdný nebo jen mezery) se přeskočí bez volání modelu, bez rezervace
-  a bez odečtu a do průběhu jobu se nepočítá. Svazek, kde kontext nemá žádný dokument, routa
-  odmítne (422); job nad takovým svazkem skončí jako hotový.
+- **Jazyk výstupu** zůstává jazykem opravovaného kontextu. U vlastního kontextu překladu je to
+  jazyk překladu. `Document.context` patří k překladu, který nemá vlastní `Translation.context`
+  (ten vzniká až překladem dokumentu do dalšího jazyka): je-li takový překlad právě jeden
+  a v jazyce z `TRANSLATION_LANGUAGES`, je to jazyk kontextu (`documentContextLanguage`). Pro jiný
+  než český jazyk přibude v promptu pokyn „Write it in <Language> …“. Pro češtinu a tam, kde jazyk
+  určit nejde (dokument bez překladu, dva překlady bez vlastního kontextu po regeneraci do jiného
+  jazyka, kód mimo seznam), je znění beze změny.
+- **Prázdný kontext** (i jen z mezer) se přeskočí bez volání modelu, bez rezervace a bez odečtu
+  a do průběhu jobu se nepočítá. Průběh (`totalPages`) je počet kontextů k opravě – routa ho
+  počítá úzkým dotazem bez přenosu textů (`countContextsToFix`). Svazek bez jediného kontextu
+  routa odmítne (422); job nad takovým svazkem skončí jako hotový.
+- **Odečty:** kontext dokumentu `fix-context:<jobId>:<docId>`, kontext překladu
+  `fix-context:<jobId>:<docId>:<jazyk>`. Zápis je podmíněný (kontext se od začátku jobu
+  nezměnil); předchozí text jde do verze pole `context`, resp. `context:<jazyk>`.
 
 ## Chat nad dokumentem
 
@@ -162,8 +177,13 @@ zprávou. Do bloku jde **překlad, který má uživatel zobrazený**: klient pos
 `translationLanguage`, routa ho použije, jen když dokument překlad v tom jazyce má; jinak vezme
 překlad v jazyce rozhraní z požadavku a nakonec nejstarší překlad dokumentu
 (`apps/web/lib/chat-translation.ts`). Do téhož jazyka klient zapíše návrh
-`<update field="translation">`. Odhad vstupu pro rezervaci kreditu se počítá z téhož textu,
-který se posílá.
+`<update field="translation">`. **Kontext a glosář** jdou do bloku tak, jak je uživatel u toho
+překladu vidí: vlastní kontext a glosář překladu (`Translation.context`, `glossaryJson`), jinak
+kontext a glosář dokumentu – stejné pravidlo jako panel stránky (`visibleContext`,
+`visibleGlossary` v `apps/web/lib/visible-translation.ts`). Návrh `<update field="context">`
+klient pošle s `contextLanguage` a PATCH dokumentu ho zapíše tam, odkud se kontext zobrazuje
+(vlastní kontext překladu s verzí `context:<jazyk>`, jinak `Document.context`). Odhad vstupu pro
+rezervaci kreditu se počítá z téhož textu, který se posílá.
 
 ---
 

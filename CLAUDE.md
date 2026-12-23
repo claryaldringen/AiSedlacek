@@ -64,6 +64,8 @@ Worker (apps/worker) – handler podle ProcessingJob.type
                      (předchozí obsah jako verze ai_regenerate, nic se nemaže).
   retranslate      → inkrementální překlad po editaci transkripce (Sonnet)
   generate-context, fix-contexts, translate-context → kontexty svazku/stránek
+                     (fix-contexts opravuje kontext dokumentu i vlastní kontexty překladů –
+                     jedno účtované volání na kontext)
         │
         ▼
 UI: DocumentPanel / ResultViewer – obrázek + editovatelná transkripce, překlad,
@@ -79,7 +81,7 @@ worker odmítne start) a agentní tok CLI `ais prompt` → `ais submit` (`POST /
 - **Správa svazků** – drag & drop, grid/list, klávesové zkratky, hromadné OCR s průběhem
 - **Kontext svazku** – generování AI, import z URL, oprava kontextů stránek, překlad; generovaný a importovaný kontext se píše v jazyce rozhraní uživatele (`contextLanguage`)
 - **Inline editace** – markdown editor; chyby uložení se zobrazí a editor zůstane otevřený
-- **Verzování** – každá změna ukládá předchozí stav (pole `transcription`, `context`, `translation:<lang>`); stejně tak kontext svazku (ruční úprava, generování, import, překlad) – „Historie“ v dialogu kontextu, obnovení verze uloží současný stav
+- **Verzování** – každá změna ukládá předchozí stav (pole `transcription`, `context`, `translation:<lang>`, `context:<lang>` = vlastní kontext překladu); stejně tak kontext svazku (ruční úprava, generování, import, překlad) – „Historie“ v dialogu kontextu, obnovení verze uloží současný stav
 - **Veřejné sdílení** – `/view/<slug>` pro svazek i stránku; archivované stránky se nezobrazují
 - **Billing** – `/workspace/billing`, zůstatek kreditů, dobití jednou platbou přes Účtárnu – kartou nebo převodem / QR platbou
 
