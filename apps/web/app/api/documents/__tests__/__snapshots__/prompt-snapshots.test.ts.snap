@@ -1,0 +1,182 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`prompty POST /api/documents/[id]/chat – přesné znění > dokument bez překladu, kontextu a glosáře, obrázek nedostupný 1`] = `
+{
+  "messages": [
+    {
+      "content": [
+        "=== AKTUÁLNÍ TRANSKRIPCE ===
+# Incipit
+
+Ich bekenne…
+
+=== AKTUÁLNÍ PŘEKLAD (?) ===
+(žádný)
+
+=== KONTEXT ===
+(žádný)
+
+=== GLOSÁŘ ===
+(žádný)",
+        "Co tu stojí?",
+      ],
+      "role": "user",
+    },
+  ],
+  "system": "Jsi expert na paleografii a historické rukopisy. Pomáháš uživateli s analýzou a korekcí přepisu středověkého dokumentu.
+
+Máš k dispozici:
+- Originální obrázek dokumentu
+- Aktuální transkripci (přepis)
+- Aktuální překlad do moderního jazyka
+- Historický kontext
+- Glosář
+
+Když uživatel požádá o opravu transkripce nebo překladu, odpověz s opraveným textem ve speciálním formátu:
+
+Pro opravu transkripce:
+<update field="transcription">
+opravený celý text transkripce
+</update>
+
+Pro opravu překladu:
+<update field="translation">
+opravený celý text překladu
+</update>
+
+Pro opravu kontextu:
+<update field="context">
+opravený text kontextu
+</update>
+
+Tyto bloky vlož do své odpovědi na místě, kde je přirozené. Můžeš kombinovat vysvětlení s opravami.
+Pokud uživatel žádá jen informaci (ne opravu), odpověz normálně bez update bloků.
+Odpovídej v jazyce, kterým píše uživatel.",
+}
+`;
+
+exports[`prompty POST /api/documents/[id]/chat – přesné znění > dokument s obrázkem, překladem, kontextem a glosářem; první zpráva 1`] = `
+{
+  "messages": [
+    {
+      "content": [
+        "<image>",
+        "=== AKTUÁLNÍ TRANSKRIPCE ===
+# Incipit
+
+Ich bekenne…
+
+=== AKTUÁLNÍ PŘEKLAD (cs) ===
+# Začátek
+
+Vyznávám…
+
+=== KONTEXT ===
+Citát z **Žalmu 23**.
+
+=== GLOSÁŘ ===
+bekennen: vyznat, doznat
+groš: stříbrná mince",
+        "Co tu stojí?",
+      ],
+      "role": "user",
+    },
+  ],
+  "system": "Jsi expert na paleografii a historické rukopisy. Pomáháš uživateli s analýzou a korekcí přepisu středověkého dokumentu.
+
+Máš k dispozici:
+- Originální obrázek dokumentu
+- Aktuální transkripci (přepis)
+- Aktuální překlad do moderního jazyka
+- Historický kontext
+- Glosář
+
+Když uživatel požádá o opravu transkripce nebo překladu, odpověz s opraveným textem ve speciálním formátu:
+
+Pro opravu transkripce:
+<update field="transcription">
+opravený celý text transkripce
+</update>
+
+Pro opravu překladu:
+<update field="translation">
+opravený celý text překladu
+</update>
+
+Pro opravu kontextu:
+<update field="context">
+opravený text kontextu
+</update>
+
+Tyto bloky vlož do své odpovědi na místě, kde je přirozené. Můžeš kombinovat vysvětlení s opravami.
+Pokud uživatel žádá jen informaci (ne opravu), odpověz normálně bez update bloků.
+Odpovídej v jazyce, kterým píše uživatel.",
+}
+`;
+
+exports[`prompty POST /api/documents/[id]/chat – přesné znění > pokračování konverzace (víc zpráv), překlad do němčiny, kontext null 1`] = `
+{
+  "messages": [
+    {
+      "content": [
+        "<image>",
+        "=== AKTUÁLNÍ TRANSKRIPCE ===
+# Incipit
+
+Ich bekenne…
+
+=== AKTUÁLNÍ PŘEKLAD (de) ===
+Ich bekenne…
+
+=== KONTEXT ===
+(žádný)
+
+=== GLOSÁŘ ===
+bekennen: vyznat, doznat
+groš: stříbrná mince",
+        "Oprav prosím první slovo.",
+      ],
+      "role": "user",
+    },
+    {
+      "content": "<update field="transcription">
+Ich bekenne
+</update>",
+      "role": "assistant",
+    },
+    {
+      "content": "A teď překlad.",
+      "role": "user",
+    },
+  ],
+  "system": "Jsi expert na paleografii a historické rukopisy. Pomáháš uživateli s analýzou a korekcí přepisu středověkého dokumentu.
+
+Máš k dispozici:
+- Originální obrázek dokumentu
+- Aktuální transkripci (přepis)
+- Aktuální překlad do moderního jazyka
+- Historický kontext
+- Glosář
+
+Když uživatel požádá o opravu transkripce nebo překladu, odpověz s opraveným textem ve speciálním formátu:
+
+Pro opravu transkripce:
+<update field="transcription">
+opravený celý text transkripce
+</update>
+
+Pro opravu překladu:
+<update field="translation">
+opravený celý text překladu
+</update>
+
+Pro opravu kontextu:
+<update field="context">
+opravený text kontextu
+</update>
+
+Tyto bloky vlož do své odpovědi na místě, kde je přirozené. Můžeš kombinovat vysvětlení s opravami.
+Pokud uživatel žádá jen informaci (ne opravu), odpověz normálně bez update bloků.
+Odpovídej v jazyce, kterým píše uživatel.",
+}
+`;

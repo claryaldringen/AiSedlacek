@@ -1,0 +1,165 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NextRequest } from 'next/server';
+
+// Charakterizační test promptů chatu nad dokumentem: přesné znění systémového
+// promptu a zpráv odeslaných do API pro reprezentativní vstupy. Text promptu se
+// nesmí změnit bez měření kvality a ceny – snapshot se aktualizuje jen při
+// vědomé změně promptu, nikdy kvůli refaktoru.
+
+const streamParams: unknown[] = [];
+const mockDocumentFindUnique = vi.fn();
+const mockStorageRead = vi.fn();
+
+vi.mock('@/lib/infrastructure/db', () => ({
+  prisma: {
+    document: { findUnique: (...args: unknown[]) => mockDocumentFindUnique(...args) },
+  },
+}));
+
+vi.mock('@/lib/infrastructure/billing', () => ({
+  reserveCredits: async (p: { userId: string; amount: number; referenceId: string }) => ({
+    ok: true,
+    hold: { id: 'hold-1', ...p },
+  }),
+  releaseCreditHold: async () => true,
+  settleCreditHold: async () => ({ charged: 0, uncovered: 0, transactions: [] }),
+}));
+
+vi.mock('@/lib/infrastructure/auth-utils', () => ({
+  getAuthenticatedUserId: vi.fn().mockResolvedValue({ userId: 'user-1' }),
+}));
+
+vi.mock('@/lib/adapters/storage', () => ({
+  getStorage: () => ({ read: (...args: unknown[]) => mockStorageRead(...args) }),
+  storageKeyFromImageUrl: (url: string) => url.replace(/^\/uploads\//, ''),
+}));
+
+vi.mock('@ai-sedlacek/ocr', () => ({
+  prepareImage: async () => ({ buffer: Buffer.from('prepared'), mediaType: 'image/jpeg' }),
+}));
+
+vi.mock('@/lib/infrastructure/sharp-limit', () => ({
+  withSharpLimit: (fn: () => Promise<unknown>) => fn(),
+}));
+
+vi.mock('@anthropic-ai/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@anthropic-ai/sdk')>();
+  return {
+    default: class {
+      static APIError = actual.default.APIError;
+      messages = {
+        stream: (params: unknown) => {
+          streamParams.push(params);
+          return {
+            currentMessage: undefined,
+            on() {
+              return this;
+            },
+            abort() {},
+            finalMessage: async () => ({
+              model: 'claude-test',
+              usage: { input_tokens: 10, output_tokens: 5 },
+            }),
+          };
+        },
+      };
+    },
+  };
+});
+
+import { POST as chat } from '@/app/api/documents/[id]/chat/route';
+
+const ctx = { params: Promise.resolve({ id: 'doc-1' }) };
+
+interface ChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+type Block = { type: string; text?: string };
+
+/** Odešle chat a vrátí, co šlo do modelu (obrázek jen jako značka). */
+async function send(messages: ChatTurn[]): Promise<unknown> {
+  const res = await chat(
+    new NextRequest('http://localhost/api/documents/doc-1/chat', {
+      method: 'POST',
+      body: JSON.stringify({ messages }),
+      headers: { 'Content-Type': 'application/json', 'x-locale': 'cs' },
+    }),
+    ctx,
+  );
+  expect(res.status).toBe(200);
+  // Dočíst SSE, ať požadavek doběhne celý
+  const reader = res.body!.getReader();
+  while (!(await reader.read()).done) {
+    // jen dočíst
+  }
+  expect(streamParams).toHaveLength(1);
+  const { system, messages: sent } = streamParams[0] as {
+    system: unknown;
+    messages: { role: string; content: string | Block[] }[];
+  };
+  return {
+    system,
+    messages: sent.map((m) => ({
+      role: m.role,
+      content:
+        typeof m.content === 'string'
+          ? m.content
+          : m.content.map((b) => (b.type === 'text' ? b.text : `<${b.type}>`)),
+    })),
+  };
+}
+
+function setDocument(overrides: Record<string, unknown>): void {
+  mockDocumentFindUnique.mockResolvedValue({
+    id: 'doc-1',
+    transcription: '# Incipit\n\nIch bekenne…',
+    context: 'Citát z **Žalmu 23**.',
+    translations: [{ language: 'cs', text: '# Začátek\n\nVyznávám…' }],
+    glossary: [
+      { term: 'bekennen', definition: 'vyznat, doznat' },
+      { term: 'groš', definition: 'stříbrná mince' },
+    ],
+    page: {
+      imageUrl: '/uploads/scan.jpg',
+      mimeType: 'image/jpeg',
+      userId: 'user-1',
+      collectionId: 'col-1',
+    },
+    ...overrides,
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  streamParams.length = 0;
+  mockStorageRead.mockResolvedValue(Buffer.from('img'));
+});
+
+describe('prompty POST /api/documents/[id]/chat – přesné znění', () => {
+  it('dokument s obrázkem, překladem, kontextem a glosářem; první zpráva', async () => {
+    setDocument({});
+    expect(await send([{ role: 'user', content: 'Co tu stojí?' }])).toMatchSnapshot();
+  });
+
+  it('dokument bez překladu, kontextu a glosáře, obrázek nedostupný', async () => {
+    setDocument({ context: '', translations: [], glossary: [] });
+    mockStorageRead.mockRejectedValue(new Error('ENOENT'));
+    expect(await send([{ role: 'user', content: 'Co tu stojí?' }])).toMatchSnapshot();
+  });
+
+  it('pokračování konverzace (víc zpráv), překlad do němčiny, kontext null', async () => {
+    setDocument({ context: null, translations: [{ language: 'de', text: 'Ich bekenne…' }] });
+    expect(
+      await send([
+        { role: 'user', content: 'Oprav prosím první slovo.' },
+        {
+          role: 'assistant',
+          content: '<update field="transcription">\nIch bekenne\n</update>',
+        },
+        { role: 'user', content: 'A teď překlad.' },
+      ]),
+    ).toMatchSnapshot();
+  });
+});
