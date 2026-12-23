@@ -22,3 +22,6 @@ uploads/
 
 # Playwright MCP runtime logs
 .playwright-mcp/
+
+# Lokální reporty z review – popisují bezpečnostní nálezy, do veřejného repa nepatří
+CODE-REVIEW-*.md
