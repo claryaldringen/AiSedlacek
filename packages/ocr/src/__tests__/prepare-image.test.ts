@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from 'vitest';
 import crypto from 'crypto';
 import sharp, { type Sharp } from 'sharp';
 import { prepareImage } from '../prepare-image.js';
-import { sniffMediaType } from '../parse.js';
 
 // Skutečný sharp (bez mocku) – testuje se reálná konverze formátů.
 vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -19,7 +18,6 @@ describe('prepareImage (LLM-1)', () => {
     const { buffer, mediaType } = await prepareImage(tiff);
 
     expect(mediaType).toBe('image/jpeg');
-    expect(sniffMediaType(buffer)).toBe('image/jpeg');
     const meta = await sharp(buffer).metadata();
     expect(meta.format).toBe('jpeg');
     expect([meta.width, meta.height]).toEqual([60, 40]);

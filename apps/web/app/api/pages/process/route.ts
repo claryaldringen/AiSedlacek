@@ -9,6 +9,11 @@ import { getOwnedCollection } from '@/lib/infrastructure/authz';
 import { isTranslationLanguage } from '@ai-sedlacek/shared';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 
+// Strop počtu stránek v jednom jobu – bez něj šlo poslat libovolně dlouhé pole
+// do `id IN (…)` a do `ProcessingJob.pageIds`. UI posílá celý svazek jedním
+// požadavkem, strop proto musí pokrýt i velmi rozsáhlý rukopis.
+const MAX_PAGE_IDS = 10_000;
+
 // ── POST: Start processing (worker picks up queued ProcessingJob) ──
 
 export async function POST(request: NextRequest): Promise<Response> {
@@ -49,10 +54,16 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!Array.isArray(pageIds) || pageIds.length === 0) {
     return Response.json({ error: t('pageIdsNotArray') }, { status: 400 });
   }
+  if (!pageIds.every((pid): pid is string => typeof pid === 'string' && pid !== '')) {
+    return Response.json({ error: t('pageIdsNotArray') }, { status: 400 });
+  }
+  if (pageIds.length > MAX_PAGE_IDS) {
+    return Response.json({ error: t('tooManyPageIds', { max: MAX_PAGE_IDS }) }, { status: 400 });
+  }
 
   // Verify all pages belong to the current user
   const ownedPages = await prisma.page.findMany({
-    where: { id: { in: pageIds as string[] }, userId },
+    where: { id: { in: pageIds }, userId },
     select: {
       id: true,
       collectionId: true,
@@ -62,9 +73,9 @@ export async function POST(request: NextRequest): Promise<Response> {
     },
   });
   const ownedIds = new Set(ownedPages.map((p) => p.id));
-  const unauthorizedIds = (pageIds as string[]).filter((pid) => !ownedIds.has(pid));
-  if (unauthorizedIds.length > 0) {
-    return Response.json({ error: t('somePagesUnauthorized') }, { status: 403 });
+  // Cizí i neexistující stránka → 404 (403 by prozradilo, že cizí ID existuje).
+  if (pageIds.some((pid) => !ownedIds.has(pid))) {
+    return Response.json({ error: t('pageNotFound') }, { status: 404 });
   }
   // Archivované („smazané") stránky nezpracovávat – zápis výsledku by je
   // odarchivoval a ve veřejném svazku znovu zveřejnil. Pro klienta se chovají

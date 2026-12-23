@@ -18,9 +18,6 @@ interface UseDesktopSelectionReturn {
   deselectAll: () => void;
   /** Replace the entire selection (used for rubber band, context menu, etc.) */
   setSelected: React.Dispatch<React.SetStateAction<Set<string>>>;
-  /** Whether selection mode is active (for mobile touch) */
-  selectionMode: boolean;
-  setSelectionMode: React.Dispatch<React.SetStateAction<boolean>>;
   /**
    * Select the range between anchorId and targetId (inclusive), replacing existing selection.
    * If extend is true, merges with current selection instead of replacing.
@@ -35,9 +32,12 @@ export function useDesktopSelection({
 }: UseDesktopSelectionOptions): UseDesktopSelectionReturn {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [lastClickedId, setLastClickedId] = useState<string | null>(null);
-  const [selectionMode, setSelectionMode] = useState(false);
   const itemIdsRef = useRef(itemIds);
   itemIdsRef.current = itemIds;
+  // Kotva rozsahu přes ref – handleItemClick zůstává stabilní, takže klik na
+  // jednu kartu nepřekreslí všechny memoizované karty mřížky
+  const lastClickedIdRef = useRef(lastClickedId);
+  lastClickedIdRef.current = lastClickedId;
 
   // Clear selection when item list changes significantly (e.g. navigate to different folder)
   const prevItemIdsKey = useRef<string>('');
@@ -46,56 +46,53 @@ export function useDesktopSelection({
     if (prevItemIdsKey.current !== '' && prevItemIdsKey.current !== key) {
       setSelected(new Set());
       setLastClickedId(null);
-      setSelectionMode(false);
     }
     prevItemIdsKey.current = key;
   }, [itemIds]);
 
-  const handleItemClick = useCallback(
-    (id: string, e: React.MouseEvent): void => {
-      const isMetaOrCtrl = e.metaKey || e.ctrlKey;
-      const isShift = e.shiftKey;
+  const handleItemClick = useCallback((id: string, e: React.MouseEvent): void => {
+    const isMetaOrCtrl = e.metaKey || e.ctrlKey;
+    const isShift = e.shiftKey;
+    const anchorId = lastClickedIdRef.current;
 
-      if (isShift && lastClickedId !== null) {
-        // Range select
-        const ids = itemIdsRef.current;
-        const startIdx = ids.indexOf(lastClickedId);
-        const endIdx = ids.indexOf(id);
+    if (isShift && anchorId !== null) {
+      // Range select
+      const ids = itemIdsRef.current;
+      const startIdx = ids.indexOf(anchorId);
+      const endIdx = ids.indexOf(id);
 
-        if (startIdx !== -1 && endIdx !== -1) {
-          const from = Math.min(startIdx, endIdx);
-          const to = Math.max(startIdx, endIdx);
-          const rangeIds = ids.slice(from, to + 1);
+      if (startIdx !== -1 && endIdx !== -1) {
+        const from = Math.min(startIdx, endIdx);
+        const to = Math.max(startIdx, endIdx);
+        const rangeIds = ids.slice(from, to + 1);
 
-          setSelected((prev) => {
-            const next = isMetaOrCtrl ? new Set(prev) : new Set<string>();
-            for (const rangeId of rangeIds) {
-              next.add(rangeId);
-            }
-            return next;
-          });
-        }
-        // Don't update lastClickedId on shift-click (preserve anchor)
-      } else if (isMetaOrCtrl) {
-        // Toggle
         setSelected((prev) => {
-          const next = new Set(prev);
-          if (next.has(id)) {
-            next.delete(id);
-          } else {
-            next.add(id);
+          const next = isMetaOrCtrl ? new Set(prev) : new Set<string>();
+          for (const rangeId of rangeIds) {
+            next.add(rangeId);
           }
           return next;
         });
-        setLastClickedId(id);
-      } else {
-        // Plain click: select only this one
-        setSelected(new Set([id]));
-        setLastClickedId(id);
       }
-    },
-    [lastClickedId],
-  );
+      // Don't update lastClickedId on shift-click (preserve anchor)
+    } else if (isMetaOrCtrl) {
+      // Toggle
+      setSelected((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+        return next;
+      });
+      setLastClickedId(id);
+    } else {
+      // Plain click: select only this one
+      setSelected(new Set([id]));
+      setLastClickedId(id);
+    }
+  }, []);
 
   const selectAll = useCallback((): void => {
     setSelected(new Set(itemIdsRef.current));
@@ -103,7 +100,6 @@ export function useDesktopSelection({
 
   const deselectAll = useCallback((): void => {
     setSelected(new Set());
-    setSelectionMode(false);
   }, []);
 
   const selectRange = useCallback((anchorId: string, targetId: string, extend = false): void => {
@@ -134,8 +130,6 @@ export function useDesktopSelection({
     selectAll,
     deselectAll,
     setSelected,
-    selectionMode,
-    setSelectionMode,
     selectRange,
     setAnchor,
   };

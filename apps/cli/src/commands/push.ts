@@ -33,7 +33,8 @@ export const pushCommand = new Command('push')
   .action(async (pageIds: string[], options: { force?: boolean; lang?: string }) => {
     const { api } = requireAuth();
 
-    const ids = pageIds.length > 0 ? pageIds : listWorkspacePages();
+    const explicit = pageIds.length > 0;
+    const ids = explicit ? pageIds : listWorkspacePages();
 
     if (ids.length === 0) {
       output.info('Žádné stránky ve workspace.');
@@ -46,11 +47,23 @@ export const pushCommand = new Command('push')
 
     for (const pageId of ids) {
       try {
+        const meta = readMeta(pageId);
+        if (!meta) {
+          // Výslovně zadané ID, které ve workspace není (překlep, jiná složka), nesmí
+          // skončit tichým „0 stránek aktualizováno“ s nulovým exit kódem.
+          if (explicit) {
+            spinner.stop();
+            output.error(
+              `  ${pageId}: stránka není v lokálním workspace – nejdřív ji stáhněte přes \`ais pull ${pageId}\``,
+            );
+            spinner.start();
+            hadError = true;
+          }
+          continue;
+        }
+
         const changed = getChangedFiles(pageId);
         if (changed.length === 0) continue;
-
-        const meta = readMeta(pageId);
-        if (!meta) continue;
 
         const files = readPageFiles(pageId);
         if (!files) continue;

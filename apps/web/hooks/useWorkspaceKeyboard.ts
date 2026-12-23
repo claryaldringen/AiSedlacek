@@ -20,6 +20,11 @@ interface UseWorkspaceKeyboardOptions {
   onPageOpen: (page: PageItem) => void;
   onDeleteSelected: () => void;
   isPanelOpen?: boolean;
+  /**
+   * Zkratky vypnout – je otevřený dialog (sdílení, import, správa workspace…).
+   * Jinak by Delete, Ctrl+A či šipky pod dialogem měnily výběr a mazaly stránky.
+   */
+  disabled?: boolean;
 }
 
 interface UseWorkspaceKeyboardReturn {
@@ -43,6 +48,7 @@ export function useWorkspaceKeyboard({
   onPageOpen,
   onDeleteSelected,
   isPanelOpen,
+  disabled = false,
 }: UseWorkspaceKeyboardOptions): UseWorkspaceKeyboardReturn {
   // Keyboard focus cursor (independent from selection anchor)
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
@@ -77,10 +83,14 @@ export function useWorkspaceKeyboard({
   pagesRef.current = pages;
   const isPanelOpenRef = useRef(isPanelOpen);
   isPanelOpenRef.current = isPanelOpen;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
 
   // ---- Keyboard shortcuts (Ctrl+A, Escape, Arrow keys, Home/End, Enter, Delete) ----
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
+      // Otevřený dialog má klávesnici pro sebe
+      if (disabledRef.current) return;
       // Don't capture when typing in input fields
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -183,9 +193,10 @@ export function useWorkspaceKeyboard({
         return;
       }
 
-      // Delete / Backspace = delete selected
+      // Delete / Backspace = delete selected (potvrzení řeší onDeleteSelected);
+      // držená klávesa nesmí mazání a potvrzovací dialog spouštět opakovaně
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedRef.current.size === 0) return;
+        if (selectedRef.current.size === 0 || e.repeat) return;
         e.preventDefault();
         onDeleteSelectedRef.current();
       }

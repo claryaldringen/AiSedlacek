@@ -53,6 +53,26 @@ export async function getPreviousPageContext(
 
 // ── saveDocumentResult ────────────────────────────────────────
 
+/**
+ * Jazyk, pod kterým se překlad z OCR uloží: vždy cílový jazyk JOBU. Dřív se bral
+ * `translationLanguage` z výstupu modelu – když vrátil např. `cs-CZ`, stránka
+ * „neměla překlad do cs“, každé další zpracování platilo nový překlad a zápis
+ * mohl narazit na unikátní klíč. Odchylka modelu se jen loguje.
+ */
+function translationLanguageOf(
+  result: StructuredOcrResult,
+  targetLang: string,
+  ref: string,
+): string {
+  if (result.translationLanguage && result.translationLanguage !== targetLang) {
+    console.warn(
+      `[Worker] Model reported translationLanguage "${result.translationLanguage}" for ${ref}, ` +
+        `job target is "${targetLang}" – saving under "${targetLang}"`,
+    );
+  }
+  return targetLang;
+}
+
 /** Metadata zpracování ukládaná k dokumentu. */
 export interface DocumentMetadata {
   model: string;
@@ -73,11 +93,12 @@ export async function saveDocumentResult(
   targetLang: string,
   batchId?: string,
 ): Promise<{ id: string }> {
+  const language = translationLanguageOf(result, targetLang, `page ${pageId}`);
   if (existingDoc !== null) {
     await prisma.translation.create({
       data: {
         documentId: existingDoc.id,
-        language: result.translationLanguage || targetLang,
+        language,
         text: result.translation,
         // Dokument už existoval – celé OCR volání zaplatil tento překlad
         ...(metadata.chargedCredits != null ? { chargedCredits: metadata.chargedCredits } : {}),
@@ -115,7 +136,7 @@ export async function saveDocumentResult(
       },
       translations: {
         create: {
-          language: result.translationLanguage || targetLang,
+          language,
           text: result.translation,
         },
       },
@@ -125,7 +146,7 @@ export async function saveDocumentResult(
   await createVersion(doc.id, 'transcription', result.transcription, 'ai_initial', metadata.model);
   await createVersion(
     doc.id,
-    `translation:${result.translationLanguage || targetLang}`,
+    `translation:${language}`,
     result.translation,
     'ai_initial',
     metadata.model,
@@ -170,7 +191,7 @@ export async function regenerateDocumentResult(
   targetLang: string,
   jobId: string,
 ): Promise<{ id: string }> {
-  const language = result.translationLanguage || targetLang;
+  const language = translationLanguageOf(result, targetLang, `document ${documentId}`);
 
   for (let attempt = 1; ; attempt++) {
     try {

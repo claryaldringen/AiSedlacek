@@ -94,6 +94,10 @@ export function describeJobError(err: unknown): { code: JobErrorCode; message: s
   // na konkrétní instanci třídy, kterou testy mockují)
   const shortage = creditShortage(err);
   if (shortage) return describeCreditShortage(shortage);
+  // Přerušený stream textového volání (chyba spojení, idle timeout)
+  if (err instanceof Error && err.name === 'LlmStreamInterruptedError') {
+    return { code: 'api_error', message: 'Chyba služby Claude API – zkuste to znovu' };
+  }
   if (err instanceof Anthropic.APIError) {
     const status = err.status ? ` ${err.status}` : '';
     return { code: 'api_error', message: `Chyba služby Claude API${status} – zkuste to znovu` };

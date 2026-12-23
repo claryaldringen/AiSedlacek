@@ -1,16 +1,27 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  // Proměnné, které kód čte (process.env) nebo si je berou knihovny (Auth.js,
+  // Anthropic SDK). Turbo předává taskům jen proměnné uvedené tady (strict mode)
+  // a zahrnuje je do klíče cache – nová proměnná v kódu patří i sem.
   "globalEnv": [
+    "NODE_ENV",
     "DATABASE_URL",
     "ANTHROPIC_API_KEY",
     "AUTH_SECRET",
+    "AUTH_TRUST_HOST",
     "NEXTAUTH_URL",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "GITHUB_CLIENT_ID",
+    "GITHUB_CLIENT_SECRET",
+    "RESEND_API_KEY",
+    "EMAIL_FROM",
     "LLM_PROVIDER",
     "MAX_FILE_SIZE_MB",
     "STRIPE_SECRET_KEY",
     "STRIPE_WEBHOOK_SECRET",
     "FIO_API_TOKEN",
-    "UPLOAD_DIR",
+    "UPLOAD_DIR"
   ],
   "tasks": {
     "build": { "dependsOn": ["^build"], "outputs": [".next/**", "dist/**"] },
@@ -26,6 +37,9 @@
     "@ai-sedlacek/db#build": { "dependsOn": ["^build"], "cache": false },
     "@ai-sedlacek/db#typecheck": { "dependsOn": ["build"] },
     "@ai-sedlacek/db#lint": { "dependsOn": ["build"] },
-    "@ai-sedlacek/db#test": { "dependsOn": ["build"] }
+    // BILLING_IT_DATABASE_URL: integrační test billingu proti skutečné PostgreSQL
+    // (billing.integration.test.ts) – bez proměnné se přeskočí. V CI ji nastavuje
+    // .github/workflows/ci.yml.
+    "@ai-sedlacek/db#test": { "dependsOn": ["build"], "env": ["BILLING_IT_DATABASE_URL"] }
   }
 }

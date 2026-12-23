@@ -14,7 +14,7 @@ import { tmpdir } from 'os';
 import { randomUUID } from 'crypto';
 import { TRANSLATE_ONLY_SYSTEM_PROMPT, BATCH_OCR_INSTRUCTION } from '@ai-sedlacek/shared';
 import { parseOcrJson } from './parse';
-import { SYSTEM_PROMPT } from './process';
+import { SYSTEM_PROMPT, previousContextPrefix } from './process';
 import type { OcrAttemptUsage } from './process';
 import type { ProcessingMode, StructuredOcrResult } from './types';
 
@@ -199,10 +199,7 @@ export async function processWithClaudeCli(
     // Build user prompt — same structure as process.ts
     let fullPrompt = '';
     if (previousContext) {
-      const prefix =
-        language === 'en'
-          ? 'Context from previous pages of the manuscript:'
-          : 'Kontext z předchozích stránek rukopisu:';
+      const prefix = previousContextPrefix(language);
       fullPrompt += `${prefix}\n${previousContext}\n\n`;
     }
     fullPrompt += userPrompt;
@@ -269,10 +266,7 @@ export async function processWithClaudeBatchCli(
     // Build user prompt — same text blocks as process.ts batch version
     let fullPrompt = '';
     if (options?.previousContext) {
-      const prefix =
-        options?.language === 'en'
-          ? 'Context from previous pages of the manuscript:'
-          : 'Kontext z předchozích stránek rukopisu:';
+      const prefix = previousContextPrefix(options?.language);
       fullPrompt += `${prefix}\n${options.previousContext}\n\n`;
     }
     fullPrompt += userPrompt;

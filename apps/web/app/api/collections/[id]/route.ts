@@ -5,8 +5,13 @@ import { resolveUserId } from '@/lib/infrastructure/auth-utils';
 import { PUBLIC_WORKSPACE_ID } from '@/lib/infrastructure/workspace';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { canReadCollection } from '@/lib/infrastructure/authz';
+import { invalidatePublicCollections } from '@/lib/public-collections';
 
 type RouteContext = { params: Promise<{ id: string }> };
+
+// Datace rukopisu – záporné roky = př. n. l.
+const MIN_YEAR = -3000;
+const MAX_YEAR = 3000;
 
 export async function GET(request: NextRequest, { params }: RouteContext): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -139,15 +144,28 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
     } else if (author === null) {
       data.author = null;
     }
-    if (typeof yearFrom === 'number') {
-      data.yearFrom = yearFrom;
-    } else if (yearFrom === null) {
-      data.yearFrom = null;
-    }
-    if (typeof yearTo === 'number') {
-      data.yearTo = yearTo;
-    } else if (yearTo === null) {
-      data.yearTo = null;
+    // Roky: celé číslo v rozumném rozsahu (sloupec je Int – desetinné číslo nebo
+    // hodnota mimo int4 by skončila chybou Prismy), null pole vymaže.
+    for (const [key, value] of [
+      ['yearFrom', yearFrom],
+      ['yearTo', yearTo],
+    ] as const) {
+      if (value === undefined) continue;
+      if (value === null) {
+        data[key] = null;
+      } else if (
+        typeof value === 'number' &&
+        Number.isInteger(value) &&
+        value >= MIN_YEAR &&
+        value <= MAX_YEAR
+      ) {
+        data[key] = value;
+      } else {
+        return NextResponse.json(
+          { error: t('invalidYear', { min: MIN_YEAR, max: MAX_YEAR }) },
+          { status: 400 },
+        );
+      }
     }
     if (typeof librarySignature === 'string') {
       data.librarySignature = librarySignature.trim() || null;
@@ -244,6 +262,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
           data,
         });
       });
+      invalidatePublicCollections();
       return NextResponse.json(updated);
     }
 
@@ -262,8 +281,8 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
     ) {
       return NextResponse.json({ error: t('slugTaken') }, { status: 409 });
     }
-    const message = err instanceof Error ? err.message : t('serverError');
-    return NextResponse.json({ error: message }, { status: 500 });
+    // Detail (chyba Prismy) jen do logu výše.
+    return NextResponse.json({ error: t('serverError') }, { status: 500 });
   }
 }
 
@@ -290,6 +309,7 @@ export async function DELETE(
       // Orphan pages: set collectionId to null (done by onDelete: SetNull in schema)
       await tx.collection.delete({ where: { id } });
     });
+    invalidatePublicCollections();
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });

@@ -28,6 +28,8 @@ import { runRetranslation, waitForJobEnd, type StartResponse } from '@/lib/job-f
 import type { ResultPatchOptions } from '@/lib/panel-result';
 import { OpenEditorTracker } from '@/lib/panel-guard';
 import { affectsSearch } from '@/lib/search-navigation';
+import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
+import { notifyCreditsChanged } from '@/lib/credits-events';
 
 export interface DocumentResult {
   id: string;
@@ -111,7 +113,11 @@ function HighlightedMarkdown({
   query?: string;
 }): React.JSX.Element {
   if (!query || query.length < 2) {
-    return <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>;
+    return (
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
+        {content}
+      </ReactMarkdown>
+    );
   }
 
   const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -135,6 +141,7 @@ function HighlightedMarkdown({
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       components={{
+        ...SAFE_MARKDOWN_COMPONENTS,
         p: ({ children, ...props }) => <p {...props}>{processChildren(children, highlightText)}</p>,
         li: ({ children, ...props }) => (
           <li {...props}>{processChildren(children, highlightText)}</li>
@@ -166,7 +173,11 @@ function EditableSection({
   title: string;
   subtitle?: string;
   content: string;
-  /** Vrací true po úspěšném uložení – při chybě zůstane editor otevřený s rozepsaným textem. */
+  /**
+   * Vrací true po úspěšném uložení – při chybě zůstane editor otevřený s rozepsaným
+   * textem. Nesmí čekat na navazující práci na pozadí (retranslaci): editor by
+   * zůstal otevřený a text dopsaný mezitím by se po zavření zahodil.
+   */
   onSave: (newContent: string) => Promise<boolean>;
   saving?: boolean;
   highlightQuery?: string;
@@ -332,6 +343,8 @@ export function ResultViewer({
   // Neúspěšná retranslace (useknutý výstup, odmítnutí modelem, konflikt s ruční
   // úpravou, nedostatek kreditu) – bez hlášky by překlad tiše zůstal starý.
   const [retranslateError, setRetranslateError] = useState<string | null>(null);
+  // Zvyšuje se po každém uložení a po doběhlé retranslaci – historie verzí se znovu načte.
+  const [versionsRefreshKey, setVersionsRefreshKey] = useState(0);
 
   const saveField = useCallback(
     async (
@@ -356,6 +369,7 @@ export function ResultViewer({
           setSaveError(e instanceof ApiError ? e.message : tc('unknownError'));
           throw e;
         });
+        setVersionsRefreshKey((n) => n + 1);
         // Překlad v jiném jazyce (obnova verze) nemění zobrazený překlad.
         if (field === 'translation' && translationLanguage !== result.translationLanguage) {
           return result;
@@ -392,20 +406,10 @@ export function ResultViewer({
     [saveField],
   );
 
-  const handleTranscriptionSave = useCallback(
-    async (newText: string): Promise<boolean> => {
-      // Dokument, pro který tento poll běží — výsledek aplikujeme jen pokud
-      // je při dokončení stále otevřený tentýž dokument.
-      const docId = result.id;
-      let updated: DocumentResult;
-      try {
-        updated = await saveField('transcription', newText);
-      } catch {
-        // Neuložená transkripce nesmí spustit (placenou) retranslaci.
-        return false;
-      }
-
-      // Re-translate based on updated transcription via worker job
+  // Retranslace po uložení transkripce: založí job, sleduje ho a po dokončení
+  // načte nový překlad. `updated` je stav dokumentu po uložení transkripce.
+  const followRetranslation = useCallback(
+    async (docId: string, updated: DocumentResult): Promise<void> => {
       stopRetranslatePoll();
       const controller = new AbortController();
       retranslateAbortRef.current = controller;
@@ -449,6 +453,7 @@ export function ResultViewer({
             { translationLanguage: updated.translationLanguage },
           );
           onTextSaved?.();
+          setVersionsRefreshKey((n) => n + 1);
         }
       };
 
@@ -481,7 +486,7 @@ export function ResultViewer({
           },
           isStale,
         });
-        if (outcome.kind === 'stale') return true;
+        if (outcome.kind === 'stale') return;
 
         if (outcome.kind === 'not_started') {
           // Transkripce je uložená, jen překlad se nespustil (kredit, chyba).
@@ -513,6 +518,8 @@ export function ResultViewer({
         // Síťová chyba při zakládání – transkripce je uložená, překlad beze změny
         if (!isStale()) setRetranslateError(t('retranslationFailed'));
       } finally {
+        // Retranslace odečítá kredit – postranní panel si načte zůstatek.
+        notifyCreditsChanged();
         // Novější retranslace (další uložení) má vlastní stav; po přepnutí
         // dokumentu (abort, ref vynulován) se zámek editace uvolní.
         if (retranslateAbortRef.current === controller || retranslateAbortRef.current === null) {
@@ -521,9 +528,31 @@ export function ResultViewer({
           setWaitingForOtherRetranslation(false);
         }
       }
+    },
+    [onPatch, onTextSaved, stopRetranslatePoll, t],
+  );
+
+  const handleTranscriptionSave = useCallback(
+    async (newText: string): Promise<boolean> => {
+      // Dokument, pro který retranslace poběží – výsledek se aplikuje, jen pokud
+      // je při dokončení stále otevřený tentýž dokument.
+      const docId = result.id;
+      let updated: DocumentResult;
+      try {
+        updated = await saveField('transcription', newText);
+      } catch {
+        // Neuložená transkripce nesmí spustit (placenou) retranslaci.
+        return false;
+      }
+
+      // Retranslace přes job workeru běží na pozadí – uložení je hotové, editor se
+      // zavře hned. Dřív zůstal otevřený po celou retranslaci (i minuty) a text
+      // dopsaný mezitím se po jejím doběhnutí bez uložení zahodil. Průběh a chyby
+      // ukazuje pruh nad texty; funkce všechny chyby zachytává sama.
+      void followRetranslation(docId, updated);
       return true;
     },
-    [result, onPatch, onTextSaved, saveField, stopRetranslatePoll, t],
+    [result.id, saveField, followRetranslation],
   );
 
   return (
@@ -671,11 +700,11 @@ export function ResultViewer({
                 <MetadataRow label={t('totalPrice')} value={chargeLabel(charges.ocr)} />
                 <MetadataRow
                   label={t('createdAt')}
-                  value={result.createdAt ? formatDate(result.createdAt) : null}
+                  value={result.createdAt ? formatDate(result.createdAt, locale) : null}
                 />
                 <MetadataRow
                   label={t('updatedAt')}
-                  value={result.updatedAt ? formatDate(result.updatedAt) : null}
+                  value={result.updatedAt ? formatDate(result.updatedAt, locale) : null}
                 />
               </MetadataGroup>
 
@@ -733,7 +762,7 @@ export function ResultViewer({
                   />
                   <MetadataRow
                     label={t('uploadedAt')}
-                    value={result.pageCreatedAt ? formatDate(result.pageCreatedAt) : null}
+                    value={result.pageCreatedAt ? formatDate(result.pageCreatedAt, locale) : null}
                   />
                   <MetadataRow label={t('sha256')} value={result.hash} mono />
                 </MetadataGroup>
@@ -751,6 +780,7 @@ export function ResultViewer({
             <div className="p-4">
               <VersionHistory
                 documentId={result.id}
+                refreshKey={versionsRefreshKey}
                 onRestore={
                   // Obnova překladu/transkripce by se během retranslace srazila s jobem.
                   readOnly || retranslating
@@ -786,6 +816,7 @@ function ErrorBanner({
   message: string;
   onDismiss: () => void;
 }): React.JSX.Element {
+  const tc = useTranslations('common');
   return (
     <div
       role="alert"
@@ -795,7 +826,7 @@ function ErrorBanner({
       <button
         onClick={onDismiss}
         className="rounded px-2 py-0.5 text-xs text-red-600 hover:bg-red-100"
-        aria-label="×"
+        aria-label={tc('close')}
       >
         ×
       </button>
@@ -855,9 +886,9 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatDate(iso: string): string {
+function formatDate(iso: string, locale: string): string {
   const d = new Date(iso);
-  return d.toLocaleString('cs-CZ', {
+  return d.toLocaleString(locale, {
     day: 'numeric',
     month: 'numeric',
     year: 'numeric',

@@ -65,6 +65,49 @@ describe('reclaimStuckJobs (PERF-1)', () => {
     expect(billing.releaseAllJobHolds).not.toHaveBeenCalled();
   });
 
+  it('periodický úklid vynechá job, který v tomto procesu ještě běží', async () => {
+    mocks.prisma.processingJob.findMany.mockResolvedValue([
+      { id: 'job-active', pageIds: ['p1'], errors: [] },
+      { id: 'job-orphan', pageIds: ['p2'], errors: [] },
+    ]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await reclaimStuckJobs(false, new Set(['job-active']));
+
+    warn.mockRestore();
+    // Do fronty jde jen osiřelý job; běžícímu se nesahá na stav, stránky ani rezervace
+    expect(mocks.prisma.processingJob.update).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.processingJob.update.mock.calls[0]![0].where).toEqual({ id: 'job-orphan' });
+    expect(billing.releaseJobHolds).toHaveBeenCalledWith(['job-orphan']);
+    expect(mocks.prisma.page.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: ['p2'] }, status: 'processing' } }),
+    );
+  });
+
+  it('periodický úklid bez osiřelých jobů (jen běžící) nedělá nic', async () => {
+    mocks.prisma.processingJob.findMany.mockResolvedValue([
+      { id: 'job-active', pageIds: ['p1'], errors: [] },
+    ]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await reclaimStuckJobs(false, new Set(['job-active']));
+
+    warn.mockRestore();
+    expect(mocks.prisma.processingJob.update).not.toHaveBeenCalled();
+    expect(billing.releaseJobHolds).not.toHaveBeenCalled();
+    expect(mocks.prisma.page.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('startovní úklid množinu běžících jobů ignoruje (při startu nic neběží)', async () => {
+    mocks.prisma.processingJob.findMany.mockResolvedValue([
+      { id: 'job-1', pageIds: ['p1'], errors: [] },
+    ]);
+
+    await reclaimStuckJobs(true, new Set(['job-1']));
+
+    expect(mocks.prisma.processingJob.update).toHaveBeenCalledTimes(1);
+  });
+
   it('při startu uvolní rezervace jobů, i když žádný job neběží', async () => {
     mocks.prisma.processingJob.findMany.mockResolvedValue([]);
 

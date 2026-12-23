@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
+import { apiFetch } from '@/lib/infrastructure/api-client';
+import { useDialogEscape } from '@/lib/use-dialog-escape';
 
 export interface ShareDialogProps {
   isOpen: boolean;
@@ -40,6 +42,8 @@ export function ShareDialog({
     }
   }, [isOpen, currentIsPublic, currentSlug]);
 
+  useDialogEscape(isOpen, onClose);
+
   const apiEndpoint =
     itemType === 'collection' ? `/api/collections/${itemId}` : `/api/pages/${itemId}`;
 
@@ -53,7 +57,7 @@ export function ShareDialog({
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch(apiEndpoint, {
+      const res = await apiFetch(apiEndpoint, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isPublic: newIsPublic }),
@@ -82,7 +86,7 @@ export function ShareDialog({
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch(apiEndpoint, {
+      const res = await apiFetch(apiEndpoint, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ slug: slug.trim() }),
@@ -119,19 +123,25 @@ export function ShareDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="share-dialog-title"
         className="relative w-full max-w-md rounded-xl bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-800">{t('shareTitle')}</h2>
+            <h2 id="share-dialog-title" className="text-base font-semibold text-slate-800">
+              {t('shareTitle')}
+            </h2>
             <p className="mt-0.5 truncate text-sm text-slate-500" title={itemName}>
               {itemName}
             </p>
           </div>
           <button
             onClick={onClose}
+            aria-label={t('closeContext')}
             className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
           >
             <svg
@@ -166,6 +176,9 @@ export function ShareDialog({
             <button
               onClick={() => void handleTogglePublic()}
               disabled={saving}
+              role="switch"
+              aria-checked={isPublic}
+              aria-label={t('publicAccess')}
               className={[
                 'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50',
                 isPublic ? 'bg-blue-600' : 'bg-slate-200',
@@ -197,7 +210,7 @@ export function ShareDialog({
                       e.stopPropagation();
                       if (e.key === 'Enter') void handleSaveSlug();
                     }}
-                    placeholder="muj-dokument"
+                    placeholder={t('slugPlaceholder')}
                     className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
                   />
                   <button
@@ -224,6 +237,7 @@ export function ShareDialog({
                     <button
                       onClick={handleCopy}
                       title={t('copyLink')}
+                      aria-label={t('copyLink')}
                       className="shrink-0 rounded p-1 text-slate-400 transition-colors hover:bg-slate-200 hover:text-slate-600"
                     >
                       {copied ? (

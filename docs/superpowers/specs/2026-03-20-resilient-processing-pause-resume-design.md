@@ -1,3 +1,5 @@
+> **Historický dokument** – popisuje stav/plán z doby vzniku, neodpovídá nutně aktuálnímu kódu.
+
 # Resilientní zpracování s pause/resume
 
 **Datum:** 2026-03-20

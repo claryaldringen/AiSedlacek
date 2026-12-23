@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/infrastructure/db';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '@/lib/infrastructure/password-policy';
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -23,7 +24,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: t('passwordRequired') }, { status: 400 });
   }
 
-  if (password.length < 6) {
+  if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
     return NextResponse.json({ error: t('passwordTooShort') }, { status: 400 });
   }
 
@@ -44,7 +45,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const user = await prisma.user.findUnique({
     where: { email: resetToken.email },
-    select: { id: true },
+    select: { id: true, emailVerified: true },
   });
 
   if (!user) {
@@ -54,12 +55,23 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const hashedPassword = await bcrypt.hash(password, 12);
 
+  // Reset je i úklid po kompromitaci: staré session (passwordChangedAt, viz
+  // jwt callback v lib/auth.ts) i API tokeny CLI přestávají platit. Odkaz přišel
+  // do schránky uživatele, takže e-mail je tím zároveň ověřený.
+  const now = new Date();
   await prisma.$transaction([
     prisma.user.update({
       where: { id: user.id },
-      data: { password: hashedPassword },
+      data: {
+        password: hashedPassword,
+        passwordChangedAt: now,
+        ...(user.emailVerified ? {} : { emailVerified: now }),
+      },
     }),
-    prisma.passwordResetToken.delete({ where: { id: resetToken.id } }),
+    prisma.passwordResetToken.deleteMany({ where: { email: resetToken.email } }),
+    prisma.verificationToken.deleteMany({ where: { identifier: resetToken.email } }),
+    prisma.apiToken.deleteMany({ where: { userId: user.id } }),
+    prisma.cliAuthCode.deleteMany({ where: { userId: user.id } }),
   ]);
 
   return NextResponse.json({ message: t('passwordChangedSuccess') });

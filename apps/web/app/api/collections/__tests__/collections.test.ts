@@ -289,7 +289,7 @@ describe('GET /api/collections', () => {
     expect(mockFindMany).not.toHaveBeenCalled();
   });
 
-  it('returns 403 when user is not a member of a non-public workspace', async () => {
+  it('returns 404 (not 403) when user is not a member of a non-public workspace', async () => {
     mockWorkspaceFindUnique.mockResolvedValue({ type: 'shared' });
     mockWorkspaceMemberFindUnique.mockResolvedValue(null);
 
@@ -297,7 +297,7 @@ describe('GET /api/collections', () => {
       new NextRequest('http://localhost/api/collections?workspaceId=ws-cizi'),
     );
 
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
     expect(mockFindMany).not.toHaveBeenCalled();
   });
 });
@@ -507,6 +507,52 @@ describe('PATCH /api/collections/[id]', () => {
     vi.clearAllMocks();
     // Default: collection found and owned by test user
     mockFindUnique.mockResolvedValue(FAKE_COLLECTION);
+  });
+
+  it('accepts whole years in range and null', async () => {
+    mockUpdate.mockResolvedValue(FAKE_COLLECTION);
+
+    const req = makeRequest('http://localhost/api/collections/col-1', 'PATCH', {
+      yearFrom: 1410,
+      yearTo: null,
+    });
+    const res = await updateCollection(req, routeContext);
+
+    expect(res.status).toBe(200);
+    expect(mockUpdate).toHaveBeenCalledWith({
+      where: { id: 'col-1' },
+      data: { yearFrom: 1410, yearTo: null },
+    });
+  });
+
+  it.each([
+    ['fractional yearFrom', { yearFrom: 1410.5 }],
+    ['string yearFrom', { yearFrom: '1410' }],
+    ['yearTo beyond int4', { yearTo: 3_000_000_000 }],
+    ['yearTo out of range', { yearTo: 99_999 }],
+    ['yearFrom far in the past', { yearFrom: -100_000 }],
+  ])('returns 400 for %s and updates nothing', async (_name, body) => {
+    const req = makeRequest('http://localhost/api/collections/col-1', 'PATCH', {
+      name: 'Novy nazev',
+      ...body,
+    });
+    const res = await updateCollection(req, routeContext);
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Rok musí být celé číslo od -3000 do 3000');
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('does not leak the database error message', async () => {
+    mockUpdate.mockRejectedValue(new Error('Invalid `prisma.collection.update()` invocation'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const req = makeRequest('http://localhost/api/collections/col-1', 'PATCH', { name: 'X' });
+    const res = await updateCollection(req, routeContext);
+    errorSpy.mockRestore();
+
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).not.toContain('prisma');
   });
 
   it('updates collection name', async () => {

@@ -2,6 +2,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/infrastructure/db';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { rateLimit } from '@/lib/infrastructure/rate-limit';
+
+// Pozvánkový kód je jediný klíč k členství – bez limitu by šel zkoušet hrubou silou.
+const JOIN_LIMIT = 10;
+const JOIN_WINDOW_MS = 10 * 60 * 1000;
+
+function isUniqueViolation(e: unknown): boolean {
+  return (
+    typeof e === 'object' && e !== null && 'code' in e && (e as { code: unknown }).code === 'P2002'
+  );
+}
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const auth = await getAuthenticatedUserId();
@@ -9,6 +20,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const { userId } = auth;
 
   const t = await getApiTranslations(request, 'api');
+
+  const limit = rateLimit(`workspace-join:${userId}`, JOIN_LIMIT, JOIN_WINDOW_MS);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: t('rateLimited') },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } },
+    );
+  }
 
   let body: unknown;
   try {
@@ -46,13 +65,22 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: t('alreadyMember') }, { status: 409 });
   }
 
-  await prisma.workspaceMember.create({
-    data: {
-      workspaceId: workspace.id,
-      userId,
-      role: 'member',
-    },
-  });
+  try {
+    await prisma.workspaceMember.create({
+      data: {
+        workspaceId: workspace.id,
+        userId,
+        role: 'member',
+      },
+    });
+  } catch (e) {
+    // Souběžný join téhož uživatele (dvojklik, dvě záložky) – členství už vzniklo
+    // v druhém requestu; stejná odpověď jako u kontroly výše, ne 500.
+    if (isUniqueViolation(e)) {
+      return NextResponse.json({ error: t('alreadyMember') }, { status: 409 });
+    }
+    throw e;
+  }
 
   const result = await prisma.workspace.findUnique({
     where: { id: workspace.id },

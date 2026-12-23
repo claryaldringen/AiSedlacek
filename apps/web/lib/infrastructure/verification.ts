@@ -41,7 +41,10 @@ export async function sendVerificationEmail(
   });
 
   const baseUrl = process.env.NEXTAUTH_URL ?? 'http://localhost:3003';
-  const verifyUrl = `${baseUrl}/api/auth/verify-email?token=${rawToken}`;
+  // Odkaz vede na přihlášení: ověření se dokončí až úspěšným přihlášením
+  // heslem (viz verifyEmailWithToken v lib/auth.ts) – samotné otevření odkazu
+  // nic nemění.
+  const verifyUrl = `${baseUrl}/login?verifyToken=${rawToken}`;
 
   await (await getEmailProvider()).sendVerification(email, verifyUrl, locale);
   return true;

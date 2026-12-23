@@ -26,9 +26,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   // For non-public workspaces, user must be a member
   if (workspace.id !== PUBLIC_WORKSPACE_ID) {
+    // Nečlen: workspace se chová jako neexistující (403 by prozradilo, že ID existuje).
     const isMember = workspace.members.some((m) => m.userId === userId);
     if (!isMember) {
-      return NextResponse.json({ error: t('insufficientPermissions') }, { status: 403 });
+      return NextResponse.json({ error: t('workspaceNotFound') }, { status: 404 });
     }
   }
 
@@ -119,9 +120,10 @@ export async function DELETE(
   }
 
   if (workspace.id !== PUBLIC_WORKSPACE_ID) {
+    // Nečlen: workspace se chová jako neexistující (403 by prozradilo, že ID existuje).
     const isMember = workspace.members.some((m) => m.userId === userId);
     if (!isMember) {
-      return NextResponse.json({ error: t('insufficientPermissions') }, { status: 403 });
+      return NextResponse.json({ error: t('workspaceNotFound') }, { status: 404 });
     }
   }
 

@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   prisma: {
-    processingJob: { update: vi.fn() },
+    processingJob: { update: vi.fn(), updateMany: vi.fn() },
     document: { findUnique: vi.fn(), update: vi.fn() },
     translation: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
     documentVersion: { findFirst: vi.fn(), create: vi.fn() },
@@ -20,6 +20,7 @@ vi.mock('../lib/llm', () => ({ createMessage: mocks.createMessage, isCliMode: ()
 
 import { handleRetranslate, TRANSLATION_CHANGED_MESSAGE } from '../handlers/retranslate';
 import { billing, charges, refuseReservations, resetBillingMock } from './billing-mock';
+import { LLM_MAX_TOKENS } from '@ai-sedlacek/shared';
 
 const JOB = { documentId: 'doc-1', language: 'cs', userId: 'user-1' };
 
@@ -39,6 +40,7 @@ function setup(opts: { atStart: string | null; atSave: string | null }): void {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.prisma.processingJob.update.mockResolvedValue({});
+  mocks.prisma.processingJob.updateMany.mockResolvedValue({ count: 1 });
   mocks.prisma.document.update.mockResolvedValue({});
   mocks.prisma.translation.create.mockResolvedValue({});
   mocks.prisma.translation.updateMany.mockResolvedValue({ count: 1 });
@@ -81,9 +83,7 @@ describe('retranslate – souběžná ruční úprava překladu', () => {
       }),
     ]);
     // Job se neoznačí jako dokončený
-    expect(mocks.prisma.processingJob.update).not.toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) }),
-    );
+    expect(mocks.prisma.processingJob.updateMany).not.toHaveBeenCalled();
   });
 
   it('beze změny: verzuje aktuální text a přepíše ho podmíněně', async () => {
@@ -121,8 +121,8 @@ describe('retranslate – souběžná ruční úprava překladu', () => {
       data: { updatedAt: expect.any(Date) },
       select: { id: true },
     });
-    expect(mocks.prisma.processingJob.update).toHaveBeenLastCalledWith({
-      where: { id: 'job-r' },
+    expect(mocks.prisma.processingJob.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 'job-r', status: 'running' },
       data: expect.objectContaining({ status: 'completed' }),
     });
   });
@@ -198,6 +198,33 @@ describe('retranslate – neúplný výstup modelu', () => {
 });
 
 describe('retranslate – rezervace kreditu (BIL-1)', () => {
+  it('stream přerušený uprostřed generování vyúčtuje spotřebu ze snapshotu a job skončí chybou', async () => {
+    setup({ atStart: 'starý překlad', atSave: 'starý překlad' });
+    const interrupted = Object.assign(
+      new Error('Volání LLM přerušeno – stream bez události 600 s'),
+      {
+        name: 'LlmStreamInterruptedError',
+        partial: { model: 'claude-sonnet-5-6', inputTokens: 900, outputTokens: 30 },
+      },
+    );
+    mocks.createMessage.mockRejectedValue(interrupted);
+
+    await expect(handleRetranslate('job-r', JOB)).rejects.toThrow(/přerušeno/);
+
+    expect(billing.releaseCreditHold).not.toHaveBeenCalled();
+    expect(billing.settleCreditHold).toHaveBeenCalledTimes(1);
+    expect(billing.settleCreditHold.mock.calls[0]![1]).toEqual([
+      expect.objectContaining({
+        // Vlastní klíč – pozdější úplné volání téhož jobu se naúčtuje celé
+        referenceId: 'retranslate:job-r:doc-1:cs:interrupted',
+        model: 'claude-sonnet-5-6',
+        inputTokens: 900,
+        outputTokens: 30,
+      }),
+    ]);
+    expect(mocks.prisma.translation.updateMany).not.toHaveBeenCalled();
+  });
+
   it('rezervuje před voláním modelu s limitem max_tokens retranslace', async () => {
     setup({ atStart: 'starý překlad', atSave: 'starý překlad' });
 
@@ -213,7 +240,7 @@ describe('retranslate – rezervace kreditu (BIL-1)', () => {
     const reserveOrder = billing.reserveCredits.mock.invocationCallOrder[0]!;
     const callOrder = mocks.createMessage.mock.invocationCallOrder[0]!;
     expect(reserveOrder).toBeLessThan(callOrder);
-    expect(mocks.createMessage.mock.calls[0]![0].maxTokens).toBe(8192);
+    expect(mocks.createMessage.mock.calls[0]![0].maxTokens).toBe(LLM_MAX_TOKENS.retranslate);
   });
 
   it('bez volného kreditu model nezavolá a překlad nechá beze změny', async () => {

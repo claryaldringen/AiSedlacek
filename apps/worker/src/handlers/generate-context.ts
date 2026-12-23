@@ -5,6 +5,8 @@
 import { createBilledMessage } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
 import { LLM_MAX_TOKENS, TEXT_MODEL } from '@ai-sedlacek/shared';
+import { saveCollectionContext, type CollectionMetadata } from '../lib/collection-context';
+import { finishRunningJob } from '../lib/job-status';
 
 export interface GenerateContextJobData {
   collectionId: string;
@@ -24,10 +26,16 @@ export async function handleGenerateContext(
   });
 
   // Verify collection belongs to user
-  const collection = await prisma.collection.findUnique({ where: { id: collectionId } });
+  const collection = await prisma.collection.findUnique({
+    where: { id: collectionId },
+    select: { userId: true, name: true, context: true },
+  });
   if (!collection || collection.userId !== userId) {
     throw new Error('Svazek nenalezen');
   }
+  // Kontext na začátku jobu – při ukládání se z něj ověřuje, že ho uživatel
+  // mezitím ručně neupravil (saveCollectionContext).
+  const baseContext = collection.context;
 
   // Load pages with documents — only done pages with transcription
   const pagesWithDocs = await prisma.page.findMany({
@@ -91,7 +99,7 @@ ${concatenated}`;
 
   // Call Claude Sonnet – s rezervací maximální ceny a vyúčtováním hned po volání
   // (BIL-1), ne až po zápisu do DB. Bez volného kreditu se model nezavolá.
-  const { response } = await createBilledMessage(
+  const { response, billing: contextBilling } = await createBilledMessage(
     {
       userId,
       jobId,
@@ -126,16 +134,14 @@ ${concatenated}`;
   });
 
   // Try to extract structured metadata with a second call
-  let metadata: {
-    title?: string;
-    author?: string;
-    yearFrom?: number;
-    yearTo?: number;
-    librarySignature?: string;
-    abstract?: string;
-  } | null = null;
+  let metadata: CollectionMetadata | null = null;
 
   try {
+    // Odečet za kontext selhal (chyba DB, položka je v logu UNBILLED_LLM_CALL) –
+    // další placené volání se už nespouští; hotový kontext se uloží.
+    if (!contextBilling.ok) {
+      throw new Error('Odečet kreditu selhal – extrakce metadat přeskočena');
+    }
     // Vyúčtuje se hned po volání, před parsováním – neplatný JSON jinak přeskočil
     // odečet a volání bylo zadarmo. Bez volného kreditu se metadata přeskočí
     // (best-effort), kontext se uloží.
@@ -191,8 +197,12 @@ ${context}`,
         abstract: typeof parsed.abstract === 'string' ? parsed.abstract : undefined,
       };
     }
-  } catch {
-    // Metadata extraction is best-effort — ignore errors
+  } catch (err) {
+    // Metadata extraction is best-effort — kontext se uloží i bez nich
+    console.warn(
+      `[Worker:generate-context] Metadata skipped for job ${jobId}:`,
+      err instanceof Error ? err.message : err,
+    );
   }
 
   await prisma.processingJob.update({
@@ -200,30 +210,22 @@ ${context}`,
     data: { currentStep: 'Ukládám kontext…' },
   });
 
-  // Save context and metadata to collection
+  // Save context and metadata to collection – podmíněně (ruční úprava kontextu
+  // během jobu má přednost) a metadata jen do prázdných polí.
   // Worker prompt is in Czech, so generated context is always in Czech
-  const updateData: Record<string, unknown> = { context, contextLanguage: 'cs' };
-  if (metadata) {
-    if (metadata.title) updateData.title = metadata.title;
-    if (metadata.author) updateData.author = metadata.author;
-    if (metadata.yearFrom) updateData.yearFrom = metadata.yearFrom;
-    if (metadata.yearTo) updateData.yearTo = metadata.yearTo;
-    if (metadata.librarySignature) updateData.librarySignature = metadata.librarySignature;
-    if (metadata.abstract) updateData.abstract = metadata.abstract;
-  }
-
-  await prisma.collection.update({
-    where: { id: collectionId },
-    data: updateData,
+  await saveCollectionContext({
+    jobId,
+    collectionId,
+    baseContext,
+    context,
+    contextLanguage: 'cs',
+    metadata,
   });
 
-  // Mark job as completed
-  await prisma.processingJob.update({
-    where: { id: jobId },
-    data: {
-      status: 'completed',
-      currentStep: 'Hotovo',
-      completedPages: 2,
-    },
+  // Mark job as completed (zrušený job se nepřepisuje)
+  await finishRunningJob(jobId, {
+    status: 'completed',
+    currentStep: 'Hotovo',
+    completedPages: 2,
   });
 }

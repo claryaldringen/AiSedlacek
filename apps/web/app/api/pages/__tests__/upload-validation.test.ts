@@ -15,16 +15,20 @@ const mockPageCreate = vi.fn();
 const mockPageAggregate = vi.fn();
 const mockPageUpdate = vi.fn();
 
-vi.mock('@/lib/infrastructure/db', () => ({
-  prisma: {
-    page: {
-      findFirst: (...args: unknown[]) => mockPageFindFirst(...args),
-      create: (...args: unknown[]) => mockPageCreate(...args),
-      aggregate: (...args: unknown[]) => mockPageAggregate(...args),
-      update: (...args: unknown[]) => mockPageUpdate(...args),
-    },
-  },
-}));
+const mockExecuteRaw = vi.fn();
+
+vi.mock('@/lib/infrastructure/db', () => {
+  const page = {
+    findFirst: (...args: unknown[]) => mockPageFindFirst(...args),
+    create: (...args: unknown[]) => mockPageCreate(...args),
+    aggregate: (...args: unknown[]) => mockPageAggregate(...args),
+    update: (...args: unknown[]) => mockPageUpdate(...args),
+  };
+  const tx = { page, $executeRaw: (...args: unknown[]) => mockExecuteRaw(...args) };
+  return {
+    prisma: { page, $transaction: (fn: (t: typeof tx) => Promise<unknown>) => fn(tx) },
+  };
+});
 
 vi.mock('@/lib/infrastructure/auth-utils', () => ({
   resolveUserId: vi.fn().mockResolvedValue({ userId: 'user-1' }),
@@ -37,8 +41,13 @@ vi.mock('@/lib/infrastructure/authz', () => ({
 }));
 
 const mockUpload = vi.fn();
+const mockStorageDelete = vi.fn();
 vi.mock('@/lib/adapters/storage', () => ({
-  getStorage: () => ({ upload: (...args: unknown[]) => mockUpload(...args) }),
+  getStorage: () => ({
+    upload: (...args: unknown[]) => mockUpload(...args),
+    delete: (...args: unknown[]) => mockStorageDelete(...args),
+  }),
+  storageKeyFromImageUrl: (url: string) => url.replace(/^\/uploads\//, ''),
 }));
 
 const mockSafeFetch = vi.fn();
@@ -54,6 +63,7 @@ vi.mock('@/lib/infrastructure/prefetch-cache', () => ({
 import { POST as upload } from '@/app/api/pages/upload/route';
 import { POST as importUrl } from '@/app/api/pages/import-url/route';
 import { POST as uploadUrl } from '@/app/api/pages/upload-url/route';
+import { UnsafeUrlError } from '@/lib/infrastructure/safe-fetch';
 
 // ── Fixtures ─────────────────────────────────────────────
 
@@ -73,9 +83,10 @@ function file(content: Buffer, name: string, options?: FilePropertyBag): File {
   return new File([new Uint8Array(content)], name, options);
 }
 
-function uploadRequest(upload: File): NextRequest {
+function uploadRequest(upload: File, collectionId?: string): NextRequest {
   const form = new FormData();
   form.append('files', upload);
+  if (collectionId) form.append('collectionId', collectionId);
   return new NextRequest('http://localhost/api/pages/upload', {
     method: 'POST',
     body: form,
@@ -107,6 +118,7 @@ beforeEach(() => {
     n++;
     return { url: `/uploads/stored-${n}.${ext}`, path: `stored-${n}.${ext}` };
   });
+  mockStorageDelete.mockResolvedValue(undefined);
   mockPageFindFirst.mockResolvedValue(null);
   mockPageCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
     id: 'page-new',
@@ -184,26 +196,76 @@ describe('POST /api/pages/upload – content validation', () => {
     expect(mockPageCreate.mock.calls[0]![0].data.mimeType).toBe('image/jpeg');
   });
 
-  it('does not reuse a cross-user stored file with a non-image extension', async () => {
-    mockPageFindFirst.mockImplementation(async ({ where }: { where: { userId?: string } }) =>
-      where.userId ? null : { imageUrl: '/uploads/legacy-evil.html' },
-    );
-    const png = await image('png');
-    await upload(uploadRequest(file(png, 'scan.png', { type: 'image/png' })));
-
-    expect(storedExtensions()).toEqual(['png', 'jpg']);
-    expect(mockPageCreate.mock.calls[0]![0].data.imageUrl).toBe('/uploads/stored-1.png');
-  });
-
-  it('reuses a cross-user stored file with an image extension', async () => {
+  it('never shares a stored file with another page of the same hash', async () => {
+    // Dřív se soubor cizího uživatele se stejným hashem použil znovu – vlastník
+    // ho mohl smazat pod právě vznikající stránkou. Každý upload má vlastní soubor
+    // a podle hashe se hledá jen duplicita u téhož uživatele.
     mockPageFindFirst.mockImplementation(async ({ where }: { where: { userId?: string } }) =>
       where.userId ? null : { imageUrl: '/uploads/legacy-scan.png' },
     );
     const png = await image('png');
     await upload(uploadRequest(file(png, 'scan.png', { type: 'image/png' })));
 
-    expect(storedExtensions()).toEqual(['jpg']); // thumbnail only
-    expect(mockPageCreate.mock.calls[0]![0].data.imageUrl).toBe('/uploads/legacy-scan.png');
+    expect(storedExtensions()).toEqual(['png', 'jpg']);
+    expect(mockPageCreate.mock.calls[0]![0].data.imageUrl).toBe('/uploads/stored-1.png');
+    for (const [args] of mockPageFindFirst.mock.calls) {
+      expect((args as { where: { userId?: string } }).where.userId).toBe('user-1');
+    }
+  });
+});
+
+describe('POST /api/pages/upload – dedup, order and cleanup', () => {
+  it('ignores archived pages when looking for a duplicate', async () => {
+    const png = await image('png');
+    const res = await upload(uploadRequest(file(png, 'scan.png', { type: 'image/png' })));
+
+    expect((await res.json()).errors).toEqual([]);
+    expect(mockPageFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ userId: 'user-1', status: { not: 'archived' } }),
+      }),
+    );
+  });
+
+  it('reports a duplicate of a visible page and stores nothing', async () => {
+    mockPageFindFirst.mockResolvedValue({ id: 'page-old', collectionId: 'col-1' });
+    const png = await image('png');
+    const res = await upload(uploadRequest(file(png, 'scan.png', { type: 'image/png' })));
+    const json = await res.json();
+
+    expect(json.errors).toEqual([{ filename: 'scan.png', error: cs.api.duplicateImage }]);
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(mockPageCreate).not.toHaveBeenCalled();
+  });
+
+  it('appends the page to the end of the collection inside a locked transaction', async () => {
+    mockPageAggregate.mockResolvedValue({ _max: { order: 6 } });
+    const png = await image('png');
+    await upload(uploadRequest(file(png, 'scan.png', { type: 'image/png' }), 'col-1'));
+
+    expect(mockExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(mockPageAggregate).toHaveBeenCalledWith({
+      where: { collectionId: 'col-1' },
+      _max: { order: true },
+    });
+    expect(mockPageCreate.mock.calls[0]![0].data).toMatchObject({
+      collectionId: 'col-1',
+      order: 7,
+    });
+  });
+
+  it('deletes the files it wrote when the page cannot be created, without leaking the error', async () => {
+    mockPageCreate.mockRejectedValue(new Error('connect ECONNREFUSED 10.0.0.5:5432'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const png = await image('png');
+
+    const res = await upload(uploadRequest(file(png, 'scan.png', { type: 'image/png' })));
+    const json = await res.json();
+    errorSpy.mockRestore();
+
+    expect(json.pages).toEqual([]);
+    expect(json.errors).toEqual([{ filename: 'scan.png', error: cs.api.serverError }]);
+    expect(mockStorageDelete.mock.calls.map((c) => c[0])).toEqual(['stored-1.png', 'stored-2.jpg']);
   });
 });
 
@@ -349,5 +411,117 @@ describe('POST /api/pages/upload-url – content validation', () => {
       imageUrl: '/uploads/stored-1.png',
       mimeType: 'image/png',
     });
+  });
+});
+
+// ── Chybové hlášky a dedup importů z URL ─────────────────
+
+describe('URL imports – errors do not leak internals', () => {
+  it('import-url: blocked address is reported without the resolved IP', async () => {
+    mockSafeFetch.mockRejectedValue(new UnsafeUrlError('blocked address: 10.0.0.5'));
+
+    const res = await importUrl(
+      jsonRequest('/api/pages/import-url', { url: 'https://intranet.example/a.png' }),
+    );
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: cs.api.urlNotAllowed });
+  });
+
+  it('import-url: network failure is reported with a generic message', async () => {
+    mockSafeFetch.mockRejectedValue(new Error('getaddrinfo ENOTFOUND db.internal'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const res = await importUrl(jsonRequest('/api/pages/import-url', { url: 'https://e.org/a' }));
+    errorSpy.mockRestore();
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: cs.api.downloadFailed });
+  });
+
+  it('import-url: unexpected failure returns a generic 500 and cleans up files', async () => {
+    mockSafeFetch.mockResolvedValue(remote(await image('png'), { 'content-type': 'image/png' }));
+    mockPageCreate.mockRejectedValue(new Error('Invalid `prisma.page.create()` invocation'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const res = await importUrl(jsonRequest('/api/pages/import-url', { url: 'https://e.org/a' }));
+    errorSpy.mockRestore();
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: cs.api.serverError });
+    expect(mockStorageDelete).toHaveBeenCalledTimes(2);
+  });
+
+  it('import-url: an archived page does not count as a duplicate', async () => {
+    mockSafeFetch.mockResolvedValue(remote(await image('png'), { 'content-type': 'image/png' }));
+
+    const res = await importUrl(jsonRequest('/api/pages/import-url', { url: 'https://e.org/a' }));
+
+    expect(res.status).toBe(201);
+    expect(mockPageFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: { not: 'archived' } }),
+      }),
+    );
+  });
+
+  it('upload-url: blocked address and network failure are reported without details', async () => {
+    mockSafeFetch
+      .mockRejectedValueOnce(new UnsafeUrlError('blocked address: 169.254.169.254'))
+      .mockRejectedValueOnce(new Error('connect ECONNREFUSED 10.0.0.5:80'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const res = await uploadUrl(
+      jsonRequest('/api/pages/upload-url', {
+        urls: ['https://a.example/1', 'https://b.example/2'],
+      }),
+    );
+    errorSpy.mockRestore();
+
+    expect((await res.json()).errors).toEqual([
+      { url: 'https://a.example/1', error: cs.api.urlNotAllowed },
+      { url: 'https://b.example/2', error: cs.api.downloadFailed },
+    ]);
+  });
+});
+
+describe('POST /api/pages/upload-url – order and blank detection like the UI upload', () => {
+  it('gives each imported page the next order in the collection', async () => {
+    const png = await image('png');
+    const jpeg = await image('jpeg');
+    mockSafeFetch
+      .mockResolvedValueOnce(remote(png, { 'content-type': 'image/png' }))
+      .mockResolvedValueOnce(remote(jpeg, { 'content-type': 'image/jpeg' }));
+    mockPageAggregate
+      .mockResolvedValueOnce({ _max: { order: null } })
+      .mockResolvedValueOnce({ _max: { order: 0 } });
+
+    const res = await uploadUrl(
+      jsonRequest('/api/pages/upload-url', {
+        urls: ['https://e.org/1.png', 'https://e.org/2.jpg'],
+        collectionId: 'col-1',
+      }),
+    );
+
+    expect((await res.json()).errors).toEqual([]);
+    expect(mockPageCreate.mock.calls.map((c) => c[0].data.order)).toEqual([0, 1]);
+  });
+
+  it('marks a page without writing as blank', async () => {
+    // Jednobarevná plocha = žádné hrany → prázdná stránka.
+    mockSafeFetch.mockResolvedValue(remote(await image('png'), { 'content-type': 'image/png' }));
+
+    await uploadUrl(jsonRequest('/api/pages/upload-url', { urls: ['https://e.org/1.png'] }));
+
+    expect(mockPageCreate.mock.calls[0]![0].data.status).toBe('blank');
+  });
+
+  it('rejects an oversized JSON body with 413', async () => {
+    const res = await uploadUrl(
+      jsonRequest('/api/pages/upload-url', { urls: ['https://e.org/' + 'a'.repeat(1024 * 1024)] }),
+    );
+
+    expect(res.status).toBe(413);
+    expect(mockSafeFetch).not.toHaveBeenCalled();
   });
 });

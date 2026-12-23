@@ -19,6 +19,11 @@ export const JOB_ERROR_CODES = [
    * rezervace by zůstatek stačil. Spustit znovu po jeho dokončení (nedobíjet).
    */
   'credit_busy',
+  /**
+   * Kontext svazku uživatel během běhu jobu ručně upravil – vygenerovaný
+   * výstup se neuložil (ruční úprava má přednost).
+   */
+  'context_changed',
   /** Chyba Claude API (přetížení, limit, výpadek sítě). */
   'api_error',
   /** Dokument nebo svazek už neexistuje (nebo nepatří uživateli). */

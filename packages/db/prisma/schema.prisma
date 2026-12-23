@@ -16,6 +16,8 @@ model User {
   emailVerified DateTime?
   image         String?
   password      String?   // Hashed password for credentials login
+  // Poslední změna/zrušení hesla – session vydané dřív přestávají platit (lib/auth.ts).
+  passwordChangedAt DateTime?
   credits       Int       @default(0)
   variableSymbol Int?     @unique
   createdAt     DateTime  @default(now())
@@ -227,14 +229,16 @@ model GlossaryEntry {
   @@index([documentId])
 }
 
-// ---- Processing Jobs (Inngest) ----
+// ---- Processing Jobs (fronta workeru) ----
 
 model ProcessingJob {
   id             String   @id @default(cuid())
   userId         String
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  status         String   @default("running")  // running, completed, cancelled, error
-  type           String   @default("ocr")      // 'ocr' | 'retranslate' | 'generate-context' | 'fix-contexts'
+  // queued, running, completed, cancelled, error. Kód job vždy zakládá jako
+  // `queued` explicitně (default je historický – změna by byla migrace bez přínosu).
+  status         String   @default("running")
+  type           String   @default("ocr")      // 'ocr' | 'retranslate' | 'generate-context' | 'fix-contexts' | 'translate-context'
   jobData        String?  // JSON string with job-specific params (e.g. documentId for retranslate)
   totalPages     Int
   completedPages Int      @default(0)
@@ -250,6 +254,8 @@ model ProcessingJob {
   updatedAt      DateTime @updatedAt
 
   @@index([userId, status])
+  // Poll workeru (queued podle stáří) a úklid přerušených jobů (running).
+  @@index([status, createdAt])
 }
 
 // ---- Token Billing ----

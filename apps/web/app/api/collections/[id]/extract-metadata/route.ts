@@ -9,6 +9,7 @@ import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
+  TEXT_EFFORT,
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
@@ -101,6 +102,7 @@ ${collection.context}`;
         client.messages.create({
           model: TEXT_MODEL,
           max_tokens: LLM_MAX_TOKENS.contextMetadata,
+          output_config: { effort: TEXT_EFFORT },
           messages: [{ role: 'user', content: prompt }],
         }),
       (r) => [
@@ -119,7 +121,10 @@ ${collection.context}`;
     throw err;
   }
 
-  const text = response.content[0]?.type === 'text' ? response.content[0].text : '';
+  // Odpověď může začínat bloky `thinking` – text jen z bloků typu `text`
+  const text = response.content
+    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+    .join('');
   if (!text) {
     return NextResponse.json({ error: t('aiNoResult') }, { status: 500 });
   }
@@ -139,8 +144,8 @@ ${collection.context}`;
   const metadata = {
     title: typeof parsed.title === 'string' ? parsed.title : null,
     author: typeof parsed.author === 'string' ? parsed.author : null,
-    yearFrom: typeof parsed.yearFrom === 'number' ? parsed.yearFrom : null,
-    yearTo: typeof parsed.yearTo === 'number' ? parsed.yearTo : null,
+    yearFrom: Number.isInteger(parsed.yearFrom) ? (parsed.yearFrom as number) : null,
+    yearTo: Number.isInteger(parsed.yearTo) ? (parsed.yearTo as number) : null,
     librarySignature: typeof parsed.librarySignature === 'string' ? parsed.librarySignature : null,
     abstract: typeof parsed.abstract === 'string' ? parsed.abstract : null,
   };

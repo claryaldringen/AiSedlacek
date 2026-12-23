@@ -32,6 +32,15 @@ describe('auth', () => {
     );
   });
 
+  it('tightens permissions of an existing token file and directory', () => {
+    // `mode` u writeFileSync/mkdirSync platí jen při vytvoření – existující soubor
+    // se širšími právy musí dostat 0o600 výslovně.
+    const chmodSpy = vi.mocked(fs.chmodSync);
+    saveToken('new-token');
+    expect(chmodSpy).toHaveBeenCalledWith('/home/test/.config/ai-sedlacek/auth.json', 0o600);
+    expect(chmodSpy).toHaveBeenCalledWith('/home/test/.config/ai-sedlacek', 0o700);
+  });
+
   it('deletes token file', () => {
     vi.mocked(fs.existsSync).mockReturnValue(true);
     const unlinkSpy = vi.mocked(fs.unlinkSync);

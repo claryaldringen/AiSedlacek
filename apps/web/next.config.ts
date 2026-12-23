@@ -15,7 +15,7 @@ const gitHash = (() => {
 const nextConfig: NextConfig = {
   output: 'standalone',
   transpilePackages: ['@ai-sedlacek/shared', '@ai-sedlacek/ocr'],
-  serverExternalPackages: ['sharp', 'tesseract.js'],
+  serverExternalPackages: ['sharp'],
   env: {
     NEXT_PUBLIC_BUILD_TIME: new Date().toISOString(),
     NEXT_PUBLIC_BUILD_HASH: gitHash,
@@ -39,6 +39,27 @@ const nextConfig: NextConfig = {
           // protože Next.js používá inline skripty a Tailwind inline styly;
           // přísné CSP by aplikaci rozbilo.
           { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        ],
+      },
+      {
+        // Veřejné stránky /view/<slug> čtou cizí lidé: obrázky jen z vlastního
+        // originu (uploady, náhledy), aby obsah vložený vlastníkem svazku nemohl
+        // sledovat čtenáře přes externí obrázek. Druhá vrstva k
+        // SAFE_MARKDOWN_COMPONENTS (lib/markdown.ts), která obrázky v markdownu
+        // nevykresluje vůbec. Pro stejnou cestu přebíjí hlavičku výše, proto
+        // opakuje frame-ancestors. Avatary (Google, GitHub) jsou povolené pro
+        // případ, že se z dokumentu přejde do aplikace bez nového načtení.
+        //
+        // Záměrně NE pro celou aplikaci: ImportDialog ukazuje náhledy stránek
+        // z libovolného cizího serveru (URL zadaná uživatelem, IIIF), které by
+        // globální img-src zablokovalo. Jazyky musí odpovídat i18n/routing.ts.
+        source: '/:locale(en|cs)/view/:path*',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value:
+              "frame-ancestors 'none'; img-src 'self' data: blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
+          },
         ],
       },
     ];

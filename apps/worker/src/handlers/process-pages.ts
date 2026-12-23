@@ -8,7 +8,7 @@
 import crypto from 'crypto';
 import { LANGUAGE_NAMES } from '../lib/languages';
 import { isCliMode } from '../lib/llm';
-import { chargedCreditsOf, createBilledMessage } from '../lib/billed-message';
+import { chargedCreditsOf, createBilledMessage, logUnbilledCharges } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
 import {
   consumeCredits,
@@ -31,6 +31,7 @@ import {
 import {
   OcrRefusalError,
   ocrBatchReservationCredits,
+  parseJsonObjectLenient,
   prepareImage,
   processWithClaudeBatch,
   processWithClaudeBatchCli,
@@ -48,6 +49,9 @@ import {
 import { resetUnfinishedPages, setPageStatus } from '../lib/page-status';
 import { errorsKeepingReclaimMarkers } from '../lib/reclaim';
 import { createBatches } from '../lib/batch-utils';
+import { jobInterruption, type JobInterruption } from '../lib/job-status';
+import { isShuttingDown, requeueForShutdown } from '../lib/shutdown';
+import { ocrJobDataForResume, type OcrJobResume } from '../lib/job-options';
 import { LLM_MAX_TOKENS, OCR_MODEL, TEXT_MODEL, isRefusalBilled } from '@ai-sedlacek/shared';
 
 /**
@@ -98,6 +102,36 @@ export const JOB_STOPPED_INTERRUPTED_MESSAGE =
  * Dávka přerušená bez jediné uložené stránky zastaví job hned.
  */
 export const MAX_CONSECUTIVE_INTERRUPTED_BATCHES = 2;
+
+/**
+ * Hláška stránky, u které model vrátil překlad v nečitelném formátu (JSON nejde
+ * naparsovat ani po opravě, nebo v něm chybí překlad). Surová odpověď se jako
+ * překlad neukládá.
+ */
+export const TRANSLATION_UNPARSEABLE_MESSAGE =
+  'Model vrátil překlad v nečitelném formátu – překlad se neuložil, zkuste to znovu';
+
+/** Z kolika posledních dokumentů uživatele se odhaduje průměrný výstup na stránku. */
+const AVG_OUTPUT_SAMPLE_SIZE = 200;
+
+/**
+ * Uživatelský prompt OCR s výslovně uvedeným cílovým jazykem. Systémový prompt
+ * říká „přelož do jazyka, kterým píše uživatel“ – samotná česká věta tak pro
+ * `de`/`fr`/`la` vedla k českému překladu za plnou cenu.
+ */
+export function ocrUserPrompt(language: string): string {
+  if (language === 'cs') {
+    return (
+      'Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky ' +
+      '(translationLanguage: "cs").'
+    );
+  }
+  const name = LANGUAGE_NAMES[language] ?? language;
+  return (
+    `Transcribe the text from this manuscript. Write the translation, the context and the glossary in ${name} ` +
+    `(translationLanguage: "${language}").`
+  );
+}
 
 /** Hláška stránky, jejíž výsledek se nepodařilo uložit (surová chyba DB jen do logu). */
 export const RESULT_SAVE_FAILED_MESSAGE =
@@ -156,6 +190,8 @@ export interface ProcessPagesJobData {
    * do EXISTUJÍCÍHO dokumentu (předchozí hodnoty jako verze `ai_regenerate`).
    */
   regenerate?: boolean;
+  /** Navázání po řízeném ukončení workeru – viz `OcrJobResume`. */
+  resume?: OcrJobResume;
 }
 
 export async function processPages(data: ProcessPagesJobData): Promise<void> {
@@ -167,6 +203,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     language,
     mode,
     regenerate = false,
+    resume,
   } = data;
 
   // Load collection name for transaction descriptions
@@ -180,28 +217,43 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
   }
   const collectionLabel = collectionName ? ` [${collectionName}]` : '';
 
-  const errors: string[] = [];
+  // Navázání po řízeném ukončení: jen stránky, které předchozí běh neposlal do
+  // modelu. Stránka, která tehdy selhala až po zaplaceném volání (odmítnutí,
+  // useknutý výstup), se znovu neposílá – stálo by to druhé volání.
+  const resumeSet = resume ? new Set(resume.pageIds) : null;
+  const activePageIds = resumeSet ? rawPageIds.filter((id) => resumeSet.has(id)) : rawPageIds;
+  const resumedDone = rawPageIds.length - activePageIds.length;
+  const errors: string[] = resume ? [...resume.errors] : [];
 
   // ── Sort pages by order ──────────────────────────────
   const pages = await prisma.page.findMany({
-    where: { id: { in: rawPageIds } },
+    where: { id: { in: activePageIds } },
     select: { id: true, order: true },
     orderBy: { order: 'asc' },
   });
   const ordered = pages.filter((p) => p.order !== null).map((p) => p.id);
   const orderedSet = new Set(ordered);
-  const unordered = rawPageIds.filter((id) => !orderedSet.has(id));
+  const unordered = activePageIds.filter((id) => !orderedSet.has(id));
   const pageIds = [...ordered, ...unordered];
 
-  const total = pageIds.length;
-  let completed = 0;
+  const total = rawPageIds.length;
+  let completed = resumedDone;
 
   // ── Prepare pages (skip blank, already-translated, dedup, load images) ──
-  const avgResult = await prisma.document.aggregate({
-    _avg: { outputTokens: true },
-    where: { outputTokens: { not: null } },
+  // Odhad výstupu na stránku z posledních dokumentů uživatele (dřív průměr přes
+  // dokumenty všech uživatelů – průchod celou tabulkou při každém jobu).
+  const recentDocs = await prisma.document.findMany({
+    where: { page: { userId }, outputTokens: { not: null } },
+    orderBy: { createdAt: 'desc' },
+    take: AVG_OUTPUT_SAMPLE_SIZE,
+    select: { outputTokens: true },
   });
-  const avgOutputPerPage = Math.round(avgResult._avg.outputTokens ?? 1500);
+  const avgOutputPerPage =
+    recentDocs.length > 0
+      ? Math.round(
+          recentDocs.reduce((sum, d) => sum + (d.outputTokens ?? 0), 0) / recentDocs.length,
+        )
+      : 1500;
 
   const pagesToProcess: PreparedPage[] = [];
   const skippedCount = {
@@ -215,10 +267,26 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     copyFailed: 0,
   };
   // Nedostatek kreditu u některé stránky → kód chyby jobu pro lokalizovanou hlášku v UI
-  let creditShort = false;
+  let creditShort = resume?.creditShort ?? false;
+
+  /**
+   * Job se má zastavit už v přípravě (zrušení uživatelem, řízené ukončení
+   * workeru): stránky, které nestihl, se vrátí do výchozího stavu; při ukončení
+   * workeru se job vrátí do fronty a po restartu naváže (hotové stránky přeskočí).
+   */
+  const stopPreparation = async (reason: JobInterruption): Promise<void> => {
+    console.log(`[Worker] Job ${jobId} stopped during preparation (${reason})`);
+    await resetUnfinishedPages(pageIds.filter((id) => typeof id === 'string'));
+    if (reason === 'shutdown') await requeueForShutdown(jobId);
+  };
 
   for (let i = 0; i < pageIds.length; i++) {
     const pageId = pageIds[i]!;
+
+    if (isShuttingDown()) {
+      await stopPreparation('shutdown');
+      return;
+    }
 
     // Update progress during preparation
     if (i % 3 === 0 || i === pageIds.length - 1) {
@@ -235,14 +303,20 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
       continue;
     }
 
+    // Jen pole potřebná k rozhodnutí – texty dokumentu (a hlavně `rawResponse`
+    // s výstupem celé dávky) se pro každou stránku nenačítají; zdroj překladu se
+    // dotáhne až ve větvi, která překládá.
     const page = await prisma.page.findUnique({
       where: { id: pageId },
-      include: {
+      select: {
+        status: true,
+        imageUrl: true,
         collection: { select: { id: true, context: true } },
         document: {
-          include: {
-            translations: { select: { language: true, text: true } },
-            glossary: true,
+          select: {
+            id: true,
+            batchId: true,
+            translations: { select: { language: true } },
           },
         },
       },
@@ -290,21 +364,26 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
       }
 
       // Document exists but no translation in target language → translate existing content
-      const sourceTranslation = page.document.translations[0] as
-        | { language: string; text: string }
-        | undefined;
-      if (sourceTranslation) {
+      const source =
+        page.document.translations.length > 0
+          ? await loadTranslationSource(page.document.id)
+          : null;
+      const sourceTranslation = source?.translations[0];
+      if (source && sourceTranslation) {
+        // Placený krok – zrušený job ani ukončovaný worker ho už nespouští
+        const stop = await jobInterruption(jobId);
+        if (stop) {
+          await stopPreparation(stop);
+          return;
+        }
+
         await setPageStatus(pageId, 'processing');
 
         try {
           await translateExistingDocument(
             jobId,
             userId,
-            page.document as {
-              id: string;
-              context: string;
-              glossary: { term: string; definition: string }[];
-            },
+            source,
             sourceTranslation,
             language,
             collectionLabel,
@@ -370,6 +449,14 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
         : null;
 
     if (existingByHash !== null) {
+      // Placený krok (kopie a případný překlad) – zrušený job ani ukončovaný
+      // worker ho už nespouští
+      const stop = await jobInterruption(jobId);
+      if (stop) {
+        await stopPreparation(stop);
+        return;
+      }
+
       // Dedup: kopie existujícího dokumentu místo nového OCR. Účtuje se cena
       // původního zpracování podle jeho modelu, jen z volného kreditu (BIL-1)
       // a v téže transakci jako zápis kopie – když kopie selže, odečet se vrátí
@@ -415,6 +502,9 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
         (t: { language: string }) => t.language === language,
       );
 
+      // Kopie je uložená (stránka bude `done`); nepovedený překlad do cílového
+      // jazyka se poznamená u stránky i v jobu.
+      let translationError: string | null = null;
       if (!hasTargetTranslation) {
         const sourceTranslation = existingByHash.translations[0] as
           | { language: string; text: string }
@@ -440,20 +530,20 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
             if (shortage) {
               creditShort = true;
               errors.push(`Stránka ${pageId}: ${describeCreditShortage(shortage).message}`);
+              translationError = INSUFFICIENT_CREDIT_PAGE_MESSAGE;
             } else {
               console.error(
                 `[Worker] Translation of copied page ${pageId} failed:`,
                 err instanceof Error ? err.message : err,
               );
-              errors.push(
-                `Stránka ${pageId}: ${pageErrorMessage(err, TRANSLATION_FAILED_MESSAGE)}`,
-              );
+              translationError = pageErrorMessage(err, TRANSLATION_FAILED_MESSAGE);
+              errors.push(`Stránka ${pageId}: ${translationError}`);
             }
           }
         }
       }
 
-      await setPageStatus(pageId, 'done');
+      await setPageStatus(pageId, 'done', translationError);
 
       skippedCount.deduped++;
       completed++;
@@ -475,6 +565,15 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     });
   }
 
+  // Zrušení během posledního placeného kroku přípravy: nepokračovat a hlavně
+  // nepřepsat `cancelled` závěrečným zápisem. (Ukončení workeru řeší smyčka
+  // dávek; job bez dávek se prostě dokončí.)
+  const afterPreparation = await jobInterruption(jobId);
+  if (afterPreparation === 'cancelled' || afterPreparation === 'error') {
+    await stopPreparation(afterPreparation);
+    return;
+  }
+
   // Update job progress for skipped pages
   const totalSkipped =
     skippedCount.blank +
@@ -489,12 +588,12 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
   await prisma.processingJob.update({
     where: { id: jobId },
     data: {
-      completedPages: totalSkipped,
+      completedPages: totalSkipped + resumedDone,
       currentStep: `Připraveno ${pagesToProcess.length} stránek ke zpracování (${totalSkipped} přeskočeno)`,
     },
   });
 
-  completed = totalSkipped;
+  completed = totalSkipped + resumedDone;
 
   // If nothing to process, finish early
   if (pagesToProcess.length === 0) {
@@ -558,6 +657,19 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
   };
 
   while (queue.length > 0) {
+    // Řízené ukončení workeru (deploy, restart): rozpracovaná dávka výše doběhla
+    // včetně vyúčtování a uložení; zbylé stránky se vrátí a job jde zpět do
+    // fronty bez značky reclaimu – po restartu naváže, hotové stránky přeskočí.
+    if (isShuttingDown()) {
+      const remaining = queue.flat().map((p) => p.pageId);
+      await resetUnfinishedPages(remaining);
+      await requeueForShutdown(
+        jobId,
+        ocrJobDataForResume(regenerate, { pageIds: remaining, errors, creditShort }),
+      );
+      return;
+    }
+
     let batch = queue.shift()!;
     batchNo++;
 
@@ -566,14 +678,12 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     const previousContext = await getPreviousPageContext(firstPage.collectionId, firstPage.pageId);
 
     // Build user prompt — localized so Claude responds in the target language
-    const transcribePrompt =
-      language === 'en'
-        ? 'Transcribe the text from this manuscript.'
-        : 'Přepiš text z tohoto rukopisu.';
+    // (česky jen pro češtinu; cílový jazyk je v promptu výslovně, viz ocrUserPrompt)
+    const transcribePrompt = ocrUserPrompt(language);
     const contextPrefix =
-      language === 'en'
-        ? 'Context of the work (use for better understanding of the document):'
-        : 'Kontext díla (použij pro lepší porozumění dokumentu):';
+      language === 'cs'
+        ? 'Kontext díla (použij pro lepší porozumění dokumentu):'
+        : 'Context of the work (use for better understanding of the document):';
     let userPrompt = transcribePrompt;
     const batchCollectionContext = firstPage.collectionContext;
     if (batchCollectionContext) {
@@ -724,14 +834,13 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
         sentPages.map((p) => p.pageId),
       );
       const refusedDescription = `OCR dávka ${batchNo} – odmítnuto modelem${collectionLabel}`;
-      await settleCreditHold(
-        hold,
-        withCollection(firstPage.collectionId, [
-          ...refusalCharges(err.usage, refusedReferenceId, refusedDescription),
-          ...declinedAttemptCharges(err.declinedAttempts, refusedDescription, refusedReferenceId),
-        ]),
-      ).catch(async (billingErr: unknown) => {
+      const refusedCharges = withCollection(firstPage.collectionId, [
+        ...refusalCharges(err.usage, refusedReferenceId, refusedDescription),
+        ...declinedAttemptCharges(err.declinedAttempts, refusedDescription, refusedReferenceId),
+      ]);
+      await settleCreditHold(hold, refusedCharges).catch(async (billingErr: unknown) => {
         console.error(`[Worker] Billing of refused batch failed for job ${jobId}:`, billingErr);
+        logUnbilledCharges({ userId, jobId }, refusedCharges, billingErr);
         await releaseCreditHold(hold).catch(() => false);
       });
       for (const p of sentPages) {
@@ -793,23 +902,22 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     // Skutečný odečet za dávku (i s odmítnutými pokusy) se rozpočítá na stránky
     // a uloží k dokumentům (BIL-11); při selhání vyúčtování zůstane neznámý.
     let perPageCharged: number | null = null;
+    const batchCharges = withCollection(firstPage.collectionId, [
+      {
+        referenceId: chargeReferenceId,
+        description: chargeDescription,
+        model,
+        inputTokens,
+        outputTokens,
+      },
+      ...declinedAttemptCharges(declinedAttempts, chargeDescription, chargeReferenceId),
+    ]);
     try {
-      const settle = await settleCreditHold(
-        hold,
-        withCollection(firstPage.collectionId, [
-          {
-            referenceId: chargeReferenceId,
-            description: chargeDescription,
-            model,
-            inputTokens,
-            outputTokens,
-          },
-          ...declinedAttemptCharges(declinedAttempts, chargeDescription, chargeReferenceId),
-        ]),
-      );
+      const settle = await settleCreditHold(hold, batchCharges);
       perPageCharged = Math.round(settledCredits(settle) / sentPages.length);
     } catch (err) {
       console.error(`[Worker] Billing failed for job ${jobId}, batch ${batchNo}:`, err);
+      logUnbilledCharges({ userId, jobId }, batchCharges, err);
       billingFailed = true;
       await releaseCreditHold(hold).catch(() => false);
     }
@@ -1106,6 +1214,67 @@ function declinedAttemptCharges(
 }
 
 /**
+ * Zdroj pro překlad existujícího dokumentu do dalšího jazyka: kontext, glosář
+ * a nejstarší překlad (ten z OCR). Načítá se až pro stránku, která se opravdu
+ * překládá – ne pro každou stránku jobu.
+ */
+async function loadTranslationSource(documentId: string): Promise<{
+  id: string;
+  context: string;
+  glossary: { term: string; definition: string }[];
+  translations: { language: string; text: string }[];
+} | null> {
+  return prisma.document.findUnique({
+    where: { id: documentId },
+    select: {
+      id: true,
+      context: true,
+      glossary: { select: { term: true, definition: true } },
+      translations: {
+        select: { language: true, text: true },
+        orderBy: { createdAt: 'asc' },
+        take: 1,
+      },
+    },
+  });
+}
+
+/**
+ * Naparsuje odpověď modelu s přeloženým dokumentem. Vrací null, když výstup
+ * nejde naparsovat ani tolerantním parserem, není to objekt, nebo v něm chybí
+ * neprázdný `translation`. Kontext a glosář jsou volitelné.
+ */
+export function parseTranslatedDocument(text: string): {
+  translation: string;
+  context: string;
+  glossary: { term: string; definition: string }[];
+} | null {
+  let raw: unknown;
+  try {
+    raw = parseJsonObjectLenient(text);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.translation !== 'string' || obj.translation.trim() === '') return null;
+  const glossary = Array.isArray(obj.glossary)
+    ? (obj.glossary as unknown[]).filter(
+        (g): g is { term: string; definition: string } =>
+          typeof g === 'object' &&
+          g !== null &&
+          typeof (g as { term?: unknown }).term === 'string' &&
+          typeof (g as { definition?: unknown }).definition === 'string',
+      )
+    : [];
+  return {
+    translation: obj.translation,
+    context: typeof obj.context === 'string' ? obj.context : '',
+    glossary,
+  };
+}
+
+/**
  * Translate an existing document's translation, context, and glossary
  * from one language to another using Claude Sonnet.
  */
@@ -1167,7 +1336,6 @@ Return ONLY the JSON object, no markdown fences, no extra text.`;
     {
       model: TEXT_MODEL,
       maxTokens: LLM_MAX_TOKENS.translateDocument,
-      temperature: 0.3,
       messages: [{ role: 'user', content: prompt }],
     },
   );
@@ -1181,27 +1349,17 @@ Return ONLY the JSON object, no markdown fences, no extra text.`;
     );
   }
 
-  const text = response.text;
-
-  let parsed: {
-    translation: string;
-    context: string;
-    glossary: { term: string; definition: string }[];
-  };
-  try {
-    // Strip optional ```json fences and isolate the JSON object before parsing,
-    // so a fenced/decorated response doesn't get stored as the raw translation.
-    const cleaned = text
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/i, '');
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    const jsonText = start !== -1 && end > start ? cleaned.slice(start, end + 1) : cleaned;
-    parsed = JSON.parse(jsonText);
-  } catch {
-    // Fallback: treat the whole response as translation text
-    parsed = { translation: text, context: '', glossary: [] };
+  // Tolerantní parser (```json ploty, okolní text, neescapované uvozovky a nové
+  // řádky). Když neuspěje nebo chybí překlad, NIC se neukládá – dřív se jako
+  // překlad uložila surová odpověď (`{"translation": "…`). Spotřeba je už
+  // vyúčtovaná výše.
+  const parsed = parseTranslatedDocument(response.text);
+  if (!parsed) {
+    console.warn(
+      `[Worker] Unparseable translation output for document ${doc.id} ` +
+        `(${response.text.length} chars, ${response.model}) – not saved`,
+    );
+    throw new JobError('unknown', TRANSLATION_UNPARSEABLE_MESSAGE);
   }
 
   // Save the translated content
@@ -1210,7 +1368,7 @@ Return ONLY the JSON object, no markdown fences, no extra text.`;
     update: {
       text: parsed.translation,
       context: parsed.context || null,
-      glossaryJson: parsed.glossary?.length > 0 ? JSON.stringify(parsed.glossary) : null,
+      glossaryJson: parsed.glossary.length > 0 ? JSON.stringify(parsed.glossary) : null,
       model: response.model,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
@@ -1221,7 +1379,7 @@ Return ONLY the JSON object, no markdown fences, no extra text.`;
       language: targetLanguage,
       text: parsed.translation,
       context: parsed.context || null,
-      glossaryJson: parsed.glossary?.length > 0 ? JSON.stringify(parsed.glossary) : null,
+      glossaryJson: parsed.glossary.length > 0 ? JSON.stringify(parsed.glossary) : null,
       model: response.model,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,

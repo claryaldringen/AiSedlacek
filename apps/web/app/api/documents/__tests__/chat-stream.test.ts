@@ -252,11 +252,11 @@ describe('POST /api/documents/[id]/chat – streaming', () => {
     expect(() => fake.emitText('pozdě')).not.toThrow();
 
     await vi.waitFor(() => expect(mockDeduct).toHaveBeenCalledTimes(1));
-    // Výstup odhadnutý z odeslaného textu (400 znaků / 4), model ze snapshotu.
+    // Výstup odhadnutý z odeslaného textu (400 znaků / 3), model ze snapshotu.
     expect(mockDeduct).toHaveBeenCalledWith(
       'user-1',
       1500,
-      100,
+      134,
       'Chat s dokumentem doc-1 (přerušeno)',
       expect.stringMatching(/^chat:doc-1:/),
       'claude-sonnet-4-6',
@@ -284,6 +284,28 @@ describe('POST /api/documents/[id]/chat – streaming', () => {
       usage: { inputTokens: 1500, outputTokens: 300, model: 'claude-sonnet-4-6' },
       chargedCredits: 2500,
     });
+    expect(mockDeduct).toHaveBeenCalledWith(
+      'user-1',
+      1500,
+      300,
+      'Chat s dokumentem doc-1 (přerušeno)',
+      expect.any(String),
+      'claude-sonnet-4-6',
+    );
+  });
+
+  it('charges usage from the last stream snapshot when the SDK has already cleared currentMessage', async () => {
+    // Stream skončil bez message_stop: SDK snapshot vynuluje, ale výstup vznikl.
+    const res = await chat(post(), ctx);
+    const reader = res.body!.getReader();
+
+    for (const cb of fake.listeners.streamEvent ?? []) {
+      cb({}, { model: 'claude-sonnet-4-6', usage: { input_tokens: 1500, output_tokens: 300 } });
+    }
+    fake.currentMessage = undefined;
+    fake.fail(new Error('stream ended without producing a Message with role=assistant'));
+    await readEvents(reader);
+
     expect(mockDeduct).toHaveBeenCalledWith(
       'user-1',
       1500,
@@ -346,14 +368,21 @@ describe('POST /api/documents/[id]/chat – streaming', () => {
   });
 
   it('calls the model with LLM_MAX_TOKENS.chat (same limit as the reservation)', async () => {
-    const { LLM_MAX_TOKENS } = await import('@ai-sedlacek/shared');
+    const { LLM_MAX_TOKENS, TEXT_EFFORT, TEXT_MODEL } = await import('@ai-sedlacek/shared');
     const res = await chat(post(), ctx);
     fake.finish({ model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } });
     await readEvents(res.body!.getReader());
-    expect(streamParams.at(-1)).toMatchObject({ max_tokens: LLM_MAX_TOKENS.chat });
+    expect(streamParams.at(-1)).toMatchObject({
+      model: TEXT_MODEL,
+      max_tokens: LLM_MAX_TOKENS.chat,
+      output_config: { effort: TEXT_EFFORT },
+    });
+    // Sonnet 5.6 odmítá temperature
+    expect(streamParams.at(-1)).not.toHaveProperty('temperature');
   });
 
   it('reserves the maximum price before calling the model (BIL-1)', async () => {
+    const { LLM_MAX_TOKENS, TEXT_MODEL, reservationCredits } = await import('@ai-sedlacek/shared');
     const res = await chat(post(), ctx);
     fake.finish({ model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } });
     await readEvents(res.body!.getReader());
@@ -364,8 +393,10 @@ describe('POST /api/documents/[id]/chat – streaming', () => {
       userId: 'user-1',
       referenceId: expect.stringMatching(/^chat:doc-1:/),
     });
-    // 8192 výstupních tokenů Sonnetu 4.6 × $15 za 1M × 23 × 2 / 50 Kč za 1M kreditů ≈ 113 050
-    expect(reserve.amount).toBeGreaterThan(113_000);
+    // Rezervace kryje celý limit výstupu, se kterým se model volá
+    expect(reserve.amount).toBeGreaterThanOrEqual(
+      reservationCredits([TEXT_MODEL], 0, LLM_MAX_TOKENS.chat),
+    );
     // Vyúčtování proběhne s klíčem rezervace
     expect(mockDeduct.mock.calls[0]![4]).toBe(reserve.referenceId);
     // Spotřeba chatu se počítá do ceny svazku dokumentu (BIL-11)

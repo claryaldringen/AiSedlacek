@@ -1,25 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
 import { prisma } from '@/lib/infrastructure/db';
-import { getStorage } from '@/lib/adapters/storage';
-import { saveThumbnail } from '@/lib/infrastructure/thumbnails';
 import {
   InvalidImageError,
   invalidImageMessage,
-  isReusableStoredImageUrl,
   validateImage,
   type ValidatedImage,
 } from '@/lib/infrastructure/image-validation';
 import { resolveUserId } from '@/lib/infrastructure/auth-utils';
 import { getOwnedCollection } from '@/lib/infrastructure/authz';
-import { naturalCompare } from '@/lib/infrastructure/natural-sort';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { withSharpLimit } from '@/lib/infrastructure/sharp-limit';
 import { readBodyLimited } from '@/lib/infrastructure/read-body';
+import { getMaxFileSizeMb } from '@/lib/infrastructure/upload-limits';
+import { findDuplicatePage, hashImage, ingestPage } from '@/lib/infrastructure/page-ingest';
 
-// Nečíselná hodnota v env nesmí vypnout limity (NaN > x je vždy false).
-const parsedMaxSize = Number.parseInt(process.env['MAX_FILE_SIZE_MB'] ?? '', 10);
-const MAX_SIZE_MB = Number.isFinite(parsedMaxSize) && parsedMaxSize > 0 ? parsedMaxSize : 20;
+const MAX_SIZE_MB = getMaxFileSizeMb();
 // UI (ImportDialog) i CLI (`ais upload`) posílají po jednom souboru – víc souborů
 // v jednom requestu jen zvětšuje, kolik paměti jeden request zabere.
 const MAX_FILES_PER_REQUEST = 1;
@@ -67,7 +62,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: t('noFile') }, { status: 400 });
   }
 
-  const storage = getStorage();
   const created = [];
   const errors: { filename: string; error: string }[] = [];
 
@@ -99,10 +93,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         continue;
       }
 
-      const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+      const hash = hashImage(buffer);
 
-      // Check for duplicate by hash (scoped to user)
-      const existing = await prisma.page.findFirst({ where: { hash, userId } });
+      // Duplicita podle hashe jen v rámci uživatele; archivované stránky se nepočítají.
+      const existing = await findDuplicatePage(userId, hash);
       if (existing) {
         // If assigning to a collection and existing page isn't in one, update it
         if (resolvedCollectionId && !existing.collectionId) {
@@ -115,61 +109,22 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         continue;
       }
 
-      // Cross-user dedup: reuse storage file if any user already uploaded this hash,
-      // but only if it is stored under an image extension (files stored before
-      // content validation may carry the client's extension, e.g. .html).
-      const existingGlobal = await prisma.page.findFirst({
-        where: { hash },
-        select: { imageUrl: true },
-      });
-
-      const imageUrl =
-        existingGlobal && isReusableStoredImageUrl(existingGlobal.imageUrl)
-          ? existingGlobal.imageUrl
-          : (await storage.upload(buffer, image.extension)).url;
-      const thumbnailUrl = await saveThumbnail(image.thumbnail);
-
-      // Detect blank pages (parchment without writing)
-      const { isBlankPage } = await import('@/lib/infrastructure/blank-detection');
-      const detectedBlank = await withSharpLimit(() => isBlankPage(buffer));
-
-      const page = await prisma.page.create({
-        data: {
-          userId,
-          filename,
-          hash,
-          imageUrl,
-          thumbnailUrl,
-          collectionId: resolvedCollectionId,
-          status: detectedBlank ? 'blank' : 'pending',
-          mimeType: image.mimeType,
-          fileSize: buffer.length,
-          width: image.width,
-          height: image.height,
-        },
+      // Soubor, náhled, detekce prázdné stránky, `order` na konec svazku;
+      // při chybě po sobě zapsané soubory uklidí.
+      const page = await ingestPage({
+        userId,
+        collectionId: resolvedCollectionId,
+        buffer,
+        image,
+        hash,
+        filename,
       });
 
       created.push(page);
     } catch (err) {
-      const message = err instanceof Error ? err.message : t('serverError');
-      errors.push({ filename, error: message });
-    }
-  }
-
-  // Auto-set order for created pages using natural sort by filename
-  if (created.length > 0 && resolvedCollectionId) {
-    const maxOrderResult = await prisma.page.aggregate({
-      where: { collectionId: resolvedCollectionId, id: { notIn: created.map((p) => p.id) } },
-      _max: { order: true },
-    });
-    const startOrder = (maxOrderResult._max.order ?? -1) + 1;
-
-    const sorted = [...created].sort((a, b) => naturalCompare(a.filename, b.filename));
-    for (let i = 0; i < sorted.length; i++) {
-      await prisma.page.update({
-        where: { id: sorted[i]!.id },
-        data: { order: startOrder + i },
-      });
+      // Detail (cesty na disku, chyby Prismy) jen do logu, ne klientovi.
+      console.error('[pages/upload] Upload selhal:', err);
+      errors.push({ filename, error: t('serverError') });
     }
   }
 

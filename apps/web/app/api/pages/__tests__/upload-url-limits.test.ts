@@ -33,6 +33,7 @@ const mockStorageRead = vi.fn();
 vi.mock('@/lib/adapters/storage', () => ({
   getStorage: () => ({
     upload: vi.fn().mockResolvedValue({ url: '/uploads/stored.png' }),
+    delete: vi.fn(),
     read: (...args: unknown[]) => mockStorageRead(...args),
   }),
   storageKeyFromImageUrl: (url: string) => url,
@@ -43,6 +44,7 @@ vi.mock('@/lib/infrastructure/thumbnails', () => ({
 
 const mockSafeFetch = vi.fn();
 vi.mock('@/lib/infrastructure/safe-fetch', () => ({
+  UnsafeUrlError: class UnsafeUrlError extends Error {},
   safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
   readBodyWithLimit: async (res: Response) => Buffer.from(await res.arrayBuffer()),
 }));
@@ -141,8 +143,10 @@ describe('POST /api/pages/upload-url – limits', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).pages).toHaveLength(1);
-    expect(mockWithSharpLimit).toHaveBeenCalledTimes(1);
+    // validace obrázku + detekce prázdné stránky
+    expect(mockWithSharpLimit).toHaveBeenCalledTimes(2);
     expect(mockValidateImage).toHaveBeenCalledTimes(1);
+    expect(mockIsBlankPage).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -162,5 +166,24 @@ describe('POST /api/pages/detect-blank – sharp semaphore', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ results: [{ pageId: 'page-1', blank: true }] });
     expect(mockWithSharpLimit).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects more than 1000 pageIds with 400 before reading any file', async () => {
+    const pageIds = Array.from({ length: 1001 }, (_, i) => `page-${i}`);
+
+    const res = await detectBlank(jsonRequest('/api/pages/detect-blank', { pageIds }));
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe(cs.api.tooManyPageIds.replace('{max}', '1000'));
+    expect(mockPageFindMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-string pageIds with 400', async () => {
+    const res = await detectBlank(
+      jsonRequest('/api/pages/detect-blank', { pageIds: ['page-1', { not: 'x' }] }),
+    );
+
+    expect(res.status).toBe(400);
+    expect(mockPageFindMany).not.toHaveBeenCalled();
   });
 });

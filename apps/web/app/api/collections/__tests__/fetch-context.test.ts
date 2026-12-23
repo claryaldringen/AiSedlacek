@@ -56,7 +56,7 @@ vi.mock('@anthropic-ai/sdk', async (importOriginal) => {
 });
 
 import { POST } from '@/app/api/collections/[id]/fetch-context/route';
-import { LLM_MAX_TOKENS, TEXT_MODEL, reservationCredits } from '@ai-sedlacek/shared';
+import { LLM_MAX_TOKENS, TEXT_EFFORT, TEXT_MODEL, reservationCredits } from '@ai-sedlacek/shared';
 
 // ── Helpers ──────────────────────────────────────────────
 
@@ -96,6 +96,17 @@ describe('POST /api/collections/[id]/fetch-context', () => {
         return { result, billing: { ok: true } };
       },
     );
+  });
+
+  it('reports a blocked URL without the resolved address and calls no model', async () => {
+    const res = await POST(makeRequest({ url: 'http://169.254.169.254/latest/meta-data' }), ctx);
+
+    expect(res.status).toBe(422);
+    const { error } = await res.json();
+    expect(error).not.toContain('169.254');
+    expect(error).not.toContain('blocked');
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockCollectionUpdate).not.toHaveBeenCalled();
   });
 
   it('keeps the existing context when the model output was truncated', async () => {
@@ -144,6 +155,14 @@ describe('POST /api/collections/[id]/fetch-context', () => {
         data: expect.objectContaining({ context: '# Kontext\n\nKompletní text' }),
       }),
     );
+    // Tvar požadavku pro Sonnet 5.6: bez temperature, explicitní effort
+    const params = mockCreate.mock.calls[0]![0];
+    expect(params).not.toHaveProperty('temperature');
+    expect(params).toMatchObject({
+      model: TEXT_MODEL,
+      max_tokens: LLM_MAX_TOKENS.fetchContext,
+      output_config: { effort: TEXT_EFFORT },
+    });
   });
 
   // Druhé volání (metadata z uloženého kontextu, na pozadí) – také s rezervací

@@ -10,19 +10,21 @@ import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
 import { withSharpLimit } from '@/lib/infrastructure/sharp-limit';
 import {
   LLM_MAX_TOKENS,
   MAX_IMAGE_INPUT_TOKENS,
   TEXT_MODEL,
+  TEXT_EFFORT,
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-/** Odhad výstupních tokenů z textu přerušené odpovědi (stejně jako worker). */
-const CHARS_PER_TOKEN = 4;
+/** Odhad výstupních tokenů z textu přerušené odpovědi (stejně jako textová volání workeru). */
+const CHARS_PER_TOKEN = 3;
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -59,6 +61,10 @@ Tyto bloky vlož do své odpovědi na místě, kde je přirozené. Můžeš komb
 Pokud uživatel žádá jen informaci (ne opravu), odpověz normálně bez update bloků.
 Odpovídej v jazyce, kterým píše uživatel.`;
 
+// 100 000 znaků konverzace (MAX_TOTAL_CHARS) je v UTF-8 nejvýš ~400 kB; 1 MiB
+// nechává rezervu na JSON a escapování.
+const MAX_BODY_BYTES = 1024 * 1024;
+
 export async function POST(request: NextRequest, { params }: RouteContext): Promise<Response> {
   const t = await getApiTranslations(request, 'api');
 
@@ -68,12 +74,11 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   const { id } = await params;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: t('invalidJson') }, { status: 400 });
-  }
+  // Tělo se stropem – limit znaků níže se dřív kontroloval až po načtení
+  // libovolně velkého JSON do paměti.
+  const parsedBody = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!parsedBody.ok) return bodyErrorResponse(parsedBody.error, t);
+  const body = parsedBody.value;
 
   const { messages } = (body as { messages?: ChatMessage[] }) ?? {};
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -260,17 +265,23 @@ ${glossaryText}`;
       };
 
       let streamedChars = 0;
+      let lastSnapshot: Anthropic.Message | undefined;
       try {
         const messageStream = client.messages.stream({
           model: TEXT_MODEL,
           // Stejný limit, se kterým počítá rezervace (LLM_MAX_TOKENS.chat)
           max_tokens: LLM_MAX_TOKENS.chat,
-          temperature: 0.7,
+          output_config: { effort: TEXT_EFFORT },
           system: SYSTEM_PROMPT,
           messages: claudeMessages,
         });
         anthropicStream = messageStream;
 
+        // Poslední snapshot zprávy: když stream skončí bez `message_stop`, SDK
+        // `currentMessage` vynuluje a spotřeba by se neúčtovala (stejně to řeší OCR).
+        messageStream.on('streamEvent', (_event, snapshot) => {
+          lastSnapshot = snapshot;
+        });
         messageStream.on('text', (text) => {
           streamedChars += text.length;
           send({ type: 'text', text });
@@ -295,16 +306,19 @@ ${glossaryText}`;
         // Přerušená odpověď (klient zavřel spojení, chyba API uprostřed streamu) už
         // stála peníze – naúčtujeme spotřebu, která vznikla. Vstup a model známe
         // z message_start (snapshot `currentMessage`), výstup z posledního
-        // message_delta; dokud nepřišel, odhadneme ho z odeslaného textu (4 znaky
-        // na token – spíš podhodnocuje, uživatel nezaplatí víc, než spotřeboval).
+        // message_delta; dokud nepřišel, odhadneme ho z odeslaného textu (3 znaky
+        // na token – tokenizer Sonnet 5.6). Známá mezera: thinking přerušené
+        // odpovědi se z proudu změřit nedá (počet tokenů přijde až v message_delta)
+        // a neúčtuje se – uživatel nezaplatí víc, než prokazatelně spotřeboval.
         // Bez snapshotu (chyba před message_start) žádná spotřeba nevznikla.
-        const partial = anthropicStream?.currentMessage;
+        const partial = anthropicStream?.currentMessage ?? lastSnapshot;
         // Částečná spotřeba, kterou se podařilo vyúčtovat – klient ji přičte k ceně
         let partialCharge: Record<string, unknown> = {};
         if (partial && !charged) {
-          const outputTokens = Math.max(
-            partial.usage.output_tokens,
-            Math.ceil(streamedChars / CHARS_PER_TOKEN),
+          // Nejvýš limit volání – víc model vygenerovat nemohl
+          const outputTokens = Math.min(
+            LLM_MAX_TOKENS.chat,
+            Math.max(partial.usage.output_tokens, Math.ceil(streamedChars / CHARS_PER_TOKEN)),
           );
           console.warn(
             `[Chat] Odpověď přerušena (${closed ? 'klient zavřel spojení' : 'chyba'}) – ` +

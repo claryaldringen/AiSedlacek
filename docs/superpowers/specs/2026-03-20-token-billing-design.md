@@ -1,3 +1,5 @@
+> **Historický dokument** – popisuje stav/plán z doby vzniku, neodpovídá nutně aktuálnímu kódu.
+
 # Token Billing System – Design Spec
 
 ## Přehled

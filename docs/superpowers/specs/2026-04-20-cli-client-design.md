@@ -1,3 +1,5 @@
+> **Historický dokument** – popisuje stav/plán z doby vzniku, neodpovídá nutně aktuálnímu kódu.
+
 # CLI klient (`ais`) — Design Spec
 
 **Datum:** 2026-04-20

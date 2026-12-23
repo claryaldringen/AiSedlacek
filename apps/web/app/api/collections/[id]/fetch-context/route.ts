@@ -6,11 +6,12 @@ import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { InsufficientCreditError, checkBalance, runBilledCall } from '@/lib/infrastructure/billing';
 import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
-import { safeFetch, readBodyWithLimit } from '@/lib/infrastructure/safe-fetch';
+import { safeFetch, readBodyWithLimit, UnsafeUrlError } from '@/lib/infrastructure/safe-fetch';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
+  TEXT_EFFORT,
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
@@ -68,7 +69,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         signal: AbortSignal.timeout(30000),
       });
       if (!res.ok) {
-        return NextResponse.json({ error: `Server vrátil ${res.status}` }, { status: 422 });
+        return NextResponse.json(
+          { error: t('remoteServerStatus', { status: res.status }) },
+          { status: 422 },
+        );
       }
       const html = (await readBodyWithLimit(res, MAX_FETCH_BYTES)).toString('utf8');
       newContent = html
@@ -81,8 +85,13 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         newContent = newContent.slice(0, 30000) + '…';
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Nepodařilo se stáhnout';
-      return NextResponse.json({ error: `Stahování selhalo: ${message}` }, { status: 422 });
+      // Chyba safeFetch nese přeloženou IP („blocked address: 10.0.0.5“) nebo
+      // síťový detail – klientovi by sloužila jako orákulum interního DNS.
+      if (err instanceof UnsafeUrlError) {
+        return NextResponse.json({ error: t('urlNotAllowed') }, { status: 422 });
+      }
+      console.error('[fetch-context] Stahování selhalo:', err);
+      return NextResponse.json({ error: t('downloadFailed') }, { status: 422 });
     }
     if (newContent.length < 50) {
       return NextResponse.json({ error: 'Stránka neobsahuje dostatek textu' }, { status: 422 });
@@ -174,6 +183,7 @@ ${newContent}`;
             // Sloučení dlouhého kontextu s textem z URL se do 4096 tokenů nevešlo
             // a useknutý výsledek přepsal původní kontext.
             max_tokens: LLM_MAX_TOKENS.fetchContext,
+            output_config: { effort: TEXT_EFFORT },
             messages: [{ role: 'user', content: prompt }],
           }),
         (r) => [
@@ -280,6 +290,7 @@ ${context}`;
         client.messages.create({
           model: TEXT_MODEL,
           max_tokens: LLM_MAX_TOKENS.contextMetadata,
+          output_config: { effort: TEXT_EFFORT },
           messages: [{ role: 'user', content: prompt }],
         }),
       (r) => [
@@ -294,7 +305,10 @@ ${context}`;
       ],
     );
 
-    const text = metaResponse.content[0]?.type === 'text' ? metaResponse.content[0].text : '';
+    // Odpověď může začínat bloky `thinking` – text jen z bloků typu `text`
+    const text = metaResponse.content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join('');
     if (!text) return;
 
     // Strip optional ```json code fences before parsing (LLM sometimes adds them).

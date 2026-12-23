@@ -1,30 +1,59 @@
 import { getLocale, getTranslations } from 'next-intl/server';
 import { Link } from '@/i18n/navigation';
 import { redirect } from 'next/navigation';
+import { unstable_cache } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/infrastructure/db';
 import HeroCarousel from '@/components/HeroCarousel';
 import AnimatedCounter from '@/components/AnimatedCounter';
 import LocaleSwitcher from '@/components/LocaleSwitcher';
-import { getPublicCollectionCards, type PublicCollectionCard } from '@/lib/public-collections';
+import {
+  getPublicCollectionCards,
+  PUBLIC_COLLECTIONS_TAG,
+  type PublicCollectionCard,
+} from '@/lib/public-collections';
+import { getBaseUrl } from '@/lib/base-url';
 
-async function getStats(): Promise<{
+interface LandingStats {
   pages: number;
   documents: number;
   collections: number;
   languages: number;
-}> {
-  try {
+}
+
+// Úvodní stránka je veřejná a kvůli `auth()` (přesměrování přihlášených) dynamická,
+// takže `revalidate` stránky nejde použít – dotazy se proto drží v datové cache.
+// Statistiky ani ukázky se nemění po sekundách; bez cache je počítala každá
+// anonymní návštěva (i robot).
+const LANDING_CACHE_SECONDS = 300;
+
+const getCachedStats = unstable_cache(
+  async (): Promise<LandingStats> => {
     const [pages, documents, collections, langs] = await Promise.all([
       prisma.page.count(),
       prisma.document.count(),
       prisma.collection.count(),
-      prisma.document.findMany({
-        select: { detectedLanguage: true },
-        distinct: ['detectedLanguage'],
-      }),
+      // Počet jazyků agregací v DB – `findMany({ distinct })` Prisma řeší v paměti
+      // nad jazykem každého dokumentu.
+      prisma.document.groupBy({ by: ['detectedLanguage'] }),
     ]);
     return { pages, documents, collections, languages: langs.length };
+  },
+  ['landing-stats'],
+  { revalidate: LANDING_CACHE_SECONDS },
+);
+
+const getCachedPublicCollections = unstable_cache(
+  (locale: string): Promise<PublicCollectionCard[]> => getPublicCollectionCards(locale),
+  ['landing-public-collections'],
+  // Tag ruší PATCH svazku při změně sdílení – zrušené zveřejnění zmizí hned
+  { revalidate: LANDING_CACHE_SECONDS, tags: [PUBLIC_COLLECTIONS_TAG] },
+);
+
+// Chyba DB se necachuje (funkce vyhodí) – stránka se vykreslí s nulami/bez ukázek.
+async function getStats(): Promise<LandingStats> {
+  try {
+    return await getCachedStats();
   } catch (e) {
     console.error('getStats error:', e);
     return { pages: 0, documents: 0, collections: 0, languages: 0 };
@@ -33,7 +62,7 @@ async function getStats(): Promise<{
 
 async function getPublicCollections(locale: string): Promise<PublicCollectionCard[]> {
   try {
-    return await getPublicCollectionCards(locale);
+    return await getCachedPublicCollections(locale);
   } catch (e) {
     console.error('getPublicCollections error:', e);
     return [];
@@ -45,6 +74,7 @@ export default async function LandingPage(): Promise<React.ReactElement> {
   if (session?.user) redirect('/workspace');
 
   const t = await getTranslations('landing');
+  const tm = await getTranslations('metadata');
 
   const locale = await getLocale();
   const [stats, collections] = await Promise.all([getStats(), getPublicCollections(locale)]);
@@ -53,8 +83,9 @@ export default async function LandingPage(): Promise<React.ReactElement> {
     '@context': 'https://schema.org',
     '@type': 'WebApplication',
     name: 'AiSedlacek',
-    description: 'Čtečka starých textů — přepis a překlad historických rukopisů pomocí AI',
-    url: 'https://aisedlacek.cz',
+    description: tm('description'),
+    url: `${getBaseUrl()}/${locale}`,
+    inLanguage: locale,
     applicationCategory: 'UtilityApplication',
     operatingSystem: 'Web',
     creator: {
@@ -67,7 +98,8 @@ export default async function LandingPage(): Promise<React.ReactElement> {
     <div className="min-h-screen bg-[#f0e6d0]">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        // `<` escapované, aby text nemohl ukončit <script> (texty jdou z překladů).
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
       />
       {/* Header */}
       <header className="absolute left-0 right-0 top-0 z-10 bg-[#2c1810]/60 backdrop-blur-sm">

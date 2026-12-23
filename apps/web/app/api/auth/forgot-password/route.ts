@@ -35,8 +35,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   // Always return success to prevent email enumeration
   const successMessage = t('forgotPasswordSuccess');
 
-  // Delete any existing tokens for this email
-  await prisma.passwordResetToken.deleteMany({ where: { email } });
+  // Limit na adresáta (klíč je hash – e-mail volí klient): bez něj šlo cizí
+  // schránku zahltit a opakovaným voláním zneplatnit právě doručený odkaz.
+  // Odpověď je stejná jako úspěch, aby limit neprozrazoval existenci účtu.
+  const emailKey = crypto.createHash('sha256').update(email).digest('base64url');
+  if (!rateLimit(`forgot:email:${emailKey}`, 3, 60 * 60 * 1000).ok) {
+    return NextResponse.json({ message: successMessage });
+  }
 
   // Check if user exists and has a password (not OAuth-only)
   const user = await prisma.user.findUnique({
@@ -52,6 +57,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const token = crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
 
+  // Starší odkazy přestávají platit až s vydáním nového.
+  await prisma.passwordResetToken.deleteMany({ where: { email } });
   await prisma.passwordResetToken.create({
     data: {
       email,
@@ -63,7 +70,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const baseUrl = process.env.NEXTAUTH_URL ?? 'http://localhost:3003';
   const resetUrl = `${baseUrl}/reset-password?token=${token}`;
 
-  await (await getEmailProvider()).sendPasswordReset(email, resetUrl, locale);
+  // Bez čekání na poskytovatele e-mailu: doba odpovědi ani jeho výpadek
+  // nesmí prozradit, že účet existuje.
+  void getEmailProvider()
+    .then((provider) => provider.sendPasswordReset(email, resetUrl, locale))
+    .catch((err: unknown) => console.error('[forgot-password] Failed to send email:', err));
 
   return NextResponse.json({ message: successMessage });
 }

@@ -195,3 +195,39 @@ describe('assertSafeUrl', () => {
     expect(u.protocol).toBe('https:');
   });
 });
+
+describe('pinnedFetch – spojení jen na ověřenou adresu (DNS rebinding)', () => {
+  it('se připojí na zadanou IP, i když jméno z URL nejde přeložit, a pošle původní Host', async () => {
+    const http = await import('node:http');
+    const zlib = await import('node:zlib');
+    const { pinnedFetch } = await import('../safe-fetch');
+    const seenHosts: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenHosts.push(req.headers.host ?? '');
+      if (req.url === '/redirect') {
+        res.writeHead(302, { location: '/gzip' }).end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
+      res.end(zlib.gzipSync('ahoj'));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      const pinned = [{ address: '127.0.0.1', family: 4 as const }];
+      const res = await pinnedFetch(new URL(`http://rebind.invalid:${port}/gzip`), pinned, {
+        headers: { 'User-Agent': 'test' },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('ahoj');
+      expect(seenHosts[0]).toBe(`rebind.invalid:${port}`);
+
+      // Přesměrování se nenásleduje – cíl musí znovu projít kontrolou v safeFetch.
+      const redirect = await pinnedFetch(new URL(`http://rebind.invalid:${port}/redirect`), pinned);
+      expect(redirect.status).toBe(302);
+      expect(redirect.headers.get('location')).toBe('/gzip');
+    } finally {
+      server.close();
+    }
+  });
+});

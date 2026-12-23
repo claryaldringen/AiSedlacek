@@ -13,7 +13,6 @@ const api = vi.hoisted(() => ({
   patchJson: vi.fn(),
   delete: vi.fn(),
   postFormData: vi.fn(),
-  getRaw: vi.fn(),
 }));
 
 vi.mock('../lib/require-auth.js', () => ({
@@ -83,6 +82,16 @@ afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   process.exitCode = undefined;
+});
+
+describe('ais push – stránka mimo workspace', () => {
+  it('reports an explicitly given page that is not in the workspace and exits non-zero', async () => {
+    await run(pushCommand, ['neexistuje']);
+
+    expect(api.patchJson).not.toHaveBeenCalled();
+    expect(errors.join('\n')).toContain('neexistuje: stránka není v lokálním workspace');
+    expect(process.exitCode).toBe(1);
+  });
 });
 
 describe('ais pull', () => {

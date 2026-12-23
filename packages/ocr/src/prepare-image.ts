@@ -36,7 +36,13 @@ export async function prepareImage(
   image: Buffer,
   options: { limitInputPixels?: number } = {},
 ): Promise<{ buffer: Buffer; mediaType: ImageMediaType }> {
-  const sharpOptions = { limitInputPixels: options.limitInputPixels ?? MAX_INPUT_PIXELS };
+  // `failOn: 'error'` jako při uploadu (sharpForUntrustedInput ve webu): výchozí
+  // 'warning' by odmítl sken s pouhým varováním dekodéru, který upload přijal –
+  // stránka by šla nahrát, ale OCR by na ní vždy selhalo.
+  const sharpOptions = {
+    limitInputPixels: options.limitInputPixels ?? MAX_INPUT_PIXELS,
+    failOn: 'error' as const,
+  };
 
   let metadata: Metadata;
   try {

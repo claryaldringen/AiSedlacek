@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 /**
  * Předání API tokenu pro `ais login` bez tokenu v URL (CLI ≥ 0.3.0).
  *
@@ -9,7 +10,7 @@
  */
 import * as crypto from 'node:crypto';
 import { prisma } from './db';
-import { hashToken } from './api-auth';
+import { pruneApiTokens, hashToken } from './api-auth';
 
 /** Platnost autorizačního kódu – CLI ho vyměňuje hned po callbacku. */
 export const CLI_CODE_TTL_MS = 5 * 60 * 1000;
@@ -32,12 +33,16 @@ export function codeChallengeFor(verifier: string): string {
 }
 
 /** Vydá jednorázový kód pro přihlášeného uživatele (uloží se jen jeho hash). */
-export async function issueCliAuthCode(userId: string, codeChallenge: string): Promise<string> {
+export async function issueCliAuthCode(
+  userId: string,
+  codeChallenge: string,
+  db: Pick<Prisma.TransactionClient, 'cliAuthCode'> = prisma,
+): Promise<string> {
   const now = new Date();
   // Úklid prošlých kódů (tabulka jinak roste s každým přihlášením)
-  await prisma.cliAuthCode.deleteMany({ where: { expiresAt: { lt: now } } });
+  await db.cliAuthCode.deleteMany({ where: { expiresAt: { lt: now } } });
   const code = crypto.randomBytes(32).toString('hex');
-  await prisma.cliAuthCode.create({
+  await db.cliAuthCode.create({
     data: {
       codeHash: hashToken(code),
       userId,
@@ -67,16 +72,26 @@ export async function exchangeCliAuthCode(
   const actual = Buffer.from(codeChallengeFor(codeVerifier));
   if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) return null;
 
-  return prisma.$transaction(async (tx) => {
+  const issued = await prisma.$transaction(async (tx) => {
     const { count } = await tx.cliAuthCode.updateMany({
       where: { id: record.id, usedAt: null, expiresAt: { gt: now } },
       data: { usedAt: now },
     });
     if (count === 0) return null;
+    // Kód vydaný před změnou hesla (reset, propojení OAuth) neplatí – jinak by
+    // si ho útočník s tehdejší session schoval a token si vyzvedl až po resetu.
+    const owner = await tx.user.findUnique({
+      where: { id: record.userId },
+      select: { passwordChangedAt: true },
+    });
+    if (!owner) return null;
+    if (owner.passwordChangedAt && owner.passwordChangedAt >= record.createdAt) return null;
     const token = crypto.randomBytes(32).toString('hex');
     await tx.apiToken.create({
       data: { userId: record.userId, tokenHash: hashToken(token), name: 'CLI' },
     });
     return token;
   });
+  if (issued) await pruneApiTokens(record.userId).catch(() => undefined);
+  return issued;
 }

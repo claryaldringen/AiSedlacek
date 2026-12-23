@@ -1,10 +1,12 @@
 'use client';
 
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { memo, useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useTranslations } from 'next-intl';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
+import { notifyCreditsChanged } from '@/lib/credits-events';
 import {
   INCOMPLETE_CHAT_USAGE,
   chatUsageFromEvent,
@@ -284,10 +286,12 @@ export function DocumentChat({
     } finally {
       // Server spotřebu přerušené odpovědi naúčtoval, ale její výši neznáme
       if (streamStarted && !finalEventSeen) reportUsage(INCOMPLETE_CHAT_USAGE);
+      // Odpověď (i přerušená) odečetla kredit – postranní panel si načte zůstatek.
+      if (streamStarted) notifyCreditsChanged();
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [input, messages, documentId, streaming]);
+  }, [input, messages, documentId, streaming, t]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -310,6 +314,14 @@ export function DocumentChat({
     [onApplyUpdate, appliedUpdates],
   );
 
+  // Stabilní identita, dokud se texty nezmění – rodič předává při každém renderu
+  // nový objekt, což by zrušilo memoizaci bublin.
+  const { transcription, translation, context } = currentFields;
+  const stableFields = useMemo(
+    () => ({ transcription, translation, context }),
+    [transcription, translation, context],
+  );
+
   return (
     <div className="flex h-full flex-col">
       {/* Messages */}
@@ -330,7 +342,7 @@ export function DocumentChat({
               msgIndex={msgIndex}
               appliedUpdates={appliedUpdates}
               onApplyUpdate={handleApplyUpdate}
-              currentFields={currentFields}
+              currentFields={stableFields}
               streaming={streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
             />
           ))}
@@ -394,7 +406,86 @@ export function DocumentChat({
   );
 }
 
-function MessageBubble({
+/** Část odpovědi jako markdown – memo, ať se při streamování neparsují starší části. */
+const MarkdownPart = memo(function MarkdownPart({ text }: { text: string }): React.JSX.Element {
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
+/**
+ * Navržená úprava s porovnáním proti aktuálnímu textu. Diff (LCS, až statisíce
+ * kroků) se počítá jen při změně textů – ne při každém renderu bubliny, tedy
+ * ne s každým přijatým kouskem streamované odpovědi.
+ */
+const ProposedUpdateCard = memo(function ProposedUpdateCard({
+  field,
+  fieldLabel,
+  content,
+  original,
+  isApplied,
+  onApply,
+}: {
+  field: string;
+  fieldLabel: string;
+  content: string;
+  original: string;
+  isApplied: boolean;
+  onApply: (field: string, content: string) => void;
+}): React.JSX.Element {
+  const t = useTranslations('documentChat');
+  const diff = useMemo(
+    () => (original ? computeWordDiff(original, content) : null),
+    [original, content],
+  );
+  const hasChanges = diff ? diff.some((s) => s.type !== 'equal') : true;
+
+  return (
+    <div
+      className={`rounded-lg border p-3 ${isApplied ? 'border-green-200 bg-green-50' : 'border-blue-200 bg-blue-50'}`}
+    >
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-xs font-semibold text-stone-500">
+          {t('suggestedEdit', { field: fieldLabel })}
+        </span>
+        <button
+          onClick={() => onApply(field, content)}
+          disabled={isApplied}
+          className={`rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+            isApplied ? 'bg-green-100 text-green-700' : 'bg-blue-600 text-white hover:bg-blue-700'
+          }`}
+        >
+          {isApplied ? t('applied') : t('apply')}
+        </button>
+      </div>
+      {diff && hasChanges ? (
+        <div className="max-h-80 overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed">
+          {diff.map((seg, si) =>
+            seg.type === 'equal' ? (
+              <span key={si}>{seg.text}</span>
+            ) : seg.type === 'added' ? (
+              <span key={si} className="bg-green-200 text-green-900">
+                {seg.text}
+              </span>
+            ) : (
+              <span key={si} className="bg-red-200 text-red-800 line-through">
+                {seg.text}
+              </span>
+            ),
+          )}
+        </div>
+      ) : (
+        <div className="prose prose-sm prose-stone max-w-none text-sm">
+          <MarkdownPart text={content} />
+        </div>
+      )}
+    </div>
+  );
+});
+
+const MessageBubble = memo(function MessageBubble({
   message,
   msgIndex,
   appliedUpdates,
@@ -415,6 +506,11 @@ function MessageBubble({
     translation: t('contextTranslation'),
     context: t('contextContext'),
   };
+  const { parts, updates } = useMemo(() => {
+    const parsed = parseUpdates(message.content);
+    return { parts: parsed.cleanText.split(/(%%UPDATE_\d+%%)/), updates: parsed.updates };
+  }, [message.content]);
+
   const isUser = message.role === 'user';
 
   if (isUser) {
@@ -427,9 +523,6 @@ function MessageBubble({
     );
   }
 
-  const { cleanText, updates } = parseUpdates(message.content);
-  const parts = cleanText.split(/(%%UPDATE_\d+%%)/);
-
   return (
     <div className="flex justify-start">
       <div className="max-w-[85%] space-y-2">
@@ -439,55 +532,16 @@ function MessageBubble({
             const updateIdx = parseInt(updateMatch[1]!, 10);
             const update = updates[updateIdx];
             if (!update) return null;
-            const key = `${msgIndex}-${updateIdx}`;
-            const isApplied = appliedUpdates.has(key);
-            const original = currentFields[update.field] ?? '';
-            const diff = original ? computeWordDiff(original, update.content) : null;
-            const hasChanges = diff ? diff.some((s) => s.type !== 'equal') : true;
-
             return (
-              <div
+              <ProposedUpdateCard
                 key={i}
-                className={`rounded-lg border p-3 ${isApplied ? 'border-green-200 bg-green-50' : 'border-blue-200 bg-blue-50'}`}
-              >
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-stone-500">
-                    {t('suggestedEdit', { field: fieldLabels[update.field] ?? update.field })}
-                  </span>
-                  <button
-                    onClick={() => onApplyUpdate(msgIndex, updateIdx, update.field, update.content)}
-                    disabled={isApplied}
-                    className={`rounded px-2 py-0.5 text-xs font-medium transition-colors ${
-                      isApplied
-                        ? 'bg-green-100 text-green-700'
-                        : 'bg-blue-600 text-white hover:bg-blue-700'
-                    }`}
-                  >
-                    {isApplied ? t('applied') : t('apply')}
-                  </button>
-                </div>
-                {diff && hasChanges ? (
-                  <div className="max-h-80 overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed">
-                    {diff.map((seg, si) =>
-                      seg.type === 'equal' ? (
-                        <span key={si}>{seg.text}</span>
-                      ) : seg.type === 'added' ? (
-                        <span key={si} className="bg-green-200 text-green-900">
-                          {seg.text}
-                        </span>
-                      ) : (
-                        <span key={si} className="bg-red-200 text-red-800 line-through">
-                          {seg.text}
-                        </span>
-                      ),
-                    )}
-                  </div>
-                ) : (
-                  <div className="prose prose-sm prose-stone max-w-none text-sm">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{update.content}</ReactMarkdown>
-                  </div>
-                )}
-              </div>
+                field={update.field}
+                fieldLabel={fieldLabels[update.field] ?? update.field}
+                content={update.content}
+                original={currentFields[update.field] ?? ''}
+                isApplied={appliedUpdates.has(`${msgIndex}-${updateIdx}`)}
+                onApply={(field, content) => onApplyUpdate(msgIndex, updateIdx, field, content)}
+              />
             );
           }
 
@@ -497,7 +551,7 @@ function MessageBubble({
           return (
             <div key={i} className="rounded-lg bg-stone-100 px-4 py-2.5 text-sm text-stone-800">
               <div className="prose prose-sm prose-stone max-w-none">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{trimmed}</ReactMarkdown>
+                <MarkdownPart text={trimmed} />
               </div>
               {streaming && i === parts.length - 1 && (
                 <span className="inline-block h-4 w-1 animate-pulse bg-stone-400" />
@@ -513,4 +567,4 @@ function MessageBubble({
       </div>
     </div>
   );
-}
+});

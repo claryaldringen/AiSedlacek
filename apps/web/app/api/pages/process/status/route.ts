@@ -22,13 +22,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     where: { id: jobId },
   });
 
-  if (!job) {
+  // Cizí job se chová jako neexistující (403 by prozradilo, že ID existuje).
+  if (!job || job.userId !== userId) {
     return NextResponse.json({ error: t('jobNotFound') }, { status: 404 });
-  }
-
-  // Verify job belongs to user
-  if (job.userId !== userId) {
-    return NextResponse.json({ error: t('accessDenied') }, { status: 403 });
   }
 
   // Fetch current state of pages for progress detail
@@ -70,14 +66,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (auth.error) return auth.error;
   const { userId } = auth;
 
-  let body: { jobId?: string; action?: string } = {};
+  let body: unknown = null;
   try {
     body = await request.json();
   } catch {
     // No body
   }
 
-  const { jobId, action } = body;
+  const { jobId, action } = (typeof body === 'object' && body !== null ? body : {}) as {
+    jobId?: unknown;
+    action?: unknown;
+  };
+  // Nestring by šel do Prismy jako filtr (objekt) a skončil 500.
+  if (jobId !== undefined && jobId !== null && typeof jobId !== 'string') {
+    return NextResponse.json({ error: t('missingJobId') }, { status: 400 });
+  }
 
   if (action !== 'cancel') {
     return NextResponse.json({ error: t('unknownAction') }, { status: 400 });

@@ -5,20 +5,26 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   prisma: {
-    processingJob: { update: vi.fn(), findUnique: vi.fn() },
+    processingJob: { update: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
     collection: { findUnique: vi.fn() },
-    document: { update: vi.fn() },
+    document: { updateMany: vi.fn() },
+    documentVersion: { findFirst: vi.fn(), create: vi.fn() },
+    $transaction: vi.fn(),
   },
   createMessage: vi.fn(),
-  createVersion: vi.fn(),
 }));
 
 vi.mock('@ai-sedlacek/db', () => ({ prisma: mocks.prisma }));
 vi.mock('@ai-sedlacek/db/billing', async () => (await import('./billing-mock')).billingModule());
-vi.mock('@ai-sedlacek/db/versioning', () => ({ createVersion: mocks.createVersion }));
 vi.mock('../lib/llm', () => ({ createMessage: mocks.createMessage, isCliMode: () => false }));
 
-import { FIX_CONTEXT_SKIPPED_NOTE, handleFixContexts } from '../handlers/fix-contexts';
+import {
+  FIX_CONTEXT_CHANGED_NOTE,
+  FIX_CONTEXT_SKIPPED_NOTE,
+  handleFixContexts,
+} from '../handlers/fix-contexts';
+import { BILLING_FAILED_MESSAGE } from '../lib/billed-message';
+import { requestShutdown, resetShutdownForTests, SHUTDOWN_REQUEUED_STEP } from '../lib/shutdown';
 import {
   billing,
   blockReservationsByOtherHolds,
@@ -37,7 +43,15 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.prisma.processingJob.update.mockResolvedValue({});
   mocks.prisma.processingJob.findUnique.mockResolvedValue({ status: 'running', errors: [] });
-  mocks.prisma.document.update.mockResolvedValue({});
+  mocks.prisma.processingJob.updateMany.mockResolvedValue({ count: 1 });
+  mocks.prisma.document.updateMany.mockResolvedValue({ count: 1 });
+  mocks.prisma.documentVersion.findFirst.mockResolvedValue({ version: 3 });
+  mocks.prisma.documentVersion.create.mockResolvedValue({});
+  // Klientem transakce je přímo mock prismy
+  mocks.prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+    fn(mocks.prisma),
+  );
+  resetShutdownForTests();
   mocks.prisma.collection.findUnique.mockResolvedValue({
     id: 'col-1',
     userId: 'user-1',
@@ -49,7 +63,6 @@ beforeEach(() => {
     ],
   });
   resetBillingMock();
-  mocks.createVersion.mockResolvedValue(undefined);
 });
 
 describe('fix-contexts – neúplný výstup modelu', () => {
@@ -61,13 +74,23 @@ describe('fix-contexts – neúplný výstup modelu', () => {
     await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
 
     // doc-1 beze změny, doc-2 opraven
-    expect(mocks.prisma.document.update).toHaveBeenCalledTimes(1);
-    expect(mocks.prisma.document.update).toHaveBeenCalledWith({
-      where: { id: 'doc-2' },
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledTimes(1);
+    // Podmíněný zápis: jen pokud kontext pořád odpovídá stavu ze začátku jobu
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-2', context: 'starý kontext 2' },
       data: { context: 'Nový kontext 2' },
     });
-    expect(mocks.createVersion).toHaveBeenCalledTimes(1);
-    expect(mocks.createVersion.mock.calls[0]![0]).toBe('doc-2');
+    expect(mocks.prisma.documentVersion.create).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.documentVersion.create).toHaveBeenCalledWith({
+      data: {
+        documentId: 'doc-2',
+        version: 4,
+        field: 'context',
+        content: 'starý kontext 2',
+        source: 'ai_regenerate',
+        model: 'claude-sonnet-4-6',
+      },
+    });
     // Obě volání se naúčtují
     expect(charges().map((c) => c.referenceId)).toEqual([
       'fix-context:job-f:doc-1',
@@ -90,7 +113,7 @@ describe('fix-contexts – neúplný výstup modelu', () => {
 
     await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
 
-    expect(mocks.prisma.document.update).not.toHaveBeenCalled();
+    expect(mocks.prisma.document.updateMany).not.toHaveBeenCalled();
     const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
     expect(lastJobUpdate.data.status).toBe('error');
     expect(lastJobUpdate.data.errors[0]).toBe(marker);
@@ -114,7 +137,7 @@ describe('fix-contexts – rezervace kreditu (BIL-1)', () => {
 
     // Druhý dokument se k modelu vůbec nedostal
     expect(mocks.createMessage).toHaveBeenCalledTimes(1);
-    expect(mocks.prisma.document.update).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledTimes(1);
     const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
     expect(lastJobUpdate.data).toMatchObject({
       status: 'error',
@@ -174,8 +197,8 @@ describe('fix-contexts – opakovaný běh po reclaimu', () => {
     // Model jen pro doc-2
     expect(mocks.createMessage).toHaveBeenCalledTimes(1);
     expect(charges().map((c) => c.referenceId)).toEqual(['fix-context:job-f:doc-2']);
-    expect(mocks.prisma.document.update).toHaveBeenCalledWith({
-      where: { id: 'doc-2' },
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-2', context: 'starý kontext 2' },
       data: { context: 'Nový kontext 2' },
     });
     const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
@@ -257,5 +280,122 @@ describe('fix-contexts – opakovaný běh po reclaimu', () => {
       `Dokument doc-1: ${FIX_CONTEXT_SKIPPED_NOTE}`,
       expect.stringMatching(/^Dokument doc-2: .*beze změny/),
     ]);
+  });
+});
+
+// Audit 2026-12: dokumenty se načítají na začátku a job běží i desítky minut –
+// ruční úprava kontextu z té doby má přednost před opravou od modelu.
+describe('fix-contexts – souběžná ruční úprava kontextu', () => {
+  it('kontext mezitím změněný: nepřepíše ho ani nezverzuje, job pokračuje a skončí completed', async () => {
+    mocks.createMessage.mockResolvedValue(response('Nový kontext', 'end_turn'));
+    // doc-1 mezitím ručně upraven (podmíněný zápis nenajde výchozí kontext)
+    mocks.prisma.document.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledTimes(2);
+    // Verze jen pro doc-2
+    expect(mocks.prisma.documentVersion.create).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.documentVersion.create.mock.calls[0]![0].data.documentId).toBe('doc-2');
+    // Spotřeba obou volání se účtuje
+    expect(charges()).toHaveLength(2);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({
+      status: 'completed',
+      completedPages: 2,
+      errors: [`Dokument doc-1: ${FIX_CONTEXT_CHANGED_NOTE}`],
+    });
+  });
+
+  it('kolize čísla verze (P2002) transakci zopakuje', async () => {
+    mocks.prisma.collection.findUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      name: 'Svazek',
+      context: 'Kontext svazku',
+      pages: [{ document: { id: 'doc-1', context: 'starý', transcription: 't1' } }],
+    });
+    mocks.createMessage.mockResolvedValue(response('Nový kontext', 'end_turn'));
+    mocks.prisma.documentVersion.create
+      .mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }))
+      .mockResolvedValueOnce({});
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({ status: 'completed', errors: [] });
+  });
+});
+
+// Audit 2026-12 (billing): selhaný odečet nesmí nechat smyčku volat model dál
+describe('fix-contexts – selhání vyúčtování', () => {
+  it('výsledek uloží, nevyúčtovanou položku zaloguje a další dokumenty nevolá', async () => {
+    mocks.createMessage.mockResolvedValue(response('Nový kontext', 'end_turn'));
+    billing.settleCreditHold.mockRejectedValueOnce(new Error('db down'));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    // Druhý dokument se k modelu nedostal; první (zaplacený Anthropicu) je uložen
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledTimes(1);
+    const unbilled = errorLog.mock.calls.find((c) => c[0] === '[Billing] UNBILLED_LLM_CALL');
+    expect(JSON.parse(unbilled![1] as string)).toMatchObject({
+      userId: 'user-1',
+      jobId: 'job-f',
+      referenceId: 'fix-context:job-f:doc-1',
+      model: 'claude-sonnet-4-6',
+      inputTokens: 300,
+      outputTokens: 2048,
+      error: 'db down',
+    });
+    errorLog.mockRestore();
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({
+      status: 'error',
+      currentStep: 'Odečet kreditu selhal',
+      errors: [BILLING_FAILED_MESSAGE],
+    });
+  });
+});
+
+describe('fix-contexts – řízené ukončení workeru', () => {
+  it('po rozpracovaném dokumentu vrátí job do fronty bez značky reclaimu', async () => {
+    mocks.createMessage.mockImplementation(async () => {
+      requestShutdown(); // signál přišel během volání modelu
+      return response('Nový kontext', 'end_turn');
+    });
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    // Rozpracovaný dokument doběhl včetně uložení, druhý se nevolá
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.processingJob.updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-f', status: 'running' },
+      data: { status: 'queued', currentStep: SHUTDOWN_REQUEUED_STEP },
+    });
+    // Žádný závěrečný zápis stavu ani errors (značky reclaimu se nepřidávají)
+    expect(mocks.prisma.processingJob.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: expect.anything() }) }),
+    );
+  });
+
+  it('ukončení během posledního dokumentu: job se normálně dokončí', async () => {
+    mocks.createMessage
+      .mockResolvedValueOnce(response('Nový kontext 1', 'end_turn'))
+      .mockImplementationOnce(async () => {
+        requestShutdown();
+        return response('Nový kontext 2', 'end_turn');
+      });
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.prisma.processingJob.updateMany).not.toHaveBeenCalled();
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data.status).toBe('completed');
   });
 });

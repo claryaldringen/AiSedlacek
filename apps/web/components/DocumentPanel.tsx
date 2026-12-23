@@ -6,6 +6,7 @@ import { ResultViewer, type DocumentResult, type ResultPatchHandler } from './Re
 import { DocumentChat } from './DocumentChat';
 import { PanelSearchBar, type PanelSearchProps } from './PanelSearchBar';
 import type { PageItem } from './FileGrid';
+import { cleanFilename } from '@/lib/filename';
 import { apiFetch } from '@/lib/infrastructure/api-client';
 import type { ChatTokenUsage } from '@/lib/chat-usage';
 import { guardPanelNavigation, navNoticeReducer } from '@/lib/panel-guard';
@@ -51,10 +52,6 @@ interface DocumentPanelProps {
    * editace textů, obnovy verzí a chatu (stojí kredity a navrhuje úpravy).
    */
   readOnly?: boolean;
-}
-
-function cleanFilename(raw: string): string {
-  return raw.replace(/^[a-f0-9-]+-/, '');
 }
 
 function getDisplayTitle(page: PageItem | null, documentLabel: string): string {
@@ -124,6 +121,9 @@ export function DocumentPanel({
   );
   const goPrevious = guarded(onPrevious);
   const goNext = guarded(onNext);
+  // Escape a klik mimo panel jsou snadno nechtěné – s rozepsaným textem panel
+  // nezavřou (stejná hláška jako u listování). Tlačítko Zavřít zavírá vždy.
+  const closeUnlessEditing = guarded(onClose);
 
   // Zkratky panelu platí jen mimo pole – psaní do hledání (i šipky a Escape v něm)
   // stránky nepřepíná ani panel nezavře.
@@ -143,11 +143,11 @@ export function DocumentPanel({
         searchInput.select();
         return;
       }
-      if (e.key === 'Escape' && !isInput) onClose();
+      if (e.key === 'Escape' && !isInput) closeUnlessEditing();
       if (!isInput && e.key === 'ArrowLeft' && hasPrevious) goPrevious();
       if (!isInput && e.key === 'ArrowRight' && hasNext) goNext();
     },
-    [onClose, goPrevious, goNext, hasPrevious, hasNext],
+    [closeUnlessEditing, goPrevious, goNext, hasPrevious, hasNext],
   );
 
   useEffect(() => {
@@ -234,10 +234,19 @@ export function DocumentPanel({
   return (
     <>
       {/* Backdrop */}
-      <div className="fixed inset-0 z-30 bg-black/40" onClick={onClose} aria-hidden="true" />
+      <div
+        className="fixed inset-0 z-30 bg-black/40"
+        onClick={closeUnlessEditing}
+        aria-hidden="true"
+      />
 
       {/* Fullscreen panel */}
-      <div className="fixed inset-4 z-40 flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="fixed inset-4 z-40 flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl"
+      >
         {/* Toolbar – pod md hledání na druhém řádku, akce vpravo se nepřekrývají */}
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-slate-800 px-4 py-2 md:flex-nowrap">
           {/* Left: navigation + title */}

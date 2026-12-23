@@ -1,8 +1,8 @@
 # Caddy – bezpečné servírování `/uploads/*`
 
-Doplněk k opravám SEC-1 a SEC-13 z code review 2026-10-14
-(`CODE-REVIEW-2026-10-14.md`, sekce 4 a 14). **Aplikuje se ručně na serveru** –
-Caddyfile není v repu.
+Doplněk k opravám SEC-1 a SEC-13 z code review 2026-10-14 (označení nálezů se shoduje
+s commity a PR #1; samotná zpráva z review není součástí repozitáře).
+**Aplikuje se ručně na serveru** – Caddyfile není v repu.
 
 ## Proč
 

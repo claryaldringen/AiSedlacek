@@ -1,6 +1,10 @@
 import { lookup } from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
+import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
 
 /**
  * SSRF defenses for endpoints that fetch attacker-supplied URLs (URL import,
@@ -11,8 +15,10 @@ import os from 'node:os';
  * Strategy: allow only http/https, resolve the hostname to its IP(s) and reject
  * any private/loopback/link-local/metadata range, and follow redirects manually
  * so each hop is re-validated (a public host cannot 302 to an internal one).
- * Residual risk: DNS rebinding between validation and connect — acceptable for
- * this tool; full mitigation would require pinning the resolved IP at the socket.
+ * DNS rebinding: spojení se navazuje přímo na IP adresy, které prošly kontrolou
+ * (`pinnedFetch` – vlastní `lookup` pro socket), jméno se podruhé nepřekládá.
+ * Doména s TTL 0 tak nemůže mezi kontrolou a spojením přeskočit na loopback
+ * nebo jinou interní adresu sdíleného serveru.
  */
 export class UnsafeUrlError extends Error {
   constructor(message: string) {
@@ -148,11 +154,21 @@ function localInterfaceAddresses(): Set<string> {
 // ostatní porty blokujeme, aby šlo hůř sondovat interní služby.
 const ALLOWED_PORTS = new Set(['', '80', '443', '8080', '8443']);
 
+export interface PinnedAddress {
+  address: string;
+  family: 4 | 6;
+}
+
 /**
  * Validate a URL is safe to fetch server-side. Throws UnsafeUrlError otherwise.
  * Returns the parsed URL on success.
  */
 export async function assertSafeUrl(rawUrl: string): Promise<URL> {
+  return (await resolveSafeUrl(rawUrl)).url;
+}
+
+/** Jako `assertSafeUrl`, navíc vrací ověřené IP adresy pro navázání spojení. */
+async function resolveSafeUrl(rawUrl: string): Promise<{ url: URL; addresses: PinnedAddress[] }> {
   let u: URL;
   try {
     u = new URL(rawUrl);
@@ -189,7 +205,98 @@ export async function assertSafeUrl(rawUrl: string): Promise<URL> {
       throw new UnsafeUrlError(`blocked address: ${ip}`);
     }
   }
-  return u;
+  return {
+    url: u,
+    addresses: ips.map((ip) => ({ address: ip, family: net.isIP(ip) === 6 ? 6 : 4 })),
+  };
+}
+
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+/**
+ * HTTP(S) request, který se připojí jen na zadané (už ověřené) adresy – jméno
+ * z URL slouží jen pro hlavičku Host a TLS (SNI, kontrola certifikátu).
+ * Přesměrování nenásleduje. Vrací standardní `Response`.
+ */
+export function pinnedFetch(
+  url: URL,
+  addresses: PinnedAddress[],
+  init: RequestInit = {},
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const first = addresses[0];
+    if (!first) {
+      reject(new UnsafeUrlError('cannot resolve host'));
+      return;
+    }
+    const headers: Record<string, string> = { 'accept-encoding': 'gzip, deflate, br' };
+    new Headers(init.headers ?? undefined).forEach((value, key) => {
+      headers[key] = value;
+    });
+    const pinnedLookup = ((
+      _hostname: string,
+      options: { all?: boolean },
+      callback: (err: Error | null, address: unknown, family?: number) => void,
+    ): void => {
+      if (options.all) callback(null, addresses);
+      else callback(null, first.address, first.family);
+    }) as unknown as net.LookupFunction;
+
+    const transport = url.protocol === 'https:' ? https : http;
+    const req = transport.request(
+      url,
+      {
+        method: init.method ?? 'GET',
+        headers,
+        lookup: pinnedLookup,
+        ...(init.signal ? { signal: init.signal } : {}),
+      },
+      (res) => {
+        const status = res.statusCode ?? 502;
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value === undefined) continue;
+          for (const v of Array.isArray(value) ? value : [value]) responseHeaders.append(key, v);
+        }
+        const hasBody = !NULL_BODY_STATUSES.has(status) && req.method !== 'HEAD';
+        if (!hasBody) {
+          res.resume();
+          resolve(
+            new Response(null, { status, statusText: res.statusMessage, headers: responseHeaders }),
+          );
+          return;
+        }
+        const encoding = (res.headers['content-encoding'] ?? '').toLowerCase().trim();
+        const decoder =
+          encoding === 'gzip' || encoding === 'x-gzip'
+            ? zlib.createGunzip()
+            : encoding === 'deflate'
+              ? zlib.createInflate()
+              : encoding === 'br'
+                ? zlib.createBrotliDecompress()
+                : null;
+        let body: Readable = res;
+        if (decoder) {
+          res.on('error', (err) => decoder.destroy(err));
+          body = res.pipe(decoder);
+          // Délka i kódování platily pro komprimovaná data.
+          responseHeaders.delete('content-encoding');
+          responseHeaders.delete('content-length');
+        }
+        resolve(
+          new Response(Readable.toWeb(body) as ReadableStream<Uint8Array>, {
+            status,
+            statusText: res.statusMessage,
+            headers: responseHeaders,
+          }),
+        );
+      },
+    );
+    req.on('error', reject);
+    const body = init.body;
+    if (typeof body === 'string' || body instanceof Uint8Array) req.write(body);
+    req.end();
+  });
 }
 
 /**
@@ -203,14 +310,14 @@ export async function safeFetch(
   opts: { maxRedirects?: number } = {},
 ): Promise<Response> {
   const maxRedirects = opts.maxRedirects ?? 4;
-  let current = (await assertSafeUrl(rawUrl)).toString();
+  let current = await resolveSafeUrl(rawUrl);
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const res = await fetch(current, { ...init, redirect: 'manual' });
+    const res = await pinnedFetch(current.url, current.addresses, init);
     const location = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && location) {
-      const next = new URL(location, current);
-      current = (await assertSafeUrl(next.toString())).toString();
+      await res.body?.cancel().catch(() => undefined);
+      current = await resolveSafeUrl(new URL(location, current.url).toString());
       continue;
     }
     return res;

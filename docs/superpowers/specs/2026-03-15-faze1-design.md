@@ -1,3 +1,5 @@
+> **Historický dokument** – popisuje stav/plán z doby vzniku, neodpovídá nutně aktuálnímu kódu.
+
 # Fáze 1 – Design specifikace
 
 Kompletní Tier 1 na Vercelu s Ollama dev režimem pro lokální testování bez API klíčů.

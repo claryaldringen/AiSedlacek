@@ -65,13 +65,6 @@ function makePatchRequest(body: unknown): NextRequest {
   );
 }
 
-function makeDeleteRequest(): NextRequest {
-  return new NextRequest('http://localhost/api/documents/doc-1', {
-    method: 'DELETE',
-    headers: CS_LOCALE,
-  });
-}
-
 const FAKE_DOC = {
   id: 'doc-1',
   transcription: 'Starý text',
@@ -83,7 +76,7 @@ const FAKE_DOC = {
 
 // ── Import route handlers (after mocks) ──────────────────
 
-import { GET, PATCH, DELETE } from '@/app/api/documents/[id]/route';
+import { GET, PATCH } from '@/app/api/documents/[id]/route';
 
 // ── GET Tests ────────────────────────────────────────────
 
@@ -263,34 +256,12 @@ describe('PATCH /api/documents/[id]', () => {
   });
 });
 
-// ── DELETE Tests ──────────────────────────────────────────
+// ── DELETE ────────────────────────────────────────────────
 
 describe('DELETE /api/documents/[id]', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // Default: document found and owned by test user
-    mockFindUnique.mockResolvedValue(FAKE_DOC);
-  });
+  it('není exportovaný – Document se nikdy nemaže (Next vrátí 405)', async () => {
+    const route = await import('@/app/api/documents/[id]/route');
 
-  it('deletes document successfully', async () => {
-    mockDelete.mockResolvedValue({ id: 'doc-1' });
-
-    const res = await DELETE(makeDeleteRequest(), routeContext);
-
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json).toEqual({ ok: true });
-
-    expect(mockDelete).toHaveBeenCalledWith({ where: { id: 'doc-1' } });
-  });
-
-  it('returns 404 when document not found', async () => {
-    mockFindUnique.mockResolvedValue(null);
-
-    const res = await DELETE(makeDeleteRequest(), routeContext);
-
-    expect(res.status).toBe(404);
-    const json = await res.json();
-    expect(json.error).toBe('Dokument nenalezen');
+    expect('DELETE' in route).toBe(false);
   });
 });

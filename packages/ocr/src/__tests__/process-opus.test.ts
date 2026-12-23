@@ -26,6 +26,7 @@ import {
   partialUsage,
   batchMaxTokens,
   ocrBatchReservationCredits,
+  OCR_STREAM_IDLE_TIMEOUT_MS,
 } from '../process';
 import { MAX_IMAGE_INPUT_TOKENS, OCR_MODEL, creditsForUsage } from '@ai-sedlacek/shared';
 
@@ -197,6 +198,45 @@ describe('server-side fallback – usage of declined attempts', () => {
     expect(res.declinedAttempts).toEqual([
       { model: 'claude-opus-5-5', inputTokens: 3000, outputTokens: 420, category: 'bio' },
     ]);
+  });
+
+  it('bills the fallback model even when the message keeps the requested model id', async () => {
+    // Fallback uprostřed streamu: message_start nese požadovaný model a pozdější
+    // události ho nemění – zprávu ale dokončil (dražší) fallback model.
+    const jsonl = JSON.stringify({ imageIndex: 0, ...JSON.parse(OCR_JSON) });
+    mocks.stream.mockReturnValue(
+      fakeStream(
+        message({
+          model: 'claude-opus-5-5',
+          usage: {
+            input_tokens: 3100,
+            output_tokens: 2500,
+            iterations: [
+              iteration('message', null, 3000, 420),
+              iteration('fallback_message', 'claude-opus-5', 3100, 2500),
+            ],
+          },
+          content: [
+            {
+              type: 'fallback',
+              from: { model: 'claude-opus-5-5' },
+              to: { model: 'claude-opus-5' },
+              trigger: { type: 'refusal', category: 'bio' },
+            },
+            { type: 'text', text: jsonl },
+          ],
+        }),
+        [jsonl],
+      ),
+    );
+
+    const res = await processWithClaudeBatch(
+      [{ buffer: Buffer.from('a'), pageId: 'p1', index: 0 }],
+      'Přepiš.',
+    );
+
+    expect(res.model).toBe('claude-opus-5');
+    expect(res.declinedAttempts[0]?.model).toBe('claude-opus-5-5');
   });
 
   it('tolerates a fallback block without trigger (category unknown)', async () => {
@@ -449,6 +489,39 @@ describe('přerušený stream – spotřeba ze snapshotu', () => {
     expect(res.declinedAttempts).toEqual([
       { model: 'claude-opus-5-5', inputTokens: 3000, outputTokens: 0, category: 'bio' },
     ]);
+  });
+
+  it('stream bez události déle než idle timeout se ukončí a vrátí jako přerušení', async () => {
+    vi.useFakeTimers();
+    try {
+      let reject: (err: Error) => void = () => {};
+      const abort = vi.fn(() => reject(new Error('Request was aborted.')));
+      mocks.stream.mockReturnValue({
+        on: () => {},
+        finalMessage: () =>
+          new Promise((_resolve, rej) => {
+            reject = rej;
+          }),
+        abort,
+        currentMessage: message({
+          usage: { input_tokens: 3000, output_tokens: 1 },
+          content: [{ type: 'text', text: 'část' }],
+        }),
+      });
+
+      const pending = processWithClaude(Buffer.from('x'), 'Přepiš text.').catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(OCR_STREAM_IDLE_TIMEOUT_MS - 1);
+      expect(abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(abort).toHaveBeenCalledTimes(1);
+
+      const err = await pending;
+      expect(err).toBeInstanceOf(OcrStreamInterruptedError);
+      expect((err as Error).message).toContain('idle timeout');
+      expect((err as OcrStreamInterruptedError).usage.inputTokens).toBe(3000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('po message_delta má přednost vyšší počítadlo API', async () => {

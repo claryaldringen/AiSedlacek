@@ -30,8 +30,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const member = await prisma.workspaceMember.findUnique({
       where: { workspaceId_userId: { workspaceId, userId } },
     });
+    // Cizí workspace se chová jako neexistující (403 by prozradilo, že ID existuje).
     if (!member) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
     }
   }
 

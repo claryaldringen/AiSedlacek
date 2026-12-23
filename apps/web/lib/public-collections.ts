@@ -1,3 +1,4 @@
+import { revalidateTag } from 'next/cache';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/infrastructure/db';
 
@@ -75,4 +76,20 @@ export async function getPublicCollectionCards(locale: string): Promise<PublicCo
       },
     ];
   });
+}
+
+/** Cache tag ukázek veřejných svazků na úvodní stránce. */
+export const PUBLIC_COLLECTIONS_TAG = 'public-collections';
+
+/**
+ * Zahodí cache ukázek na úvodní stránce – po změně sdílení nebo smazání svazku,
+ * ať zrušené zveřejnění nezůstane viset do vypršení cache.
+ */
+export function invalidatePublicCollections(): void {
+  try {
+    revalidateTag(PUBLIC_COLLECTIONS_TAG);
+  } catch (err) {
+    // Mimo požadavek Next.js (testy) není co rušit; cache vyprší sama.
+    console.warn('[public-collections] revalidateTag selhal:', err);
+  }
 }

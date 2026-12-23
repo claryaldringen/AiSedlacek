@@ -1,8 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
-import { prisma } from '@/lib/infrastructure/db';
-import { getStorage } from '@/lib/adapters/storage';
-import { saveThumbnail } from '@/lib/infrastructure/thumbnails';
 import {
   InvalidImageError,
   invalidImageMessage,
@@ -11,12 +7,14 @@ import {
 } from '@/lib/infrastructure/image-validation';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getOwnedCollection } from '@/lib/infrastructure/authz';
-import { safeFetch, readBodyWithLimit } from '@/lib/infrastructure/safe-fetch';
+import { safeFetch, readBodyWithLimit, UnsafeUrlError } from '@/lib/infrastructure/safe-fetch';
 import { getOrWait } from '@/lib/infrastructure/prefetch-cache';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { withSharpLimit } from '@/lib/infrastructure/sharp-limit';
+import { getMaxFileSizeMb } from '@/lib/infrastructure/upload-limits';
+import { findDuplicatePage, hashImage, ingestPage } from '@/lib/infrastructure/page-ingest';
 
-const MAX_SIZE_MB = parseInt(process.env['MAX_FILE_SIZE_MB'] ?? '20', 10);
+const MAX_SIZE_MB = getMaxFileSizeMb();
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -55,8 +53,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   } catch (err) {
     console.error('[import-url] Unhandled error for URL:', parsedUrl.toString());
     console.error('[import-url] Error:', err instanceof Error ? err.stack : err);
-    const message = err instanceof Error ? err.message : t('serverError');
-    return NextResponse.json({ error: message }, { status: 500 });
+    // Detail jen do logu – klient dostane obecnou hlášku.
+    return NextResponse.json({ error: t('serverError') }, { status: 500 });
   }
 }
 
@@ -83,13 +81,21 @@ async function handleImport(
         signal: AbortSignal.timeout(60000),
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return NextResponse.json({ error: `Stahování selhalo: ${message}` }, { status: 422 });
+      // Chyba safeFetch nese přeloženou IP („blocked address: 10.0.0.5“) nebo
+      // síťový detail – klientovi by sloužila jako orákulum interního DNS.
+      if (err instanceof UnsafeUrlError) {
+        return NextResponse.json({ error: t('urlNotAllowed') }, { status: 422 });
+      }
+      console.error('[import-url] Stahování selhalo:', parsedUrl.toString(), err);
+      return NextResponse.json({ error: t('downloadFailed') }, { status: 422 });
     }
 
     if (!response.ok) {
       // Don't echo upstream statusText — it can leak details of internal services.
-      return NextResponse.json({ error: `Server vrátil ${response.status}` }, { status: 422 });
+      return NextResponse.json(
+        { error: t('remoteServerStatus', { status: response.status }) },
+        { status: 422 },
+      );
     }
 
     contentDisposition = response.headers.get('content-disposition') ?? '';
@@ -127,8 +133,8 @@ async function handleImport(
   }
 
   // Deduplicate by hash
-  const hash = crypto.createHash('sha256').update(buffer).digest('hex');
-  const existing = await prisma.page.findFirst({ where: { hash, userId } });
+  const hash = hashImage(buffer);
+  const existing = await findDuplicatePage(userId, hash);
   if (existing) {
     return NextResponse.json(
       { error: t('duplicateImage'), existingPageId: existing.id },
@@ -211,45 +217,21 @@ async function handleImport(
     return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });
   }
 
-  const storage = getStorage();
-  const storageResult = await storage.upload(buffer, image.extension);
-  const thumbnailUrl = await saveThumbnail(image.thumbnail);
-  const detectedBlank = await withSharpLimit(async () => {
-    const { isBlankPage } = await import('@/lib/infrastructure/blank-detection');
-    return isBlankPage(buffer);
-  });
-
-  // Determine next order value for the collection
-  let nextOrder: number | undefined;
-  if (resolvedCollectionId) {
-    const maxOrderResult = await prisma.page.aggregate({
-      where: { collectionId: resolvedCollectionId },
-      _max: { order: true },
-    });
-    nextOrder = (maxOrderResult._max.order ?? -1) + 1;
-  }
-
-  const page = await prisma.page.create({
-    data: {
-      userId,
-      filename: urlFilename,
-      displayName:
-        typeof displayName === 'string' && displayName.trim() !== ''
-          ? displayName.trim()
-          : cdFilename
-            ? cdFilename.replace(/\.[^.]+$/, '')
-            : urlFilename.replace(/\.[^.]+$/, ''),
-      hash,
-      imageUrl: storageResult.url,
-      thumbnailUrl,
-      collectionId: resolvedCollectionId,
-      status: detectedBlank ? 'blank' : 'pending',
-      mimeType: image.mimeType,
-      fileSize: buffer.length,
-      width: image.width,
-      height: image.height,
-      order: nextOrder,
-    },
+  // Soubor, náhled, detekce prázdné stránky a `order` na konec svazku (v transakci
+  // pod zámkem svazku); při chybě po sobě zapsané soubory uklidí.
+  const page = await ingestPage({
+    userId,
+    collectionId: resolvedCollectionId,
+    buffer,
+    image,
+    hash,
+    filename: urlFilename,
+    displayName:
+      typeof displayName === 'string' && displayName.trim() !== ''
+        ? displayName.trim()
+        : cdFilename
+          ? cdFilename.replace(/\.[^.]+$/, '')
+          : urlFilename.replace(/\.[^.]+$/, ''),
   });
 
   return NextResponse.json({ page }, { status: 201 });

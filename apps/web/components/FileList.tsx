@@ -1,7 +1,8 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import type { PageItem } from './FileGrid';
+import { pageName } from '@/lib/filename';
 import type { Collection } from './Sidebar';
 
 interface FileListProps {
@@ -22,10 +23,6 @@ interface FileListProps {
   > | null;
   /** Cizí svazek – bez mazání a bez nápovědy k nahrávání. */
   readOnly?: boolean;
-}
-
-function cleanFilename(raw: string): string {
-  return raw.replace(/^[a-f0-9-]+-/, '');
 }
 
 function StatusCell({ status }: { status: string }): React.JSX.Element {
@@ -92,6 +89,7 @@ export function FileList({
   readOnly = false,
 }: FileListProps): React.JSX.Element {
   const t = useTranslations('fileList');
+  const locale = useLocale();
   const allItems = pages;
   const allSelected = selected.size === allItems.length && allItems.length > 0;
   const someSelected = selected.size > 0 && selected.size < allItems.length;
@@ -173,7 +171,7 @@ export function FileList({
                 <td className="px-2 py-2" />
                 <td className="px-2 py-2">
                   <span className="text-xs text-slate-400">
-                    {new Date(col.createdAt).toLocaleDateString('cs-CZ')}
+                    {new Date(col.createdAt).toLocaleDateString(locale)}
                   </span>
                 </td>
                 <td className="px-2 py-2" />
@@ -183,6 +181,7 @@ export function FileList({
           {/* Pages */}
           {pages.map((page) => {
             const isSelected = selected.has(page.id);
+            const name = pageName(page);
             const effectiveStatus = processingPageIds.has(page.id) ? 'processing' : page.status;
             const isDone = page.status === 'done';
             const isSearchActive = searchMatchIds != null;
@@ -215,7 +214,7 @@ export function FileList({
                   <div className="h-10 w-8 overflow-hidden rounded border border-slate-200 bg-slate-100">
                     <img
                       src={page.thumbnailUrl ?? page.imageUrl}
-                      alt={cleanFilename(page.filename)}
+                      alt={name}
                       className="h-full w-full object-cover"
                       loading="lazy"
                     />
@@ -224,7 +223,7 @@ export function FileList({
 
                 {/* Name */}
                 <td className="px-2 py-2">
-                  <span className="text-slate-800">{cleanFilename(page.filename)}</span>
+                  <span className="text-slate-800">{name}</span>
                   {isSearchActive && isMatch && matchCount != null && (
                     <span className="ml-1 rounded bg-yellow-100 px-1 text-[10px] font-medium text-yellow-700">
                       {matchCount}×
@@ -261,7 +260,7 @@ export function FileList({
                 {/* Date */}
                 <td className="px-2 py-2">
                   <span className="text-xs text-slate-400">
-                    {page.createdAt ? new Date(page.createdAt).toLocaleDateString('cs-CZ') : '–'}
+                    {page.createdAt ? new Date(page.createdAt).toLocaleDateString(locale) : '–'}
                   </span>
                 </td>
 

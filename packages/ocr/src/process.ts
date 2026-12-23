@@ -64,6 +64,26 @@ export function batchMaxTokens(pageCount: number): number {
   );
 }
 
+/**
+ * Jak dlouho smí OCR stream mlčet (žádný event), než se spojení ukončí. SDK má
+ * `timeout` jen na příchod hlaviček odpovědi; spojení, které uprostřed
+ * generování tiše zamrzne, by jinak drželo job (a jeho rezervaci kreditu)
+ * donekonečna. Štědrá hodnota: při thinkingu bez vraceného textu mohou být mezi
+ * eventy delší pauzy (ping se jako event nepočítá).
+ */
+export const OCR_STREAM_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+
+/**
+ * Uvozovací věta kontextu předchozích stránek. Česky jen pro český (a neurčený)
+ * cílový jazyk – český text v požadavku by jinak model sváděl k českému
+ * překladu i u `de`/`fr`/`la`.
+ */
+export function previousContextPrefix(language: string | undefined): string {
+  return language === undefined || language === 'cs'
+    ? 'Kontext z předchozích stránek rukopisu:'
+    : 'Context from previous pages of the manuscript:';
+}
+
 /** Systémový prompt OCR dávky podle režimu. */
 function batchSystemPrompt(mode: ProcessingMode | undefined): string {
   return (
@@ -195,7 +215,7 @@ export function partialUsage(snapshot: BetaMessage, maxTokens: number): OcrParti
     0,
   );
   return {
-    model: snapshot.model,
+    model: respondingModel(snapshot),
     inputTokens: snapshot.usage.input_tokens,
     outputTokens: Math.min(
       maxTokens,
@@ -259,6 +279,23 @@ export function declinedAttempts(message: BetaMessage): OcrAttemptUsage[] {
   }));
 }
 
+/**
+ * Model, který vytvořil vrácenou zprávu (a kterému patří top-level `usage`).
+ * Po serverovém fallbacku uprostřed streamu může `message.model` zůstat na
+ * požadovaném modelu (nese ho `message_start`, pozdější události ho nemění),
+ * i když zprávu dokončil dražší fallback model – jistým zdrojem je poslední
+ * pokus v `usage.iterations`. Bez fallbacku se shoduje s `message.model`.
+ */
+export function respondingModel(message: BetaMessage): string {
+  const last = (message.usage.iterations ?? [])
+    .filter(
+      (it): it is BetaMessageIterationUsage | BetaFallbackMessageIterationUsage =>
+        it.type === 'message' || it.type === 'fallback_message',
+    )
+    .at(-1);
+  return last?.type === 'fallback_message' && last.model ? last.model : message.model;
+}
+
 /** Text odpovědi – jen textové bloky (odpověď Opus 5.5 začíná bloky `thinking`). */
 function responseText(message: BetaMessage): string {
   return message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
@@ -298,13 +335,38 @@ async function streamOcrRequest(params: {
   // (`currentMessage` je pak undefined) a `finalMessage()` odmítne – spotřeba
   // přitom vznikla. SDK snapshot průběžně mutuje, odkaz tak nese poslední stav.
   let lastSnapshot: BetaMessage | undefined;
+  // Idle timeout: stream, který déle než OCR_STREAM_IDLE_TIMEOUT_MS nepošle žádný
+  // event, se ukončí. `abort()` odmítne `finalMessage()` – zpracuje se níže jako
+  // přerušení (spotřeba ze snapshotu se vyúčtuje, kompletní stránky se uloží).
+  let idleTimedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdleTimer = (): void => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      console.warn(
+        `[Claude] Stream bez události ${OCR_STREAM_IDLE_TIMEOUT_MS / 1000} s – ukončuji spojení`,
+      );
+      stream.abort();
+    }, OCR_STREAM_IDLE_TIMEOUT_MS);
+    idleTimer.unref?.();
+  };
   stream.on('streamEvent', (_event, snapshot) => {
     lastSnapshot = snapshot;
+    armIdleTimer();
   });
+  armIdleTimer();
   let message: BetaMessage;
   try {
-    message = await stream.finalMessage();
-  } catch (err) {
+    const final = await stream.finalMessage();
+    // Účtování, log i `Document.model` berou model, který zprávu opravdu vytvořil.
+    message = { ...final, model: respondingModel(final) };
+  } catch (rawErr) {
+    const err = idleTimedOut
+      ? new Error(`OCR stream idle timeout (${OCR_STREAM_IDLE_TIMEOUT_MS / 1000} s)`, {
+          cause: rawErr,
+        })
+      : rawErr;
     // Chyba uprostřed generování: spotřebu ze snapshotu přibalit k chybě, ať ji
     // volající vyúčtuje. Bez snapshotu (chyba před message_start) nic nevzniklo.
     const snapshot = stream.currentMessage ?? lastSnapshot;
@@ -327,6 +389,8 @@ async function streamOcrRequest(params: {
       }),
     );
     throw new OcrStreamInterruptedError(err, usage, streamed || responseText(snapshot), declined);
+  } finally {
+    clearTimeout(idleTimer);
   }
   // Diagnostika fallbacku nesmí zahodit hotový (Anthropicu už zaplacený) výstup.
   let declined: OcrAttemptUsage[] = [];
@@ -400,7 +464,7 @@ export async function processWithClaude(
             ? [
                 {
                   type: 'text' as const,
-                  text: `${language === 'en' ? 'Context from previous pages of the manuscript:' : 'Kontext z předchozích stránek rukopisu:'}\n${previousContext}`,
+                  text: `${previousContextPrefix(language)}\n${previousContext}`,
                 },
               ]
             : []),
@@ -502,10 +566,7 @@ export async function processWithClaudeBatch(
   }
 
   if (options?.previousContext) {
-    const prefix =
-      options?.language === 'en'
-        ? 'Context from previous pages of the manuscript:'
-        : 'Kontext z předchozích stránek rukopisu:';
+    const prefix = previousContextPrefix(options?.language);
     content.push({
       type: 'text',
       text: `${prefix}\n${options.previousContext}`,

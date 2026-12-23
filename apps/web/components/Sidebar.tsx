@@ -2,9 +2,10 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useSession, signOut } from 'next-auth/react';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { Link } from '@/i18n/navigation';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { onCreditsChanged } from '@/lib/credits-events';
 import LocaleSwitcher from './LocaleSwitcher';
 
 export interface Collection {
@@ -73,14 +74,14 @@ interface SidebarProps {
   loadingWorkspaces: boolean;
 }
 
-function formatBalance(balance: number): string {
+function formatBalance(balance: number, locale: string): string {
   if (balance >= 1_000_000) {
     return (balance / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M';
   }
   if (balance >= 1_000) {
     return (balance / 1_000).toFixed(1).replace(/\.0$/, '') + 'k';
   }
-  return balance.toLocaleString('cs-CZ');
+  return balance.toLocaleString(locale);
 }
 
 function WorkspaceIcon({ type }: { type: 'home' | 'public' | 'shared' }): React.JSX.Element {
@@ -203,22 +204,61 @@ export function Sidebar({
   const { data: session } = useSession();
   const [balance, setBalance] = useState<number | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  // „Odhlásit všechna CLI“: první kliknutí jen požádá o potvrzení (akce je
+  // nevratná a běžící CLI na všech zařízeních spadne na 401), druhé ji provede.
+  const [cliRevoke, setCliRevoke] = useState<'confirm' | 'pending' | 'error' | number | null>(null);
+  useEffect(() => {
+    if (!userMenuOpen) setCliRevoke(null);
+  }, [userMenuOpen]);
+  const revokeCliTokens = async (): Promise<void> => {
+    if (cliRevoke !== 'confirm') {
+      setCliRevoke('confirm');
+      return;
+    }
+    setCliRevoke('pending');
+    try {
+      const res = await apiFetch('/api/auth/cli/tokens', { method: 'DELETE' });
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as { revoked: number };
+      setCliRevoke(data.revoked);
+    } catch {
+      setCliRevoke('error');
+    }
+  };
   const menuRef = useRef<HTMLDivElement>(null);
 
+  // Zůstatek se načte při připojení a znovu po každém oznámení změny kreditu
+  // (`notifyCreditsChanged` – chat, retranslace, …) a při návratu do okna;
+  // dřív zůstal stát na hodnotě z načtení stránky.
+  const userId = session?.user?.id ?? null;
   useEffect(() => {
-    if (!session?.user) return;
-    void (async () => {
+    if (!userId) return;
+    let cancelled = false;
+    let latest = 0;
+    const load = async (): Promise<void> => {
+      const request = ++latest;
       try {
         const res = await apiFetch('/api/billing/balance');
-        if (res.ok) {
-          const data = (await res.json()) as BalanceData;
-          setBalance(data.balance);
-        }
+        if (!res.ok) return;
+        const data = (await res.json()) as BalanceData;
+        // Starší odpověď nesmí přepsat novější.
+        if (!cancelled && request === latest) setBalance(data.balance);
       } catch {
-        // ignore
+        // Zůstatek je jen informativní – při chybě zůstane poslední známý.
       }
-    })();
-  }, [session?.user]);
+    };
+    void load();
+    const unsubscribe = onCreditsChanged(() => void load());
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [userId]);
 
   // Close menu on outside click
   useEffect(() => {
@@ -243,8 +283,9 @@ export function Sidebar({
 
   const displayName = user?.name ?? user?.email ?? '';
   const t = useTranslations('sidebar');
+  const locale = useLocale();
   const formattedBalance =
-    balance !== null ? t('tokenBalance', { count: formatBalance(balance) }) : null;
+    balance !== null ? t('tokenBalance', { count: formatBalance(balance, locale) }) : null;
 
   const homeWorkspaces = workspaces.filter((ws) => ws.type === 'home');
   const publicWorkspaces = workspaces.filter((ws) => ws.type === 'public');
@@ -404,6 +445,34 @@ export function Sidebar({
                 </svg>
                 {t('topUpTokens')}
               </Link>
+              <button
+                onClick={() => void revokeCliTokens()}
+                disabled={cliRevoke === 'pending' || typeof cliRevoke === 'number'}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-60"
+              >
+                <svg
+                  className="h-4 w-4 shrink-0"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={1.5}
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="m6.75 7.5 3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z"
+                  />
+                </svg>
+                <span role="status">
+                  {cliRevoke === null || cliRevoke === 'pending'
+                    ? t('revokeCli')
+                    : cliRevoke === 'confirm'
+                      ? t('revokeCliConfirm')
+                      : cliRevoke === 'error'
+                        ? t('revokeCliError')
+                        : t('revokeCliDone', { count: cliRevoke })}
+                </span>
+              </button>
               <button
                 onClick={() => void signOut()}
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-slate-600 transition-colors hover:bg-slate-50"

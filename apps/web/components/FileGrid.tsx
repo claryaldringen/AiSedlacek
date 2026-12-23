@@ -4,6 +4,8 @@ import { useState, useRef, useCallback, useEffect, memo } from 'react';
 import { useTranslations } from 'next-intl';
 import type { Collection } from './Sidebar';
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu';
+import { pageName } from '@/lib/filename';
+import { blankToggleTargets, contextTargetIds, isProcessable } from '@/lib/page-actions';
 
 export interface PageItem {
   id: string;
@@ -48,10 +50,13 @@ interface FileGridProps {
   onSelectAll: () => void;
   /** Deselect all */
   onDeselectAll: () => void;
-  /** Process selected pages */
-  onProcessSelected: () => void;
-  /** Delete selected pages */
-  onDeleteSelected: () => void;
+  /**
+   * Zpracovat položky z kontextového menu (stránky i svazky). Dostává
+   * explicitní ID – pravý klik na nevybranou položku se týká jen jí.
+   */
+  onProcessPages: (ids: string[]) => void;
+  /** Smazat stránky z kontextového menu (explicitní ID, viz výše). */
+  onDeletePages: (ids: string[]) => void;
   /** Open upload dialog */
   onImportClick: () => void;
   /** The item that currently has keyboard focus (shows focus ring) */
@@ -75,10 +80,6 @@ interface FileGridProps {
    * `undefined` u příslušných handlerů.
    */
   readOnly?: boolean;
-}
-
-function cleanFilename(raw: string): string {
-  return raw.replace(/^[a-f0-9-]+-/, '');
 }
 
 function StatusBadge({ status }: { status: string }): React.JSX.Element {
@@ -215,24 +216,6 @@ function ProcessIcon(): React.JSX.Element {
   );
 }
 
-function MoveIcon(): React.JSX.Element {
-  return (
-    <svg
-      className="h-4 w-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth={1.5}
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M3.75 9.776c.112-.017.227-.026.344-.026h15.812c.117 0 .232.009.344.026m-16.5 0a2.25 2.25 0 0 0-1.883 2.542l.857 6a2.25 2.25 0 0 0 2.227 1.932H19.05a2.25 2.25 0 0 0 2.227-1.932l.857-6a2.25 2.25 0 0 0-1.883-2.542m-16.5 0V6A2.25 2.25 0 0 1 6 3.75h3.879a1.5 1.5 0 0 1 1.06.44l2.122 2.12a1.5 1.5 0 0 0 1.06.44H18A2.25 2.25 0 0 1 20.25 9v.776"
-      />
-    </svg>
-  );
-}
-
 function BlankIcon(): React.JSX.Element {
   return (
     <svg
@@ -296,24 +279,6 @@ function UploadIcon(): React.JSX.Element {
         strokeLinecap="round"
         strokeLinejoin="round"
         d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"
-      />
-    </svg>
-  );
-}
-
-function RenameIcon(): React.JSX.Element {
-  return (
-    <svg
-      className="h-4 w-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth={1.5}
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10"
       />
     </svg>
   );
@@ -386,6 +351,7 @@ const PageCard = memo(function PageCard({
   matchCount,
 }: PageCardProps): React.JSX.Element {
   const t = useTranslations('fileGrid');
+  const name = pageName(page);
   return (
     <div
       ref={(el) => registerRef(page.id, el)}
@@ -417,6 +383,9 @@ const PageCard = memo(function PageCard({
       onTouchMove={onTouchMove}
       className={[
         'group relative cursor-pointer rounded-lg border-2 transition-colors duration-75',
+        // Karty mimo obrazovku prohlížeč nevykresluje (velké svazky); odhad
+        // výšky drží posuvník, po prvním vykreslení se pamatuje skutečná
+        '[content-visibility:auto] [contain-intrinsic-size:auto_260px]',
         isSelected
           ? 'border-blue-500 bg-blue-50/60 shadow-md shadow-blue-100'
           : 'border-transparent hover:border-slate-300 hover:shadow-sm',
@@ -426,19 +395,19 @@ const PageCard = memo(function PageCard({
       ].join(' ')}
       style={draggable ? ({ WebkitUserDrag: 'element' } as React.CSSProperties) : undefined}
     >
-      {/* Drop indicator */}
+      {/* Drop indicator – uvnitř karty (content-visibility ořezává obsah na její okraj) */}
       {dropIndicatorPosition === 'before' && (
-        <div className="absolute -left-[3px] bottom-0 top-0 z-10 w-[3px] rounded-full bg-blue-500" />
+        <div className="absolute bottom-0 left-0 top-0 z-10 w-[3px] rounded-full bg-blue-500" />
       )}
       {dropIndicatorPosition === 'after' && (
-        <div className="absolute -right-[3px] bottom-0 top-0 z-10 w-[3px] rounded-full bg-blue-500" />
+        <div className="absolute bottom-0 right-0 top-0 z-10 w-[3px] rounded-full bg-blue-500" />
       )}
 
       {/* Thumbnail */}
       <div className="relative aspect-[3/4] overflow-hidden rounded-md bg-slate-100">
         <img
           src={page.thumbnailUrl ?? page.imageUrl}
-          alt={cleanFilename(page.filename)}
+          alt={name}
           className="h-full w-full object-cover"
           loading="lazy"
           draggable={false}
@@ -527,8 +496,8 @@ const PageCard = memo(function PageCard({
 
       {/* Filename */}
       <div className="px-1 pb-2 pt-1.5">
-        <p className="truncate text-xs text-slate-700" title={cleanFilename(page.filename)}>
-          {cleanFilename(page.filename)}
+        <p className="truncate text-xs text-slate-700" title={name}>
+          {name}
         </p>
         {page.document && (
           <p className="mt-0.5 text-[10px] text-slate-400">
@@ -575,6 +544,20 @@ function rectsIntersect(
   );
 }
 
+interface ItemRect {
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function sameSet(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
 // ---------- Main component ----------
 export function FileGrid({
   pages,
@@ -589,8 +572,8 @@ export function FileGrid({
   onSetSelected,
   onSelectAll,
   onDeselectAll,
-  onProcessSelected,
-  onDeleteSelected,
+  onProcessPages,
+  onDeletePages,
   onImportClick,
   focusedItemId,
   onColumnsChange,
@@ -614,6 +597,42 @@ export function FileGrid({
     y: number;
     items: ContextMenuEntry[];
   } | null>(null);
+
+  // Aktuální props a výběr pro stabilní handlery: karty jsou memoizované,
+  // takže se handler nesmí měnit s každou změnou výběru – jinak by klik na
+  // jednu kartu překreslil všechny. Handlery čtou hodnoty až při události.
+  const latest = useRef({
+    pages,
+    selected,
+    readOnly,
+    onPageDoubleClick,
+    onCollectionDoubleClick,
+    onSetSelected,
+    onSelectAll,
+    onProcessPages,
+    onDeletePages,
+    onImportClick,
+    onToggleBlank,
+    onShareItem,
+    onReorderPages,
+    t,
+  });
+  latest.current = {
+    pages,
+    selected,
+    readOnly,
+    onPageDoubleClick,
+    onCollectionDoubleClick,
+    onSetSelected,
+    onSelectAll,
+    onProcessPages,
+    onDeletePages,
+    onImportClick,
+    onToggleBlank,
+    onShareItem,
+    onReorderPages,
+    t,
+  };
 
   // Rubber band state
   const [rubberBand, setRubberBand] = useState<RubberBandRect | null>(null);
@@ -695,127 +714,108 @@ export function FileGrid({
   }, []);
 
   // ---------- Context menu builders ----------
-  const buildPageContextMenu = useCallback(
-    (page: PageItem): ContextMenuEntry[] => {
-      const isDone = page.status === 'done';
-      const selCount = selected.size;
-      const items: ContextMenuEntry[] = [];
-
-      items.push({
-        label: t('contextMenuOpen'),
-        icon: <OpenIcon />,
-        onClick: () => onPageDoubleClick(page),
-      });
-
-      // Cizí svazek – zbytek menu jsou zápisové akce, které by API odmítlo.
-      if (readOnly) return items;
-
-      items.push({
-        label: t('contextMenuProcess'),
-        icon: <ProcessIcon />,
-        onClick: onProcessSelected,
-        disabled: isDone,
-      });
-
-      if (onToggleBlank) {
-        const isBlank = page.status === 'blank';
-        const selectedPageIds = Array.from(selected).length > 0 ? Array.from(selected) : [page.id];
-        items.push({
-          label: isBlank ? t('contextMenuCancelBlank') : t('contextMenuMarkBlank'),
-          icon: <BlankIcon />,
-          onClick: () => onToggleBlank(selectedPageIds, !isBlank),
-          disabled: isDone,
-        });
-      }
-
-      items.push({
-        label: t('contextMenuMoveTo'),
-        icon: <MoveIcon />,
-        onClick: () => {
-          // Placeholder – we could show a sub-menu, but for now we just hint
-        },
-        disabled: true,
-      });
-
-      if (onShareItem) {
-        items.push({ type: 'divider' });
-        items.push({
-          label: page.isPublic ? t('contextMenuShareSettings') : t('contextMenuSharePublic'),
-          icon: <ShareIcon />,
-          onClick: () => onShareItem(page.id, 'page'),
-        });
-      }
-
-      items.push({ type: 'divider' });
-
-      items.push({
-        label:
-          selCount > 1
-            ? t('contextMenuDeleteSelected', { count: selCount })
-            : t('contextMenuDelete'),
-        icon: <DeleteIcon />,
-        onClick: onDeleteSelected,
-        variant: 'danger',
-      });
-
-      return items;
-    },
-    [
+  // Akce menu dostávají explicitní ID (`contextTargetIds`): pravý klik na
+  // nevybranou stránku výběr teprve mění, takže se nesmí řídit výběrem z doby
+  // sestavení menu – jinak by „Smazat“ smazalo dříve vybrané stránky.
+  const buildPageContextMenu = useCallback((page: PageItem): ContextMenuEntry[] => {
+    const {
       t,
+      pages,
       selected,
       readOnly,
       onPageDoubleClick,
-      onProcessSelected,
-      onDeleteSelected,
+      onProcessPages,
+      onDeletePages,
       onToggleBlank,
       onShareItem,
-    ],
-  );
+    } = latest.current;
+    const ids = contextTargetIds(selected, page.id);
+    const pageById = new Map(pages.map((p) => [p.id, p]));
+    const items: ContextMenuEntry[] = [];
 
-  const buildCollectionContextMenu = useCallback(
-    (col: Collection): ContextMenuEntry[] => {
-      const items: ContextMenuEntry[] = [
-        {
-          label: t('contextMenuOpen'),
-          icon: <OpenIcon />,
-          onClick: () => onCollectionDoubleClick(col.id),
-        },
-        {
-          label: t('contextMenuRename'),
-          icon: <RenameIcon />,
-          onClick: () => {
-            // Placeholder for rename
-          },
-          disabled: true,
-        },
-      ];
+    items.push({
+      label: t('contextMenuOpen'),
+      icon: <OpenIcon />,
+      onClick: () => onPageDoubleClick(page),
+    });
 
-      if (onShareItem && col.canEdit !== false) {
-        items.push({ type: 'divider' });
-        items.push({
-          label: col.isPublic ? t('contextMenuShareSettings') : t('contextMenuSharePublic'),
-          icon: <ShareIcon />,
-          onClick: () => onShareItem(col.id, 'collection'),
-        });
-      }
+    // Cizí svazek – zbytek menu jsou zápisové akce, které by API odmítlo.
+    if (readOnly) return items;
 
+    // Je ve výběru co zpracovat? (ID mimo stránky = svazek, rozbalí ho až akce.)
+    const hasProcessable = ids.some((id) => {
+      const target = pageById.get(id);
+      return target === undefined || isProcessable(target);
+    });
+    items.push({
+      label: t('contextMenuProcess'),
+      icon: <ProcessIcon />,
+      onClick: () => onProcessPages(ids),
+      disabled: !hasProcessable,
+    });
+
+    if (onToggleBlank) {
+      // Jen nezpracované stránky (resp. prázdné při rušení) – hotová stránka
+      // ve výběru nesmí přijít o stav
+      const makeBlank = page.status !== 'blank';
+      const blankIds = blankToggleTargets(pages, ids, makeBlank);
+      items.push({
+        label: makeBlank ? t('contextMenuMarkBlank') : t('contextMenuCancelBlank'),
+        icon: <BlankIcon />,
+        onClick: () => onToggleBlank(blankIds, makeBlank),
+        disabled: blankIds.length === 0,
+      });
+    }
+
+    if (onShareItem) {
       items.push({ type: 'divider' });
       items.push({
-        label: t('contextMenuDelete'),
-        icon: <DeleteIcon />,
-        onClick: () => {
-          // Placeholder for collection delete
-        },
-        variant: 'danger',
-        disabled: true,
+        label: page.isPublic ? t('contextMenuShareSettings') : t('contextMenuSharePublic'),
+        icon: <ShareIcon />,
+        onClick: () => onShareItem(page.id, 'page'),
       });
+    }
 
-      return items;
-    },
-    [t, onCollectionDoubleClick, onShareItem],
-  );
+    items.push({ type: 'divider' });
+
+    const deleteCount = ids.filter((id) => pageById.has(id)).length;
+    items.push({
+      label:
+        deleteCount > 1
+          ? t('contextMenuDeleteSelected', { count: deleteCount })
+          : t('contextMenuDelete'),
+      icon: <DeleteIcon />,
+      onClick: () => onDeletePages(ids),
+      variant: 'danger',
+    });
+
+    return items;
+  }, []);
+
+  const buildCollectionContextMenu = useCallback((col: Collection): ContextMenuEntry[] => {
+    const { t, onCollectionDoubleClick, onShareItem } = latest.current;
+    const items: ContextMenuEntry[] = [
+      {
+        label: t('contextMenuOpen'),
+        icon: <OpenIcon />,
+        onClick: () => onCollectionDoubleClick(col.id),
+      },
+    ];
+
+    if (onShareItem && col.canEdit !== false) {
+      items.push({ type: 'divider' });
+      items.push({
+        label: col.isPublic ? t('contextMenuShareSettings') : t('contextMenuSharePublic'),
+        icon: <ShareIcon />,
+        onClick: () => onShareItem(col.id, 'collection'),
+      });
+    }
+
+    return items;
+  }, []);
 
   const buildEmptyContextMenu = useCallback((): ContextMenuEntry[] => {
+    const { t, readOnly, onSelectAll, onImportClick } = latest.current;
     const items: ContextMenuEntry[] = [
       {
         label: t('contextMenuSelectAll'),
@@ -831,7 +831,7 @@ export function FileGrid({
       });
     }
     return items;
-  }, [t, readOnly, onSelectAll, onImportClick]);
+  }, []);
 
   // ---------- Right-click handler ----------
   const handleContextMenu = useCallback(
@@ -842,18 +842,17 @@ export function FileGrid({
     ): void => {
       e.preventDefault();
       e.stopPropagation();
+      const { selected, onSetSelected } = latest.current;
 
       if (type === 'page' && item && 'filename' in item) {
         const page = item as PageItem;
-        // If right-clicked on unselected item, select it first
+        // Menu se sestaví nad cílem akce (viz contextTargetIds) ještě před
+        // změnou výběru; pravý klik na nevybranou položku ji pak vybere
+        const items = buildPageContextMenu(page);
         if (!selected.has(page.id)) {
           onSetSelected(new Set([page.id]));
         }
-        setContextMenu({
-          x: e.clientX,
-          y: e.clientY,
-          items: buildPageContextMenu(page),
-        });
+        setContextMenu({ x: e.clientX, y: e.clientY, items });
       } else if (type === 'collection' && item && 'name' in item) {
         const col = item as Collection;
         onSetSelected(new Set([col.id]));
@@ -871,86 +870,94 @@ export function FileGrid({
         });
       }
     },
-    [
-      selected,
-      onSetSelected,
-      buildPageContextMenu,
-      buildCollectionContextMenu,
-      buildEmptyContextMenu,
-    ],
+    [buildPageContextMenu, buildCollectionContextMenu, buildEmptyContextMenu],
   );
 
   // ---------- Rubber band (lasso) selection ----------
-  const handleMouseDownOnEmpty = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>): void => {
-      // Only left button, and only on the container itself (not on items)
-      if (e.button !== 0) return;
-      const target = e.target as HTMLElement;
-      // Check if mouse down was on the grid background, not on a child item
-      if (target !== containerRef.current && !target.classList.contains('filegrid-bg')) return;
+  const handleMouseDownOnEmpty = useCallback((e: React.MouseEvent<HTMLDivElement>): void => {
+    // Only left button, and only on the container itself (not on items)
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    // Check if mouse down was on the grid background, not on a child item
+    if (target !== containerRef.current && !target.classList.contains('filegrid-bg')) return;
 
-      const containerRect = containerRef.current?.getBoundingClientRect();
-      if (!containerRect) return;
+    const containerRect = containerRef.current?.getBoundingClientRect();
+    if (!containerRect) return;
 
-      const startX = e.clientX;
-      const startY = e.clientY;
+    const startX = e.clientX;
+    const startY = e.clientY;
 
-      rubberBandRef.current = { startX, startY, currentX: startX, currentY: startY };
-      rubberBandCtrlRef.current = e.metaKey || e.ctrlKey;
-      rubberBandInitialSelectionRef.current = rubberBandCtrlRef.current
-        ? new Set(selected)
-        : new Set<string>();
-      rubberBandUsedRef.current = false;
+    rubberBandRef.current = { startX, startY, currentX: startX, currentY: startY };
+    rubberBandCtrlRef.current = e.metaKey || e.ctrlKey;
+    rubberBandInitialSelectionRef.current = rubberBandCtrlRef.current
+      ? new Set(latest.current.selected)
+      : new Set<string>();
+    rubberBandUsedRef.current = false;
 
-      // We start tracking but don't show the band until mouse moves a bit
-      const handleMouseMove = (moveE: MouseEvent): void => {
-        if (!rubberBandRef.current) return;
-        rubberBandRef.current = {
-          ...rubberBandRef.current,
-          currentX: moveE.clientX,
-          currentY: moveE.clientY,
-        };
+    // Obdélníky karet se změří jednou na začátku tažení, ne při každém pohybu
+    // myši (N× getBoundingClientRect na každý mousemove). Po posunu stránky
+    // během tažení se změří znovu.
+    let itemRects: ItemRect[] | null = null;
+    const measureItems = (): ItemRect[] => {
+      const rects: ItemRect[] = [];
+      for (const [id, el] of itemRefsMap.current) {
+        const r = el.getBoundingClientRect();
+        rects.push({ id, left: r.left, top: r.top, width: r.width, height: r.height });
+      }
+      return rects;
+    };
+    const invalidateRects = (): void => {
+      itemRects = null;
+    };
+    let lastSelection: Set<string> | null = null;
 
-        const band = rubberBandRef.current;
-        const dist = Math.abs(band.currentX - band.startX) + Math.abs(band.currentY - band.startY);
+    // We start tracking but don't show the band until mouse moves a bit
+    const handleMouseMove = (moveE: MouseEvent): void => {
+      if (!rubberBandRef.current) return;
+      rubberBandRef.current = {
+        ...rubberBandRef.current,
+        currentX: moveE.clientX,
+        currentY: moveE.clientY,
+      };
 
-        if (dist > 5) {
-          rubberBandUsedRef.current = true;
-          setRubberBand({ ...band });
+      const band = rubberBandRef.current;
+      const dist = Math.abs(band.currentX - band.startX) + Math.abs(band.currentY - band.startY);
 
-          // Compute which items intersect
-          const bandRect = getRectFromBand(band);
-          const newSelected = new Set(rubberBandInitialSelectionRef.current);
+      if (dist > 5) {
+        rubberBandUsedRef.current = true;
+        setRubberBand({ ...band });
 
-          for (const [id, el] of itemRefsMap.current) {
-            const elRect = el.getBoundingClientRect();
-            const itemRect = {
-              left: elRect.left,
-              top: elRect.top,
-              width: elRect.width,
-              height: elRect.height,
-            };
-            if (rectsIntersect(bandRect, itemRect)) {
-              newSelected.add(id);
-            }
+        // Compute which items intersect
+        const bandRect = getRectFromBand(band);
+        const newSelected = new Set(rubberBandInitialSelectionRef.current);
+
+        itemRects ??= measureItems();
+        for (const itemRect of itemRects) {
+          if (rectsIntersect(bandRect, itemRect)) {
+            newSelected.add(itemRect.id);
           }
-
-          onSetSelected(newSelected);
         }
-      };
 
-      const handleMouseUp = (): void => {
-        rubberBandRef.current = null;
-        setRubberBand(null);
-        document.removeEventListener('mousemove', handleMouseMove);
-        document.removeEventListener('mouseup', handleMouseUp);
-      };
+        // Výběr měnit jen když se opravdu změnil (jinak překreslení na každý pohyb)
+        if (lastSelection === null || !sameSet(lastSelection, newSelected)) {
+          lastSelection = newSelected;
+          latest.current.onSetSelected(newSelected);
+        }
+      }
+    };
 
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
-    },
-    [selected, onSetSelected],
-  );
+    const handleMouseUp = (): void => {
+      rubberBandRef.current = null;
+      setRubberBand(null);
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.removeEventListener('scroll', invalidateRects, true);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    document.addEventListener('scroll', invalidateRects, true);
+  }, []);
 
   // ---------- Click on empty space = deselect ----------
   const handleContainerClick = useCallback(
@@ -972,15 +979,12 @@ export function FileGrid({
   );
 
   // ---------- Touch long-press for mobile ----------
-  const handleTouchStart = useCallback(
-    (id: string): void => {
-      touchTimerRef.current = setTimeout(() => {
-        setSelectionModeTouch(true);
-        onSetSelected(new Set([id]));
-      }, 500);
-    },
-    [onSetSelected],
-  );
+  const handleTouchStart = useCallback((id: string): void => {
+    touchTimerRef.current = setTimeout(() => {
+      setSelectionModeTouch(true);
+      latest.current.onSetSelected(new Set([id]));
+    }, 500);
+  }, []);
 
   const handleTouchEnd = useCallback((): void => {
     if (touchTimerRef.current !== null) {
@@ -1027,27 +1031,30 @@ export function FileGrid({
     setDropIndicator(null);
   }, []);
 
-  const handlePageReorderDrop = useCallback(
-    (e: React.DragEvent, targetPageId: string): void => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDropIndicator(null);
-      const raw = e.dataTransfer.getData('application/x-page-ids');
-      if (!raw) return;
-      const ids = JSON.parse(raw) as string[];
-      if (ids.length === 0) return;
-      if (ids.length === 1 && ids[0] === targetPageId) return;
-      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      const midX = rect.left + rect.width / 2;
-      const position: 'before' | 'after' = e.clientX < midX ? 'before' : 'after';
-      onReorderPages?.(ids, targetPageId, position);
-    },
-    [onReorderPages],
-  );
+  const handlePageReorderDrop = useCallback((e: React.DragEvent, targetPageId: string): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropIndicator(null);
+    const raw = e.dataTransfer.getData('application/x-page-ids');
+    if (!raw) return;
+    let ids: string[];
+    try {
+      ids = JSON.parse(raw) as string[];
+    } catch {
+      return;
+    }
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    if (ids.length === 1 && ids[0] === targetPageId) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const midX = rect.left + rect.width / 2;
+    const position: 'before' | 'after' = e.clientX < midX ? 'before' : 'after';
+    latest.current.onReorderPages?.(ids, targetPageId, position);
+  }, []);
 
   // Stable drag handler for PageCard
   const handlePageDragStart = useCallback(
     (e: React.DragEvent<HTMLDivElement>, page: PageItem, isPageSelected: boolean): void => {
+      const { selected, onSetSelected, t } = latest.current;
       if (!isPageSelected) {
         onSetSelected(new Set([page.id]));
       }
@@ -1061,7 +1068,7 @@ export function FileGrid({
       e.currentTarget.addEventListener('dragend', onDragEnd);
       if (ids.length > 1) {
         const ghost = document.createElement('div');
-        ghost.textContent = `${ids.length.toString()} stranek`;
+        ghost.textContent = t('dragPages', { count: ids.length });
         ghost.style.cssText =
           'position:fixed;top:-9999px;background:#3b82f6;color:white;padding:4px 10px;border-radius:8px;font-size:13px;font-weight:600;';
         document.body.appendChild(ghost);
@@ -1069,7 +1076,7 @@ export function FileGrid({
         setTimeout(() => document.body.removeChild(ghost), 0);
       }
     },
-    [selected, onSetSelected],
+    [],
   );
 
   if (pages.length === 0 && collections.length === 0) {
@@ -1174,7 +1181,7 @@ export function FileGrid({
                       <path d="M19.5 21a3 3 0 0 0 3-3v-4.5a3 3 0 0 0-3-3h-15a3 3 0 0 0-3 3V18a3 3 0 0 0 3 3h15ZM1.5 10.146V6a3 3 0 0 1 3-3h5.379a2.25 2.25 0 0 1 1.59.659l2.122 2.121c.14.141.331.22.53.22H19.5a3 3 0 0 1 3 3v1.146A4.483 4.483 0 0 0 19.5 12h-15a4.483 4.483 0 0 0-3 1.146Z" />
                     </svg>
                     <span className="absolute bottom-2 right-2 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 shadow-sm">
-                      {col._count.pages} str.
+                      {t('pageCountShort', { count: col._count.pages })}
                     </span>
                     {isColSearchActive && isColMatch && colMatchCount != null && (
                       <div className="absolute left-1 top-1 rounded-full bg-yellow-400 px-1.5 py-0.5 text-[9px] font-bold text-yellow-900">
@@ -1216,7 +1223,7 @@ export function FileGrid({
         <div className="filegrid-bg">
           {showCollections && collections.length > 0 && (
             <h3 className="filegrid-bg mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Stranky
+              {t('pagesHeading')}
             </h3>
           )}
           <div
@@ -1280,7 +1287,7 @@ export function FileGrid({
       {/* Touch selection mode indicator */}
       {selectionModeTouch && (
         <div className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-full bg-slate-800 px-4 py-2 text-sm text-white shadow-lg">
-          Rezhim vyberu
+          {t('selectionMode')}
           <button
             className="ml-3 text-blue-300 hover:text-blue-100"
             onClick={() => {
@@ -1288,7 +1295,7 @@ export function FileGrid({
               onDeselectAll();
             }}
           >
-            Zrušit
+            {t('selectionModeCancel')}
           </button>
         </div>
       )}

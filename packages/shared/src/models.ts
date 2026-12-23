@@ -17,8 +17,20 @@ export const OCR_MODEL = 'claude-opus-5-5';
  */
 export const OCR_EFFORT = 'medium' as const;
 
-/** Textové úlohy: retranslace, chat, kontexty svazků, metadata. */
-export const TEXT_MODEL = 'claude-sonnet-4-6';
+/**
+ * Textové úlohy: retranslace, chat, kontexty svazků, metadata.
+ *
+ * Sonnet 5.6 má thinking vždy zapnutý (účtuje se jako výstup a počítá se do
+ * `max_tokens` – limity v `llm-limits.ts` s tím počítají), odmítá `temperature`
+ * a odpověď může začínat blokem `thinking` – text se čte z bloků typu `text`.
+ */
+export const TEXT_MODEL = 'claude-sonnet-5-6';
+
+/**
+ * Úroveň uvažování textového modelu. Výchozí hodnota API je u Sonnet 5.6
+ * `medium`; nastavujeme ji explicitně, ať se chování nezmění s modelem.
+ */
+export const TEXT_EFFORT = 'medium' as const;
 
 /**
  * Pseudo-modely výsledků, které nevznikly placeným API voláním workeru: CLI režim

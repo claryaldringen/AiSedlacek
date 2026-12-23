@@ -88,12 +88,12 @@ describe('buildCliCallbackUrl', () => {
     const redirect = parseCliRedirect('http://127.0.0.1:5000/callback?token=evil&state=evil');
     expect(redirect).not.toBeNull();
 
-    const result = new URL(buildCliCallbackUrl(redirect!, { token: 'tok&en=1' }, 'st#ate'));
+    const result = new URL(buildCliCallbackUrl(redirect!, 'tok&en=1', 'st#ate'));
 
     expect(result.protocol).toBe('http:');
     expect(result.host).toBe('127.0.0.1:5000');
     expect(result.pathname).toBe('/callback');
-    expect(result.searchParams.getAll('token')).toEqual(['tok&en=1']);
+    expect(result.searchParams.getAll('code')).toEqual(['tok&en=1']);
     expect(result.searchParams.getAll('state')).toEqual(['st#ate']);
   });
 });
@@ -101,7 +101,7 @@ describe('buildCliCallbackUrl', () => {
 describe('buildCliCallbackUrl – jednorázový kód (CLI ≥ 0.3.0)', () => {
   it('předá jen kód, žádný token – ani podvržený v redirect URL', () => {
     const redirect = parseCliRedirect('http://127.0.0.1:5000/callback?token=evil&code=evil');
-    const result = new URL(buildCliCallbackUrl(redirect!, { code: 'abc' }, 'st'));
+    const result = new URL(buildCliCallbackUrl(redirect!, 'abc', 'st'));
 
     expect(result.searchParams.getAll('code')).toEqual(['abc']);
     expect(result.searchParams.has('token')).toBe(false);
@@ -116,8 +116,8 @@ describe('parseCodeChallenge', () => {
     expect(parseCodeChallenge(challenge, 'S256')).toEqual({ kind: 'pkce', challenge });
   });
 
-  it('bez výzvy → starší CLI, token postaru', () => {
-    expect(parseCodeChallenge(null, null)).toEqual({ kind: 'legacy' });
+  it('bez výzvy → CLI ≤ 0.2.0, přihlášení zrušeno', () => {
+    expect(parseCodeChallenge(null, null)).toEqual({ kind: 'outdated' });
   });
 
   it.each([

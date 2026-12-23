@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import cs from '@/messages/cs.json';
 
@@ -40,7 +40,6 @@ import { POST as register } from '@/app/api/auth/register/route';
 import { POST as forgotPassword } from '@/app/api/auth/forgot-password/route';
 import { POST as resetPassword } from '@/app/api/auth/reset-password/route';
 import { POST as sendVerification } from '@/app/api/auth/send-verification/route';
-import { POST as checkVerification } from '@/app/api/auth/check-verification/route';
 import { POST as nextAuthPost } from '@/app/api/auth/[...nextauth]/route';
 import { POST as stripeWebhook } from '@/app/api/billing/webhook/route';
 
@@ -95,7 +94,6 @@ describe('unauthenticated auth routes – body size limit', () => {
     ['forgot-password', forgotPassword, '/api/auth/forgot-password'],
     ['reset-password', resetPassword, '/api/auth/reset-password'],
     ['send-verification', sendVerification, '/api/auth/send-verification'],
-    ['check-verification', checkVerification, '/api/auth/check-verification'],
   ] as const)('%s rejects an oversized JSON body with 413', async (_name, handler, path) => {
     const res = await handler(jsonRequest(path, HUGE_JSON));
 
@@ -120,13 +118,6 @@ describe('unauthenticated auth routes – body size limit', () => {
 
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe(cs.api.invalidJson);
-  });
-
-  it('check-verification keeps its fail-safe answer for invalid JSON', async () => {
-    const res = await checkVerification(jsonRequest('/api/auth/check-verification', '{nope'));
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ verified: true });
   });
 });
 
@@ -196,6 +187,15 @@ describe('POST /api/auth/[...nextauth] – body size limit', () => {
 });
 
 describe('POST /api/billing/webhook – body size limit', () => {
+  // Bez konfigurace Stripe vrací webhook 503 ještě před čtením těla.
+  beforeEach(() => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_x');
+    vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'whsec_x');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('rejects an oversized payload with 413 before verifying the signature', async () => {
     const { request, sent } = streamingRequest('/api/billing/webhook', 5 * 1024 * 1024, {
       'stripe-signature': 't=1,v1=abc',
@@ -217,6 +217,6 @@ describe('POST /api/billing/webhook – body size limit', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(mockConstructEvent).toHaveBeenCalledWith(raw, 't=1,v1=abc', undefined);
+    expect(mockConstructEvent).toHaveBeenCalledWith(raw, 't=1,v1=abc', 'whsec_x');
   });
 });

@@ -153,6 +153,23 @@ describe('processWithClaudeBatch', () => {
     expect(texts).not.toContain('Kontext z předchozích stránek');
   });
 
+  it('uses English context prefix for every non-Czech target language', async () => {
+    setupMockStream(JSON.stringify({ imageIndex: 0, transcription: 't', translation: 'tr' }));
+
+    const images = [{ buffer: Buffer.from([0xff, 0xd8, 0x00]), pageId: 'p1', index: 0 }];
+
+    await processWithClaudeBatch(images, 'Transcribe the text.', {
+      previousContext: '[Page 1]\nPrevious text...',
+      language: 'de',
+    });
+
+    const apiCall = mockMessagesStream.mock.calls[0]![0] as Record<string, unknown>;
+    const messages = apiCall.messages as { content: { type: string; text?: string }[] }[];
+    const texts = messages[0]!.content.map((b) => b.text ?? '').join('\n');
+    expect(texts).toContain('Context from previous pages of the manuscript:');
+    expect(texts).not.toContain('Kontext z předchozích stránek');
+  });
+
   it('uses Czech context prefix by default', async () => {
     const result0 = {
       imageIndex: 0,

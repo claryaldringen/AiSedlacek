@@ -36,10 +36,22 @@ export const loginCommand = new Command('login')
     const redirect = `http://127.0.0.1:${port}/callback`;
     const authUrl = buildAuthUrl(config.server, state, redirect, pkce.challenge);
 
+    // Adresu vypisujeme vždy: na stroji bez prohlížeče (SSH, kontejner) `open` selže
+    // nebo neudělá nic a bez adresy by se nešlo přihlásit.
+    console.log(loginInstructions(authUrl));
+
     const spinner = ora('Otevírám prohlížeč pro přihlášení...').start();
 
     try {
-      await open(authUrl);
+      // Neúspěšné otevření prohlížeče není chyba přihlášení – adresa už je vypsaná.
+      // `open` může selhat i asynchronně (chybějící xdg-open) – událost error na
+      // podprocesu by bez posluchače shodila CLI.
+      try {
+        const child = await open(authUrl);
+        child.on('error', () => {});
+      } catch {
+        // prohlížeč není k dispozici
+      }
       spinner.text = 'Čekám na autorizaci v prohlížeči...';
 
       let timeoutId: ReturnType<typeof setTimeout>;
@@ -66,6 +78,15 @@ export const loginCommand = new Command('login')
       server.close();
     }
   });
+
+/** Text s autorizační adresou – vypisuje se vždy, i když se prohlížeč otevře sám. */
+export function loginInstructions(authUrl: string): string {
+  return (
+    'Pokud se prohlížeč neotevře sám, otevřete tuto adresu ručně ' +
+    '(na stejném počítači, kde běží `ais login`):\n\n' +
+    `  ${authUrl}\n`
+  );
+}
 
 function startCallbackServer(
   expectedState: string,

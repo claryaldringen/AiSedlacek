@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
 import { useSession } from 'next-auth/react';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { useDialogEscape } from '@/lib/use-dialog-escape';
 
 interface Member {
   userId: string;
@@ -137,6 +138,12 @@ export function ManageWorkspaceDialog({
     }
   }, [detail, t]);
 
+  // Escape i mimo fokus v dialogu; s otevřeným potvrzením nejdřív zruší potvrzení.
+  useDialogEscape(workspaceId !== null && !busy, () => {
+    if (pending) setPending(null);
+    else onClose();
+  });
+
   if (!workspaceId) return null;
 
   const isOwner = detail !== null && myId !== null && detail.ownerId === myId;
@@ -153,13 +160,16 @@ export function ManageWorkspaceDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="manage-workspace-dialog-title"
         className="relative w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') onClose();
-          e.stopPropagation();
-        }}
+        onKeyDown={(e) => e.stopPropagation()}
       >
-        <h2 className="mb-4 text-lg font-semibold text-slate-800">
+        <h2
+          id="manage-workspace-dialog-title"
+          className="mb-4 text-lg font-semibold text-slate-800"
+        >
           {t('title')}
           {detail ? `: ${detail.name}` : ''}
         </h2>
@@ -173,7 +183,7 @@ export function ManageWorkspaceDialog({
                 <h3 className="mb-1 text-sm font-medium text-slate-700">{t('inviteCode')}</h3>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 rounded bg-slate-100 px-2 py-1 font-mono text-sm text-slate-800">
-                    {detail.inviteCode ?? '—'}
+                    {detail.inviteCode ?? '–'}
                   </code>
                   <button
                     onClick={() => void copyCode()}

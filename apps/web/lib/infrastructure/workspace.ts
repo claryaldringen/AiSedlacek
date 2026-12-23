@@ -10,21 +10,29 @@ const PUBLIC_WORKSPACE_ID = 'public-workspace';
 export async function ensureWorkspaces(
   userId: string,
 ): Promise<{ homeId: string; publicId: string }> {
-  // Ensure public workspace exists and contains all public collections
-  await prisma.workspace.upsert({
+  // Volá se při každém GET /api/workspaces – v běžném případě (vše existuje a je
+  // zařazené) proto jen čte. Dřív každé čtení dělalo upsert a createMany přes
+  // všechny veřejné svazky i všechny svazky uživatele.
+  const publicWorkspace = await prisma.workspace.findUnique({
     where: { id: PUBLIC_WORKSPACE_ID },
-    create: { id: PUBLIC_WORKSPACE_ID, name: 'Veřejné dokumenty', type: 'public' },
-    update: {},
-  });
-
-  // Sync: add any public collections missing from the workspace
-  const publicCollections = await prisma.collection.findMany({
-    where: { isPublic: true },
     select: { id: true },
   });
-  if (publicCollections.length > 0) {
+  if (!publicWorkspace) {
+    await prisma.workspace.upsert({
+      where: { id: PUBLIC_WORKSPACE_ID },
+      create: { id: PUBLIC_WORKSPACE_ID, name: 'Veřejné dokumenty', type: 'public' },
+      update: {},
+    });
+  }
+
+  // Sync: add only public collections missing from the workspace
+  const missingPublic = await prisma.collection.findMany({
+    where: { isPublic: true, workspaceItems: { none: { workspaceId: PUBLIC_WORKSPACE_ID } } },
+    select: { id: true },
+  });
+  if (missingPublic.length > 0) {
     await prisma.workspaceItem.createMany({
-      data: publicCollections.map((c) => ({
+      data: missingPublic.map((c) => ({
         workspaceId: PUBLIC_WORKSPACE_ID,
         collectionId: c.id,
       })),
@@ -32,9 +40,12 @@ export async function ensureWorkspaces(
     });
   }
 
-  // Ensure user has home workspace
+  // Ensure user has home workspace. Unikátní index na (ownerId, type='home')
+  // ve schématu není – při souběžném prvním načtení mohou vzniknout dva; řazení
+  // zajistí, že se vždy vybere tentýž (nejstarší).
   let home = await prisma.workspace.findFirst({
     where: { ownerId: userId, type: 'home' },
+    orderBy: { createdAt: 'asc' },
   });
   if (!home) {
     home = await prisma.workspace.create({
@@ -47,14 +58,15 @@ export async function ensureWorkspaces(
     });
   }
 
-  // Always sync: ensure all user's collections are in home workspace
-  const collections = await prisma.collection.findMany({
-    where: { userId },
+  // Sync: only the user's collections missing from the home workspace
+  const homeId = home.id;
+  const missingOwn = await prisma.collection.findMany({
+    where: { userId, workspaceItems: { none: { workspaceId: homeId } } },
     select: { id: true },
   });
-  if (collections.length > 0) {
+  if (missingOwn.length > 0) {
     await prisma.workspaceItem.createMany({
-      data: collections.map((c) => ({ workspaceId: home.id, collectionId: c.id })),
+      data: missingOwn.map((c) => ({ workspaceId: homeId, collectionId: c.id })),
       skipDuplicates: true,
     });
   }
