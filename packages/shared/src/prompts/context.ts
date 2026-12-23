@@ -80,7 +80,7 @@ Formát:
 
 Kontext:
 ${context}`
-    : `Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in ${locale === 'en' ? 'English' : locale}.
+    : `Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in English.
 
 Format:
 {
