@@ -12,7 +12,7 @@ vi.mock('@/lib/infrastructure/db', () => ({
 }));
 
 const mockSync = vi.fn();
-vi.mock('@/lib/infrastructure/bank-payments', () => ({
+vi.mock('@/lib/infrastructure/uctarna-payments', () => ({
   syncPaymentRequest: (...args: unknown[]) => mockSync(...args),
   logSyncError: vi.fn(),
 }));
@@ -81,7 +81,7 @@ describe('POST /api/billing/uctarna-webhook', () => {
     expect(mockSync).toHaveBeenCalledTimes(1);
     // Synchronizace dostane lokální záznam – částku ani uživatele z těla webhooku nebere.
     expect(mockSync).toHaveBeenCalledWith(
-      { baseUrl: 'https://uctarna.test', apiKey: 'uct_x' },
+      { baseUrl: 'https://uctarna.test', apiKey: 'uct_x', publicOrigin: 'https://uctarna.test' },
       localRow,
     );
   });

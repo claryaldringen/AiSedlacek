@@ -3,7 +3,7 @@ import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { prisma } from '@/lib/infrastructure/db';
 import { rateLimit } from '@/lib/infrastructure/rate-limit';
-import { logSyncError, syncPaymentRequest, toView } from '@/lib/infrastructure/bank-payments';
+import { logSyncError, syncPaymentRequest, toView } from '@/lib/infrastructure/uctarna-payments';
 import { cancelPaymentRequest, getUctarnaConfig, UctarnaError } from '@/lib/infrastructure/uctarna';
 
 /** Nejvýš tolik zrušení na uživatele za okno (víc než kolik jde požadavků založit). */

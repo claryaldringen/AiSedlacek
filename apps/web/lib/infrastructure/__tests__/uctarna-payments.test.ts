@@ -34,18 +34,29 @@ vi.mock('@/lib/infrastructure/uctarna', async (importOriginal) => {
 });
 
 import {
+  buildReturnUrl,
   checkUserPayments,
   effectiveStatus,
   ledgerReferenceId,
   syncPaymentRequest,
   toView,
-} from '@/lib/infrastructure/bank-payments';
+} from '@/lib/infrastructure/uctarna-payments';
 import { UctarnaError } from '@/lib/infrastructure/uctarna';
 
 // ── Helpers ──────────────────────────────────────────────
 
 const ID = '0b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c11';
-const config = { baseUrl: 'https://uctarna.test', apiKey: 'k' };
+const CARD_URL = `https://uctarna.test/platba/${ID}/karta`;
+/** Zápis stavu „řeší se ručně“ – jen dosud nepřipsanému záznamu. */
+const MARK_MANUAL = {
+  where: { id: 'pr-1', creditedAt: null },
+  data: { status: 'manual', lastCheckedAt: expect.any(Date) },
+};
+const config = {
+  baseUrl: 'https://uctarna.test',
+  apiKey: 'k',
+  publicOrigin: 'https://uctarna.test',
+};
 
 type Local = Parameters<typeof syncPaymentRequest>[1];
 
@@ -60,6 +71,7 @@ function local(overrides: Partial<Local> = {}): Local {
     account: '2803462929/2010',
     iban: 'CZ3920100000002803462929',
     spayd: 'SPD*1.0*ACC:CZ39*AM:500.00*CC:CZK*X-VS:1300000001',
+    cardUrl: null,
     status: 'pending',
     paidAmountCzk: null,
     expiresAt: new Date('2027-01-20T12:00:00Z'),
@@ -86,7 +98,7 @@ function remote(overrides: Record<string, unknown> = {}): Record<string, unknown
     refundedAmountHalere: 0,
     payer: null,
     metadata: { userId: 'user-1' },
-    payment: { account: 'a', iban: 'b', spayd: 'SPD*1.0' },
+    payment: { account: 'a', iban: 'b', spayd: 'SPD*1.0', cardUrl: null },
     ...overrides,
   };
 }
@@ -231,7 +243,7 @@ describe('syncPaymentRequest', () => {
           creditedAt: null,
           status: status === 'pending' ? 'pending' : { not: 'paid' },
         },
-        data: { status, lastCheckedAt: expect.any(Date) },
+        data: { status, cardUrl: null, lastCheckedAt: expect.any(Date) },
       });
       expect(mockUpdate).not.toHaveBeenCalled();
     },
@@ -248,13 +260,9 @@ describe('syncPaymentRequest', () => {
 
     expect(result.outcome).toBe('manual');
     expect(mockCreateTransaction).not.toHaveBeenCalled();
-    expect(mockUpdateMany).not.toHaveBeenCalled();
     expect(errorSpy).toHaveBeenCalled();
-    // Pokus se zaznamená – po lhůtě se takový požadavek ověřuje jen občas.
-    expect(mockUpdate).toHaveBeenCalledWith({
-      where: { id: 'pr-1' },
-      data: { lastCheckedAt: expect.any(Date) },
-    });
+    // Přestane být „čekající“: žádný QR, žádné ověřování každých 20 s.
+    expect(mockUpdateMany).toHaveBeenCalledWith(MARK_MANUAL);
   });
 
   it('testovací platba kartou se nepřipíše', async () => {
@@ -275,11 +283,12 @@ describe('syncPaymentRequest', () => {
 
     expect(result.outcome).toBe('manual');
     expect(mockCreateTransaction).not.toHaveBeenCalled();
-    expect(mockUpdateMany).not.toHaveBeenCalled();
+    expect(mockUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mockUpdateMany).toHaveBeenCalledWith(MARK_MANUAL);
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('testovací platbou'));
   });
 
-  it('ostrá platba kartou se připíše s popisem platby kartou', async () => {
+  it('ostrá platba kartou se připíše jako dobití kartou (v historii „Karta“)', async () => {
     mockGetPaymentRequest.mockResolvedValue(
       paid({
         payer: {
@@ -298,9 +307,10 @@ describe('syncPaymentRequest', () => {
     expect(result.outcome).toBe('credited');
     expect(mockCreateTransaction).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: 'topup_bank',
+        type: 'topup_stripe',
+        amount: 500_000,
         amountCzk: 50_000,
-        description: 'Platba kartou (Účtárna): 500 Kč',
+        description: 'Dobití kartou: 500 Kč',
         referenceId: `uctarna-${ID}`,
       }),
     );
@@ -330,6 +340,33 @@ describe('syncPaymentRequest', () => {
 
     expect(result.outcome).toBe('manual');
     expect(mockCreateTransaction).not.toHaveBeenCalled();
+    expect(mockUpdateMany).toHaveBeenCalledWith(MARK_MANUAL);
+  });
+
+  it('požadavek řešený ručně se připíše, jakmile ho Účtárna hlásí jako řádně zaplacený', async () => {
+    mockGetPaymentRequest.mockResolvedValue(paid());
+
+    const result = await syncPaymentRequest(config, local({ status: 'manual' }));
+
+    expect(result.outcome).toBe('credited');
+    expect(mockCreateTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('nezaplacený požadavek si z Účtárny obnoví ověřený odkaz na kartu', async () => {
+    mockGetPaymentRequest.mockResolvedValue(
+      remote({ payment: { account: 'a', iban: 'b', spayd: 'SPD*1.0', cardUrl: CARD_URL } }),
+    );
+    await syncPaymentRequest(config, local());
+    expect(mockUpdateMany.mock.calls[0]![0].data.cardUrl).toBe(CARD_URL);
+
+    mockUpdateMany.mockClear();
+    mockGetPaymentRequest.mockResolvedValue(
+      remote({
+        payment: { account: 'a', iban: 'b', spayd: 'SPD*1.0', cardUrl: 'https://evil.example/x' },
+      }),
+    );
+    await syncPaymentRequest(config, local({ cardUrl: CARD_URL }));
+    expect(mockUpdateMany.mock.calls[0]![0].data.cardUrl).toBeNull();
   });
 
   it('zaplaceno bez zaplacené částky → ručně, nic nepřipíše', async () => {
@@ -430,8 +467,12 @@ describe('checkUserPayments', () => {
     const lateWhere = mockFindMany.mock.calls[1]![0].where;
     expect(lateWhere.userId).toBe('user-1');
     expect(lateWhere.createdAt).toEqual({ gt: expect.any(Date) });
+    // Čekající i pozdní od nejdéle neověřených – časový strop tak nikoho nevyhladoví.
+    const rotation = { lastCheckedAt: { sort: 'asc', nulls: 'first' } };
+    expect(mockFindMany.mock.calls[0]![0].orderBy).toEqual(rotation);
+    expect(mockFindMany.mock.calls[1]![0].orderBy).toEqual(rotation);
     expect(lateWhere.AND[0].OR).toEqual([
-      { status: { in: ['expired', 'cancelled'] } },
+      { status: { in: ['expired', 'cancelled', 'manual'] } },
       { status: 'pending', expiresAt: { lte: expect.any(Date) } },
     ]);
     expect(lateWhere.AND[1].OR).toEqual([
@@ -492,6 +533,20 @@ describe('zobrazení', () => {
     expect(toView(local(), now)).toMatchObject({ status: 'expired', spayd: null });
   });
 
+  it('odkaz na kartu jen u čekajícího; ručně řešený nemá QR ani kartu', () => {
+    const now = new Date('2027-01-14T00:00:00Z');
+    expect(toView(local({ cardUrl: CARD_URL }), now).cardUrl).toBe(CARD_URL);
+    expect(toView(local({ cardUrl: CARD_URL, status: 'paid' }), now).cardUrl).toBeNull();
+    expect(toView(local({ cardUrl: CARD_URL, status: 'manual' }), now)).toMatchObject({
+      status: 'manual',
+      spayd: null,
+      cardUrl: null,
+    });
+    expect(
+      toView(local({ cardUrl: CARD_URL }), new Date('2027-02-01T00:00:00Z')).cardUrl,
+    ).toBeNull();
+  });
+
   it('čekající požadavek nese údaje k platbě, ale ne id z Účtárny ani uživatele', () => {
     const view = toView(local(), new Date('2027-01-14T00:00:00Z'));
     expect(view).toMatchObject({
@@ -504,5 +559,30 @@ describe('zobrazení', () => {
     expect(view).not.toHaveProperty('uctarnaId');
     expect(view).not.toHaveProperty('userId');
     expect(view).not.toHaveProperty('reference');
+  });
+});
+
+describe('buildReturnUrl', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('skládá adresu z NEXTAUTH_URL, jazyka a id platby', () => {
+    vi.stubEnv('NEXTAUTH_URL', 'https://aisedlacek.com/');
+    expect(buildReturnUrl('cs', 'abc-123')).toBe(
+      'https://aisedlacek.com/cs/workspace/billing?payment=abc-123',
+    );
+    expect(buildReturnUrl('en', 'a b')).toBe(
+      'https://aisedlacek.com/en/workspace/billing?payment=a%20b',
+    );
+  });
+
+  it('http jen lokálně; jinak se returnUrl neposílá (Účtárna by požadavek odmítla)', () => {
+    vi.stubEnv('NEXTAUTH_URL', 'http://localhost:3003');
+    expect(buildReturnUrl('cs', 'p1')).toBe(
+      'http://localhost:3003/cs/workspace/billing?payment=p1',
+    );
+    vi.stubEnv('NEXTAUTH_URL', 'http://aisedlacek.com');
+    expect(buildReturnUrl('cs', 'p1')).toBeUndefined();
+    vi.stubEnv('NEXTAUTH_URL', '');
+    expect(buildReturnUrl('cs', 'p1')).toBeUndefined();
   });
 });

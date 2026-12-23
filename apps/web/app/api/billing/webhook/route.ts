@@ -7,6 +7,13 @@ import { readTextBody } from '@/lib/infrastructure/read-body';
 // před obřím tělem (viz read-body.ts).
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
 
+/**
+ * DOČASNÉ – webhook přímého napojení na Stripe. Od 2026-12 jde platba kartou
+ * přes Účtárnu a AiSedlacek vlastní Checkout nezakládá; routa zůstává jednu
+ * verzi jen kvůli platbám rozpracovaným v okamžiku nasazení (Checkout session
+ * platí 24 h). V následující verzi odstranit i s balíčkem `stripe`
+ * a proměnnými `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET`.
+ */
 export async function POST(request: Request): Promise<NextResponse> {
   const secretKey = process.env.STRIPE_SECRET_KEY;
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
@@ -40,6 +47,14 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   if (event.type === 'checkout.session.completed') {
     const session = event.data.object as Stripe.Checkout.Session;
+    // Účet Stripe může sdílet Účtárna: její platební stránky nesou
+    // `client_reference_id` a `metadata.payment_request` (AiSedlacek je nikdy
+    // nenastavoval). Takovou platbu připisuje Účtárna přes svůj webhook –
+    // tady by se připsala podruhé.
+    if (session.client_reference_id || session.metadata?.payment_request) {
+      return NextResponse.json({ received: true });
+    }
+
     const userId = session.metadata?.userId;
     const amountTotal = session.amount_total; // in halire
 

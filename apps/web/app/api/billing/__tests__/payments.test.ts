@@ -60,19 +60,20 @@ vi.mock('@/lib/infrastructure/uctarna', async (importOriginal) => {
   };
 });
 
-import { GET, POST } from '@/app/api/billing/bank-payments/route';
-import { POST as CANCEL } from '@/app/api/billing/bank-payments/[id]/cancel/route';
-import { POST as CHECK } from '@/app/api/billing/bank-payments/check/route';
+import { GET, POST } from '@/app/api/billing/payments/route';
+import { POST as CANCEL } from '@/app/api/billing/payments/[id]/cancel/route';
+import { POST as CHECK } from '@/app/api/billing/payments/check/route';
 import { resetRateLimit } from '@/lib/infrastructure/rate-limit';
 import { UctarnaError } from '@/lib/infrastructure/uctarna';
 
 // ── Helpers ──────────────────────────────────────────────
 
 const ID = '0b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c11';
+const CARD_URL = `https://uctarna.test/platba/${ID}/karta`;
 const SPAYD = 'SPD*1.0*ACC:CZ3920100000002803462929*AM:500.00*CC:CZK*X-VS:1300000001';
 
 function createRequest(body: string): Request {
-  return new Request('http://localhost/api/billing/bank-payments', {
+  return new Request('http://localhost/api/billing/payments', {
     method: 'POST',
     body,
     headers: { 'content-type': 'application/json', 'x-locale': 'cs' },
@@ -80,7 +81,7 @@ function createRequest(body: string): Request {
 }
 
 function cancelRequest(): Request {
-  return new Request('http://localhost/api/billing/bank-payments/pr-1/cancel', {
+  return new Request('http://localhost/api/billing/payments/pr-1/cancel', {
     method: 'POST',
     headers: { 'x-locale': 'cs' },
   });
@@ -102,7 +103,12 @@ function remote(overrides: Record<string, unknown> = {}): Record<string, unknown
     refundedAmountHalere: 0,
     payer: null,
     metadata: { userId: 'user-1' },
-    payment: { account: '2803462929/2010', iban: 'CZ3920100000002803462929', spayd: SPAYD },
+    payment: {
+      account: '2803462929/2010',
+      iban: 'CZ3920100000002803462929',
+      spayd: SPAYD,
+      cardUrl: CARD_URL,
+    },
     ...overrides,
   };
 }
@@ -118,6 +124,7 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     account: '2803462929/2010',
     iban: 'CZ3920100000002803462929',
     spayd: SPAYD,
+    cardUrl: null,
     status: 'pending',
     paidAmountCzk: null,
     expiresAt: new Date(Date.now() + 86_400_000),
@@ -134,6 +141,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('UCTARNA_URL', 'https://uctarna.test');
   vi.stubEnv('UCTARNA_API_KEY', 'uct_x');
+  vi.stubEnv('NEXTAUTH_URL', 'https://aisedlacek.test');
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   resetRateLimit('bank-payment-create:user-1');
@@ -160,7 +168,7 @@ afterEach(() => {
 
 // ── Tests ────────────────────────────────────────────────
 
-describe('POST /api/billing/bank-payments', () => {
+describe('POST /api/billing/payments', () => {
   it('založí požadavek v Účtárně a uloží ho uživateli', async () => {
     const res = await POST(createRequest(JSON.stringify({ amountCzk: 500 })));
 
@@ -171,14 +179,22 @@ describe('POST /api/billing/bank-payments', () => {
       metadata: { userId: 'user-1' },
     });
     expect(input.reference).toMatch(/^aisedlacek-topup-[0-9a-f-]{36}$/);
+    // Návrat z platby kartou: stránka dobíjení v jazyce uživatele s id lokálního
+    // záznamu – z konfigurace serveru, ne z hlavičky Host.
+    const paymentId = input.reference.replace('aisedlacek-topup-', '');
+    expect(input.returnUrl).toBe(
+      `https://aisedlacek.test/cs/workspace/billing?payment=${paymentId}`,
+    );
     // Platnost týden.
     expect(input.expiresAt.getTime() - Date.now()).toBeGreaterThan(6.9 * 86_400_000);
     expect(input.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(7 * 86_400_000);
 
     expect(mockCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
+        id: paymentId,
         userId: 'user-1',
         uctarnaId: ID,
+        cardUrl: CARD_URL,
         reference: input.reference,
         amountCzk: 50_000,
         variableSymbol: '1300000001',
@@ -189,16 +205,49 @@ describe('POST /api/billing/bank-payments', () => {
 
     const body = await res.json();
     expect(body.request).toMatchObject({
-      id: 'pr-1',
+      id: paymentId,
       status: 'pending',
       amountCzk: 50_000,
       variableSymbol: '1300000001',
       account: '2803462929/2010',
       spayd: SPAYD,
+      // Odkaz na kartu dostane jen vlastník požadavku (nese id z Účtárny).
+      cardUrl: CARD_URL,
     });
-    // Id z Účtárny ani klíč se do prohlížeče nedostanou.
-    expect(JSON.stringify(body)).not.toContain(ID);
     expect(JSON.stringify(body)).not.toContain('uct_x');
+  });
+
+  it('adresa návratu nevychází z hlavičky Host', async () => {
+    const req = new Request('http://evil.example/api/billing/payments', {
+      method: 'POST',
+      body: JSON.stringify({ amountCzk: 500 }),
+      headers: { 'content-type': 'application/json', host: 'evil.example', 'x-locale': 'en' },
+    });
+
+    await POST(req);
+
+    expect(mockCreateRemote.mock.calls[0]![1].returnUrl).toMatch(
+      /^https:\/\/aisedlacek\.test\/en\/workspace\/billing\?payment=/,
+    );
+  });
+
+  it.each([
+    ['na cizího hostitele', 'https://evil.example/platba/x/karta'],
+    ['na jiný požadavek', 'https://uctarna.test/platba/1b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c22/karta'],
+    ['chybí (karta v Účtárně není zapnutá)', null],
+  ])('odkaz na kartu %s se neuloží ani nevrátí', async (_name, cardUrl) => {
+    mockCreateRemote.mockImplementation(async (_c: unknown, input: { reference: string }) =>
+      remote({
+        reference: input.reference,
+        payment: { account: 'a', iban: 'b', spayd: SPAYD, cardUrl },
+      }),
+    );
+
+    const res = await POST(createRequest(JSON.stringify({ amountCzk: 500 })));
+
+    expect(res.status).toBe(201);
+    expect(mockCreate.mock.calls[0]![0].data.cardUrl).toBeNull();
+    expect((await res.json()).request.cardUrl).toBeNull();
   });
 
   it.each([
@@ -316,7 +365,7 @@ describe('POST /api/billing/bank-payments', () => {
   });
 });
 
-describe('GET /api/billing/bank-payments', () => {
+describe('GET /api/billing/payments', () => {
   it('vrátí jen požadavky přihlášeného uživatele', async () => {
     mockFindMany.mockResolvedValueOnce([row()]).mockResolvedValueOnce([]);
 
@@ -330,7 +379,7 @@ describe('GET /api/billing/bank-payments', () => {
   });
 });
 
-describe('POST /api/billing/bank-payments/[id]/cancel', () => {
+describe('POST /api/billing/payments/[id]/cancel', () => {
   it('cizí nebo neznámý požadavek → 404, Účtárna se nevolá', async () => {
     mockFindFirst.mockResolvedValue(null);
 
@@ -416,7 +465,7 @@ describe('POST /api/billing/bank-payments/[id]/cancel', () => {
   });
 });
 
-describe('POST /api/billing/bank-payments/check', () => {
+describe('POST /api/billing/payments/check', () => {
   it('vrátí počet připsaných plateb, zůstatek a přehled', async () => {
     const res = await CHECK();
 

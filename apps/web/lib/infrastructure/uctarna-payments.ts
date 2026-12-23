@@ -1,8 +1,9 @@
 /**
- * Dobíjení kreditu převodem / QR platbou přes Účtárnu.
+ * Dobíjení kreditu přes Účtárnu – převodem / QR platbou nebo kartou.
  *
  * Každé dobití je jeden platební požadavek v Účtárně s vlastním variabilním
- * symbolem; lokální `PaymentRequest` drží jeho id, vlastníka a údaje k platbě.
+ * symbolem; lokální `PaymentRequest` drží jeho id, vlastníka a údaje k platbě
+ * (včetně ověřeného odkazu na platbu kartou). Zaplatit ho jde kterýmkoli způsobem.
  * Kredit se připisuje jen tady (`syncPaymentRequest`) a vždy až podle stavu
  * přečteného dotazem do Účtárny – webhook je jen podnět k ověření.
  */
@@ -12,6 +13,7 @@ import { prisma } from '@/lib/infrastructure/db';
 import { createTransaction, czkToTokens } from '@/lib/infrastructure/billing';
 import {
   getPaymentRequest,
+  trustedCardUrl,
   UctarnaError,
   type UctarnaConfig,
   type UctarnaPaymentRequest,
@@ -51,6 +53,29 @@ const LISTED_CLOSED_REQUESTS = 5;
 /** `TokenTransaction.amount` je Int (int4) – větší kredit nejde zapsat. */
 const MAX_LEDGER_AMOUNT = 2_147_483_647;
 
+const LOCAL_HTTP_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+/**
+ * Adresa, kam Účtárna (resp. Stripe) vrátí uživatele po platbě kartou: stránka
+ * dobíjení v jeho jazyce s id platby. Skládá se z konfigurace serveru
+ * (`NEXTAUTH_URL`), nikdy z hlavičky Host. Účtárna bere jen https (http jen
+ * lokálně) – s jinou adresou se `returnUrl` neposílá a po platbě zůstane
+ * uživatel na stránce Účtárny.
+ */
+export function buildReturnUrl(locale: string, paymentId: string): string | undefined {
+  let base: URL;
+  try {
+    base = new URL((process.env.NEXTAUTH_URL ?? '').trim());
+  } catch {
+    return undefined;
+  }
+  const allowed =
+    base.protocol === 'https:' ||
+    (base.protocol === 'http:' && LOCAL_HTTP_HOSTS.has(base.hostname));
+  if (!allowed) return undefined;
+  return `${base.origin}/${locale}/workspace/billing?payment=${encodeURIComponent(paymentId)}`;
+}
+
 /** Klíč idempotence v ledgeru – stabilní podle id požadavku v Účtárně. */
 export function ledgerReferenceId(uctarnaId: string): string {
   return `uctarna-${uctarnaId}`;
@@ -60,7 +85,13 @@ function formatHalere(halere: number): string {
   return halere % 100 === 0 ? String(halere / 100) : (halere / 100).toFixed(2);
 }
 
-export type PaymentStatus = 'pending' | 'paid' | 'expired' | 'cancelled';
+/**
+ * `manual` je jen lokální stav: Účtárna hlásí zaplaceno, ale kredit nejde
+ * připsat automaticky (testovací platba, vratka před připsáním, nesoulad
+ * s lokálním záznamem). Takový požadavek už není „čekající“ – neukazuje QR,
+ * nepočítá se do stropu a ověřuje se jen občas.
+ */
+export type PaymentStatus = 'pending' | 'paid' | 'expired' | 'cancelled' | 'manual';
 
 /** Požadavek tak, jak ho vidí prohlížeč (bez interních polí a id z Účtárny). */
 export interface PaymentRequestView {
@@ -75,6 +106,8 @@ export interface PaymentRequestView {
   iban: string;
   /** Řetězec QR Platby – jen u čekajícího požadavku. */
   spayd: string | null;
+  /** Odkaz na platbu kartou (ověřený při uložení) – jen u čekajícího; `null` = bez karty. */
+  cardUrl: string | null;
   expiresAt: string;
   createdAt: string;
   paidAt: string | null;
@@ -103,6 +136,7 @@ export function toView(request: PaymentRequest, now = new Date()): PaymentReques
     account: request.account,
     iban: request.iban,
     spayd: status === 'pending' ? request.spayd : null,
+    cardUrl: status === 'pending' ? request.cardUrl : null,
     expiresAt: request.expiresAt.toISOString(),
     createdAt: request.createdAt.toISOString(),
     paidAt: request.paidAt?.toISOString() ?? null,
@@ -177,7 +211,7 @@ export async function syncPaymentRequest(
       `[uctarna] Požadavek ${local.uctarnaId} (uživatel ${local.userId}) nesedí s lokálním ` +
         `záznamem: ${mismatch} – nepřipisuje se, vyřešit ručně`,
     );
-    return { outcome: 'manual', request: await touch(local, now) };
+    return { outcome: 'manual', request: await markManual(local, now) };
   }
 
   if (remote.refundedAmountHalere > 0) {
@@ -209,7 +243,8 @@ export async function syncPaymentRequest(
         creditedAt: null,
         status: remote.status === 'pending' ? 'pending' : { not: 'paid' },
       },
-      data: { status: remote.status, lastCheckedAt: now },
+      // Odkaz na kartu se může změnit (karta v Účtárně zapnutá až později).
+      data: { status: remote.status, cardUrl: trustedCardUrl(config, remote), lastCheckedAt: now },
     });
     const request = (await prisma.paymentRequest.findUnique({ where: { id: local.id } })) ?? local;
     if (updated.count === 0 && request.creditedAt) {
@@ -225,7 +260,7 @@ export async function syncPaymentRequest(
       `[uctarna] Požadavek ${local.uctarnaId} (uživatel ${local.userId}) je zaplacený, ` +
         'ale bez zaplacené částky – připsat ručně',
     );
-    return { outcome: 'manual', request: await touch(local, now) };
+    return { outcome: 'manual', request: await markManual(local, now) };
   }
 
   if (local.creditedAt) {
@@ -253,7 +288,7 @@ export async function syncPaymentRequest(
       `[uctarna] Požadavek ${local.uctarnaId} (uživatel ${local.userId}) je zaplacený ` +
         `testovací platbou (${formatHalere(paid)} Kč) – nepřipisuje se`,
     );
-    return { outcome: 'manual', request: await touch(local, now) };
+    return { outcome: 'manual', request: await markManual(local, now) };
   }
 
   if (remote.refundedAmountHalere > 0) {
@@ -262,7 +297,7 @@ export async function syncPaymentRequest(
       `[uctarna] Požadavek ${local.uctarnaId} (uživatel ${local.userId}) má vratku ještě ` +
         'před připsáním kreditu – nepřipisuje se, vyřešit ručně',
     );
-    return { outcome: 'manual', request: await touch(local, now) };
+    return { outcome: 'manual', request: await markManual(local, now) };
   }
 
   const tokens = czkToTokens(paid);
@@ -271,7 +306,7 @@ export async function syncPaymentRequest(
       `[uctarna] Platba ${local.uctarnaId} (${formatHalere(paid)} Kč, uživatel ${local.userId}) ` +
         'je mimo rozsah ledgeru – připsat ručně',
     );
-    return { outcome: 'manual', request: await touch(local, now) };
+    return { outcome: 'manual', request: await markManual(local, now) };
   }
 
   if (paid !== local.amountCzk) {
@@ -288,16 +323,18 @@ export async function syncPaymentRequest(
     );
   }
 
+  const byCard = remote.payer?.method === 'card';
   // Idempotentní: při opakování vrátí existující záznam a nic nepřipíše.
   await createTransaction({
     userId: local.userId,
-    type: 'topup_bank',
+    // Typ a popis jako dřív u přímého Stripe / převodu – historie v UI je čte stejně
+    // („Karta“ / „Převod“). Idempotenci drží referenceId, ne typ.
+    type: byCard ? 'topup_stripe' : 'topup_bank',
     amount: tokens,
     amountCzk: paid,
-    description:
-      remote.payer?.method === 'card'
-        ? `Platba kartou (Účtárna): ${formatHalere(paid)} Kč`
-        : `Bankovní převod: ${formatHalere(paid)} Kč`,
+    description: byCard
+      ? `Dobití kartou: ${formatHalere(paid)} Kč`
+      : `Bankovní převod: ${formatHalere(paid)} Kč`,
     referenceId: ledgerReferenceId(local.uctarnaId),
   });
 
@@ -322,6 +359,19 @@ export async function syncPaymentRequest(
     return { outcome: 'credited', request };
   }
   return { outcome: 'already_credited', request };
+}
+
+/**
+ * Označí dosud nepřipsaný požadavek jako „řeší se ručně“. Další ověření ho
+ * může z tohoto stavu dostat (např. Účtárna doplní částku) – připsání se
+ * řídí jen tím, co vrátí Účtárna, ne lokálním stavem.
+ */
+async function markManual(local: PaymentRequest, now: Date): Promise<PaymentRequest> {
+  await prisma.paymentRequest.updateMany({
+    where: { id: local.id, creditedAt: null },
+    data: { status: 'manual', lastCheckedAt: now },
+  });
+  return (await prisma.paymentRequest.findUnique({ where: { id: local.id } })) ?? local;
 }
 
 function touch(local: PaymentRequest, now: Date): Promise<PaymentRequest> {
@@ -349,10 +399,12 @@ export async function checkUserPayments(
   const [pending, late] = await Promise.all([
     prisma.paymentRequest.findMany({
       where: { userId, status: 'pending', expiresAt: { gt: now } },
-      orderBy: { createdAt: 'desc' },
+      // Nejdéle neověřené napřed: když ověření utne časový strop, příště se
+      // začne těmi, na které se nedostalo.
+      orderBy: { lastCheckedAt: { sort: 'asc', nulls: 'first' } },
       take: MAX_PENDING_CHECKS,
     }),
-    // Zrušené a prošlé – a také „pending“ po lhůtě: požadavek, který nejde ověřit
+    // Zrušené, prošlé a ručně řešené – a také „pending“ po lhůtě: požadavek, který nejde ověřit
     // (404, nesoulad, zaplaceno bez částky), by jinak zůstal čekající navždy
     // a ověřoval se při každém dotazu. Všechny jen občas a jen v okně.
     prisma.paymentRequest.findMany({
@@ -362,7 +414,7 @@ export async function checkUserPayments(
         AND: [
           {
             OR: [
-              { status: { in: ['expired', 'cancelled'] } },
+              { status: { in: ['expired', 'cancelled', 'manual'] } },
               { status: 'pending', expiresAt: { lte: now } },
             ],
           },
@@ -374,7 +426,7 @@ export async function checkUserPayments(
           },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { lastCheckedAt: { sort: 'asc', nulls: 'first' } },
       take: MAX_LATE_CHECKS,
     }),
   ]);

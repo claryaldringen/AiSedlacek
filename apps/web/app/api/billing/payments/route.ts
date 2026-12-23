@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
-import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { getApiTranslations, getLocaleFromRequest } from '@/lib/infrastructure/api-locale';
 import { prisma } from '@/lib/infrastructure/db';
 import { rateLimit } from '@/lib/infrastructure/rate-limit';
 import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
@@ -11,13 +11,15 @@ import {
   MAX_OPEN_REQUESTS,
   PAYMENT_VALIDITY_MS,
   REFERENCE_PREFIX,
+  buildReturnUrl,
   listPaymentRequests,
   toView,
-} from '@/lib/infrastructure/bank-payments';
+} from '@/lib/infrastructure/uctarna-payments';
 import {
   cancelPaymentRequest,
   createPaymentRequest,
   getUctarnaConfig,
+  trustedCardUrl,
   UctarnaError,
   type CreatePaymentRequestInput,
   type UctarnaConfig,
@@ -63,8 +65,9 @@ async function createWithRetry(
 }
 
 /**
- * Založí platbu převodem: požadavek v Účtárně (ta přidělí variabilní symbol
- * a složí QR Platbu) a lokální záznam, podle kterého se platba později připíše.
+ * Založí dobití: požadavek v Účtárně (ta přidělí variabilní symbol, složí QR
+ * Platbu a dá odkaz na platbu kartou) a lokální záznam, podle kterého se
+ * platba později připíše. Uživatel pak zaplatí převodem, nebo kartou.
  */
 export async function POST(request: Request): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -115,7 +118,9 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   const amountHalere = amountCzk * 100;
-  const reference = `${REFERENCE_PREFIX}${randomUUID()}`;
+  // Id lokálního záznamu je známé předem: nese ho `reference` i adresa návratu.
+  const paymentId = randomUUID();
+  const reference = `${REFERENCE_PREFIX}${paymentId}`;
   const expiresAt = new Date(now.getTime() + PAYMENT_VALIDITY_MS);
 
   let remote: UctarnaPaymentRequest;
@@ -125,6 +130,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       amountHalere,
       description: 'Dobití kreditu AI Sedláček',
       expiresAt,
+      returnUrl: buildReturnUrl(getLocaleFromRequest(request), paymentId),
       metadata: { userId },
     });
   } catch (err) {
@@ -157,6 +163,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       if (stillOpen >= MAX_OPEN_REQUESTS) throw new TooManyOpenRequestsError();
       return tx.paymentRequest.create({
         data: {
+          id: paymentId,
           userId,
           uctarnaId: remote.id,
           reference,
@@ -165,6 +172,8 @@ export async function POST(request: Request): Promise<NextResponse> {
           account: remote.payment.account,
           iban: remote.payment.iban,
           spayd: remote.payment.spayd,
+          // Jen odkaz ověřený proti veřejné adrese Účtárny z konfigurace.
+          cardUrl: trustedCardUrl(config, remote),
           status: 'pending',
           expiresAt: remote.expiresAt ?? expiresAt,
         },

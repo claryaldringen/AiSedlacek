@@ -15,3 +15,22 @@ export function countNewlyPaid(
     (p) => p.status === 'paid' && previous.has(p.id) && previous.get(p.id) !== 'paid',
   ).length;
 }
+
+/**
+ * Co ukázat po návratu z platby kartou (`?payment=<id>`).
+ *
+ * Samotný návrat nic neznamená – na tu adresu vede i odkaz „zpět“ bez
+ * zaplacení a potvrzení od brány chodí se zpožděním. „Zaplaceno“ proto říká
+ * jen stav ze serveru; do té doby `processing`. Platba, kterou přehled
+ * uživatele nezná (cizí nebo smyšlené id), nedá nic.
+ */
+export function cardReturnState(
+  payments: ReadonlyArray<{ id: string; status: string }>,
+  returnedId: string | null,
+): 'paid' | 'processing' | null {
+  if (!returnedId) return null;
+  const payment = payments.find((p) => p.id === returnedId);
+  if (!payment) return null;
+  if (payment.status === 'paid') return 'paid';
+  return payment.status === 'pending' ? 'processing' : null;
+}

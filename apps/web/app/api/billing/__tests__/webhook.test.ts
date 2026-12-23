@@ -100,6 +100,36 @@ describe('POST /api/billing/webhook', () => {
     ]);
   });
 
+  // Sdílený účet Stripe: platební stránky zakládá i Účtárna a připisuje je sama
+  // (přes svůj webhook) – starý webhook AiSedlacku je nesmí připsat podruhé.
+  it.each([
+    [
+      'client_reference_id (id požadavku v Účtárně)',
+      { client_reference_id: '0b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c11', metadata: {} },
+    ],
+    [
+      'metadata.payment_request',
+      {
+        metadata: { payment_request: '0b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c11', client: 'aisedlacek' },
+      },
+    ],
+    [
+      'obojí i s userId v metadatech',
+      {
+        client_reference_id: '0b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c11',
+        metadata: { payment_request: 'x', userId: 'user-1' },
+      },
+    ],
+  ])('ignores a Checkout session created by Účtárna: %s', async (_name, overrides) => {
+    mockConstructEvent.mockReturnValue(completedSession(overrides));
+
+    const res = await POST(request());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+  });
+
   it('does not credit a session in another currency', async () => {
     mockConstructEvent.mockReturnValue(completedSession({ currency: 'eur' }));
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

@@ -19,6 +19,12 @@ export interface UctarnaConfig {
   /** Základ adresy bez koncového lomítka, např. `https://uctarna.example.cz`. */
   baseUrl: string;
   apiKey: string;
+  /**
+   * Origin veřejné adresy Účtárny (`https://…`) – jen na něj smí vést odkaz na
+   * platbu kartou. Bere se z `UCTARNA_PUBLIC_URL`, jinak z `UCTARNA_URL`, je-li
+   * https; `null` = veřejná adresa není známá a platba kartou se nenabízí.
+   */
+  publicOrigin: string | null;
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -44,7 +50,30 @@ export function getUctarnaConfig(): UctarnaConfig | null {
   if (!secure && !localHttp) return reportInvalidUrl();
   if (url.username || url.password || url.search || url.hash) return reportInvalidUrl();
 
-  return { baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, '')}`, apiKey };
+  return {
+    baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
+    apiKey,
+    publicOrigin: resolvePublicOrigin(secure ? url.origin : null),
+  };
+}
+
+let invalidPublicUrlReported = false;
+
+/** Veřejný origin Účtárny: `UCTARNA_PUBLIC_URL` (jen https), jinak origin API, je-li https. */
+function resolvePublicOrigin(apiOrigin: string | null): string | null {
+  const raw = process.env.UCTARNA_PUBLIC_URL?.trim();
+  if (!raw) return apiOrigin;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.origin;
+  } catch {
+    // níže
+  }
+  if (!invalidPublicUrlReported) {
+    invalidPublicUrlReported = true;
+    console.error('[uctarna] UCTARNA_PUBLIC_URL není https adresa – platba kartou se nenabízí');
+  }
+  return null;
 }
 
 let invalidUrlReported = false;
@@ -123,13 +152,66 @@ export interface UctarnaPaymentRequest {
   refundedAmountHalere: number;
   payer: UctarnaPayer | null;
   metadata: Record<string, unknown>;
-  payment: { account: string; iban: string; spayd: string };
+  payment: {
+    account: string;
+    iban: string;
+    spayd: string;
+    /**
+     * Odkaz na platbu kartou tak, jak ho Účtárna poslala – neověřený. Uživateli
+     * se smí dát jen přes `trustedCardUrl`. `null` = karta není zapnutá.
+     */
+    cardUrl: string | null;
+  };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STATUSES: readonly string[] = ['pending', 'paid', 'expired', 'cancelled'];
 /** SPAYD se vkládá do QR kódu – delší řetězec by Účtárna poslat neměla. */
 const MAX_SPAYD_LENGTH = 512;
+const MAX_CARD_URL_LENGTH = 500;
+
+let untrustedCardUrlReported = false;
+
+/**
+ * Odkaz na platbu kartou, na který je bezpečné uživatele poslat: https, na
+ * veřejném originu Účtárny z konfigurace a přesně cesta platby tohoto požadavku
+ * (`…/platba/<id>/karta`). Cokoli jiného z odpovědi se zahodí – prohlížeč se
+ * nepřesměrovává na adresu, kterou neurčil provozovatel.
+ */
+export function trustedCardUrl(
+  config: UctarnaConfig,
+  request: Pick<UctarnaPaymentRequest, 'id' | 'payment'>,
+): string | null {
+  const raw = request.payment.cardUrl;
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return reportUntrustedCardUrl();
+  }
+  const trusted =
+    config.publicOrigin !== null &&
+    url.protocol === 'https:' &&
+    url.origin === config.publicOrigin &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
+    url.pathname.endsWith(`/platba/${request.id.toLowerCase()}/karta`);
+  return trusted ? url.toString() : reportUntrustedCardUrl();
+}
+
+function reportUntrustedCardUrl(): null {
+  if (!untrustedCardUrlReported) {
+    untrustedCardUrlReported = true;
+    console.error(
+      '[uctarna] Odkaz na platbu kartou z Účtárny nevede na její veřejnou adresu ' +
+        '(UCTARNA_PUBLIC_URL / UCTARNA_URL) – platba kartou se nenabízí',
+    );
+  }
+  return null;
+}
 
 export function isUctarnaId(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value);
@@ -237,7 +319,15 @@ export function parsePaymentRequest(value: unknown): UctarnaPaymentRequest | nul
     refundedAmountHalere,
     payer,
     metadata: isRecord(value.metadata) ? value.metadata : {},
-    payment: { account, iban, spayd },
+    payment: {
+      account,
+      iban,
+      spayd,
+      cardUrl:
+        typeof payment.cardUrl === 'string' && payment.cardUrl.length <= MAX_CARD_URL_LENGTH
+          ? payment.cardUrl
+          : null,
+    },
   };
 }
 
@@ -334,6 +424,8 @@ export interface CreatePaymentRequestInput {
   amountHalere: number;
   description: string;
   expiresAt: Date;
+  /** Kam se zákazník vrátí po platbě kartou (https; Účtárna jinou adresu odmítne). */
+  returnUrl?: string;
   metadata: Record<string, string | number>;
 }
 
@@ -348,6 +440,7 @@ export async function createPaymentRequest(
     currency: 'CZK',
     description: input.description,
     expiresAt: input.expiresAt.toISOString(),
+    ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
     metadata: input.metadata,
   });
   return expectPaymentRequest(payload);

@@ -9,6 +9,7 @@ import {
   isUctarnaEnabled,
   parseCzkAmount,
   parsePaymentRequest,
+  trustedCardUrl,
   UctarnaError,
   verifyWebhookSignature,
 } from '@/lib/infrastructure/uctarna';
@@ -18,7 +19,11 @@ import {
 
 const ID = '0b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c11';
 const API_KEY = 'uct_aisedlacek_tajny-klic';
-const config = { baseUrl: 'https://uctarna.test', apiKey: API_KEY };
+const config = {
+  baseUrl: 'https://uctarna.test',
+  apiKey: API_KEY,
+  publicOrigin: 'https://uctarna.test',
+};
 
 function remote(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -82,7 +87,11 @@ describe('getUctarnaConfig', () => {
   it('ořízne koncové lomítko a mezery', () => {
     vi.stubEnv('UCTARNA_URL', ' https://uctarna.test/ ');
     vi.stubEnv('UCTARNA_API_KEY', ` ${API_KEY} `);
-    expect(getUctarnaConfig()).toEqual({ baseUrl: 'https://uctarna.test', apiKey: API_KEY });
+    expect(getUctarnaConfig()).toEqual({
+      baseUrl: 'https://uctarna.test',
+      apiKey: API_KEY,
+      publicOrigin: 'https://uctarna.test',
+    });
     expect(isUctarnaEnabled()).toBe(true);
   });
 
@@ -103,6 +112,71 @@ describe('getUctarnaConfig', () => {
     vi.stubEnv('UCTARNA_API_KEY', API_KEY);
     vi.stubEnv('UCTARNA_URL', url);
     expect(getUctarnaConfig()).toBeNull();
+  });
+});
+
+describe('veřejná adresa Účtárny a odkaz na platbu kartou', () => {
+  const cardUrl = `https://platby.example.cz/platba/${ID}/karta`;
+  const withCard = (
+    url: string | null,
+  ): {
+    id: string;
+    payment: { account: string; iban: string; spayd: string; cardUrl: string | null };
+  } => ({
+    id: ID,
+    payment: { account: 'a', iban: 'b', spayd: 'SPD*1.0', cardUrl: url },
+  });
+
+  it('veřejný origin: UCTARNA_PUBLIC_URL, jinak https UCTARNA_URL, na loopbacku žádný', () => {
+    vi.stubEnv('UCTARNA_API_KEY', API_KEY);
+    vi.stubEnv('UCTARNA_URL', 'http://127.0.0.1:3040');
+    expect(getUctarnaConfig()?.publicOrigin).toBeNull();
+
+    vi.stubEnv('UCTARNA_PUBLIC_URL', 'https://platby.example.cz/');
+    expect(getUctarnaConfig()).toMatchObject({
+      baseUrl: 'http://127.0.0.1:3040',
+      publicOrigin: 'https://platby.example.cz',
+    });
+
+    // Nešifrovaná veřejná adresa se nepoužije (API funguje dál, karta ne).
+    vi.stubEnv('UCTARNA_PUBLIC_URL', 'http://platby.example.cz');
+    expect(getUctarnaConfig()).toMatchObject({ publicOrigin: null });
+  });
+
+  it('pustí jen https odkaz na veřejném originu a na platbu tohoto požadavku', () => {
+    const cfg = { ...config, publicOrigin: 'https://platby.example.cz' };
+    expect(trustedCardUrl(cfg, withCard(cardUrl))).toBe(cardUrl);
+    expect(trustedCardUrl(cfg, withCard(null))).toBeNull();
+  });
+
+  it.each([
+    ['jiný hostitel', `https://evil.example/platba/${ID}/karta`],
+    ['podobný hostitel', `https://platby.example.cz.evil.example/platba/${ID}/karta`],
+    ['http', `http://platby.example.cz/platba/${ID}/karta`],
+    [
+      'jiný požadavek',
+      'https://platby.example.cz/platba/1b6f6c1e-58a5-4a59-9a55-3a0a2f1f7c22/karta',
+    ],
+    ['jiná cesta', 'https://platby.example.cz/login'],
+    ['parametry navíc', `https://platby.example.cz/platba/${ID}/karta?next=https://evil.example`],
+    ['přihlašovací údaje', `https://platby.example.cz@evil.example/platba/${ID}/karta`],
+    ['javascript:', 'javascript:alert(1)'],
+    ['nesmysl', 'karta'],
+  ])('zahodí odkaz: %s', (_name, url) => {
+    const cfg = { ...config, publicOrigin: 'https://platby.example.cz' };
+    expect(trustedCardUrl(cfg, withCard(url))).toBeNull();
+  });
+
+  it('bez známé veřejné adresy se karta nenabízí', () => {
+    expect(trustedCardUrl({ ...config, publicOrigin: null }, withCard(cardUrl))).toBeNull();
+  });
+
+  it('parsePaymentRequest předá cardUrl neověřený, chybějící jako null', () => {
+    expect(parsePaymentRequest(remote())?.payment.cardUrl).toBeNull();
+    const withUrl = remote();
+    (withUrl.payment as Record<string, unknown>).cardUrl = cardUrl;
+    (withUrl.payment as Record<string, unknown>).pageUrl = `https://platby.example.cz/platba/${ID}`;
+    expect(parsePaymentRequest(withUrl)?.payment.cardUrl).toBe(cardUrl);
   });
 });
 
@@ -223,6 +297,7 @@ describe('volání API', () => {
       amountHalere: 50_000,
       description: 'Dobití kreditu AI Sedláček',
       expiresAt: new Date('2027-01-20T12:00:00Z'),
+      returnUrl: 'https://aisedlacek.test/cs/workspace/billing?payment=p1',
       metadata: { userId: 'user-1' },
     });
 
@@ -238,8 +313,23 @@ describe('volání API', () => {
       currency: 'CZK',
       description: 'Dobití kreditu AI Sedláček',
       expiresAt: '2027-01-20T12:00:00.000Z',
+      returnUrl: 'https://aisedlacek.test/cs/workspace/billing?payment=p1',
       metadata: { userId: 'user-1' },
     });
+  });
+
+  it('bez returnUrl pole v těle vůbec neposílá', async () => {
+    mockFetch.mockResolvedValue(jsonResponse(remote(), 201));
+
+    await createPaymentRequest(config, {
+      reference: 'aisedlacek-topup-1',
+      amountHalere: 50_000,
+      description: 'x',
+      expiresAt: new Date('2027-01-20T12:00:00Z'),
+      metadata: { userId: 'user-1' },
+    });
+
+    expect(JSON.parse(mockFetch.mock.calls[0]![1].body)).not.toHaveProperty('returnUrl');
   });
 
   it('čte stav podle id a ruší požadavek', async () => {

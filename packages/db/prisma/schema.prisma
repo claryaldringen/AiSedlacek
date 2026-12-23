@@ -341,8 +341,9 @@ model CreditHold {
   @@index([jobId])
 }
 
-// Platba převodem / QR kódem přes Účtárnu (platební jádro vlastníka, které jako
-// jediné čte účet v bance). Každé dobití = jeden požadavek s vlastním VS;
+// Dobití přes Účtárnu (platební jádro vlastníka, které jako jediné čte účet
+// v bance a drží platební bránu). Každé dobití = jeden požadavek s vlastním VS,
+// zaplatit ho jde převodem / QR kódem nebo kartou (`cardUrl`);
 // kredit se připisuje podle `paidAmountCzk` pod referenceId `uctarna-<uctarnaId>`.
 model PaymentRequest {
   id             String    @id @default(cuid())
@@ -355,7 +356,10 @@ model PaymentRequest {
   account        String    // číslo účtu příjemce, jak ho vrátila Účtárna
   iban           String
   spayd          String    // řetězec QR Platby – QR se kreslí v prohlížeči
-  status         String    @default("pending") // pending | paid | expired | cancelled
+  cardUrl        String?   // odkaz na platbu kartou v Účtárně (ověřený); null = karta není zapnutá
+  // pending | paid | expired | cancelled (zrcadlí Účtárnu) + lokální `manual`:
+  // zaplaceno, ale automaticky připsat nejde (testovací platba, vratka, nesoulad).
+  status         String    @default("pending")
   paidAmountCzk  Int?      // skutečně zaplaceno (haléře) – po ručním spárování se může lišit
   expiresAt      DateTime
   paidAt         DateTime?

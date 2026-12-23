@@ -21,15 +21,16 @@ export async function GET(): Promise<Response> {
   // Price info: tokens per 100 CZK (1 CZK = 100 halire)
   const tokensPer100Czk = czkToTokens(100 * 100);
 
-  // Převod / QR platba jde přes Účtárnu; bez její konfigurace se sekce v UI skryje.
-  const bankTransferEnabled = isUctarnaEnabled();
+  // Dobíjení (převod / QR i karta) jde přes Účtárnu; bez její konfigurace
+  // stránka dobíjení řekne, že platby nejsou dostupné.
+  const topUpEnabled = isUctarnaEnabled();
 
   return Response.json({
     balance,
     reserved,
     available,
     tokensPer100Czk,
-    bankTransferEnabled,
+    topUpEnabled,
     transactions,
   });
 }

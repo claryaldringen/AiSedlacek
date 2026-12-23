@@ -7,7 +7,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/infrastructure/api-client';
 import { useDialogEscape } from '@/lib/use-dialog-escape';
-import { countNewlyPaid } from '@/lib/bank-payment-changes';
+import { cardReturnState, countNewlyPaid } from '@/lib/bank-payment-changes';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -28,18 +28,15 @@ interface BalanceResponse {
   /** Kredit rezervovaný pro právě běžící placené akce (BIL-1). */
   reserved?: number;
   tokensPer100Czk: number;
-  bankTransferEnabled: boolean;
+  topUpEnabled: boolean;
   transactions: TokenTransaction[];
 }
 
-interface CheckoutResponse {
-  url: string;
-}
-
-/** Platba převodem / QR kódem – platební požadavek založený v Účtárně. */
+/** Dobití – platební požadavek založený v Účtárně (převod / QR, nebo karta). */
 interface BankPayment {
   id: string;
-  status: 'pending' | 'paid' | 'expired' | 'cancelled';
+  /** `manual` = zaplaceno, ale připsání čeká na ruční dořešení provozovatelem. */
+  status: 'pending' | 'paid' | 'expired' | 'cancelled' | 'manual';
   /** Požadovaná částka v haléřích. */
   amountCzk: number;
   paidAmountCzk: number | null;
@@ -48,6 +45,8 @@ interface BankPayment {
   iban: string;
   /** Řetězec QR Platby – jen u čekající platby. */
   spayd: string | null;
+  /** Odkaz na platbu kartou (server ho ověřil) – jen u čekající; `null` = bez karty. */
+  cardUrl: string | null;
   expiresAt: string;
   createdAt: string;
   paidAt: string | null;
@@ -69,8 +68,12 @@ const PRESET_AMOUNTS = [200, 500, 1000, 2000];
 /** Meze jednoho dobití v Kč – server je vynucuje stejně (karta i převod). */
 const MIN_AMOUNT_CZK = 100;
 const MAX_AMOUNT_CZK = 10_000;
-/** Jak často se stránka sama ptá na stav čekající platby převodem. */
+/** Jak často se stránka sama ptá na stav čekající platby. */
 const BANK_POLL_INTERVAL_MS = 20_000;
+/** Po návratu z platby kartou se ptá častěji (server pustí jedno ověření za 5 s)… */
+const CARD_RETURN_POLL_INTERVAL_MS = 6_000;
+/** …ale jen chvíli; potvrzení od banky chodí během sekund. */
+const CARD_RETURN_FAST_POLL_MS = 2 * 60_000;
 
 // ---------------------------------------------------------------------------
 // Component
@@ -97,12 +100,7 @@ function BillingContent(): React.JSX.Element {
   const [transactions, setTransactions] = useState<TokenTransaction[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Stripe state
-  const [selectedAmount, setSelectedAmount] = useState<number | null>(200);
-  const [customAmount, setCustomAmount] = useState('');
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
-
-  // Bank transfer state
+  // Platby přes Účtárnu (převod / QR i karta)
   const [bankAmount, setBankAmount] = useState('500');
   const [bankPayments, setBankPayments] = useState<BankPayment[]>([]);
   const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(null);
@@ -120,6 +118,12 @@ function BillingContent(): React.JSX.Element {
   );
   // Ověření právě běží – další tick průběžného dotazování se přeskočí.
   const bankCheckRunning = useRef(false);
+  // Poslední odpověď ověření byla neúplná (Účtárna neodpověděla).
+  const lastCheckIncomplete = useRef(false);
+  /** Platba, ze které se uživatel právě vrátil z platební brány (`?payment=<id>`). */
+  const [cardReturnId, setCardReturnId] = useState<string | null>(null);
+  /** Do kdy se po návratu z brány ptát častěji. */
+  const [fastPollUntil, setFastPollUntil] = useState<number | null>(null);
 
   // Success/cancel banner
   const [banner, setBanner] = useState<{ type: 'success' | 'cancelled'; message: string } | null>(
@@ -138,7 +142,7 @@ function BillingContent(): React.JSX.Element {
       setBalance(data.balance);
       setReserved(data.reserved ?? 0);
       setTokensPer100Czk(data.tokensPer100Czk);
-      setBankEnabled(data.bankTransferEnabled);
+      setBankEnabled(data.topUpEnabled);
       setTransactions(data.transactions);
     } catch {
       // ignore
@@ -151,7 +155,8 @@ function BillingContent(): React.JSX.Element {
     void loadBalance();
   }, [loadBalance]);
 
-  // Check for Stripe redirect banners
+  // DOČASNÉ: návrat ze starého přímého Stripe Checkoutu (session založené před
+  // přechodem na Účtárnu platí 24 h) – odstranit spolu se starým webhookem.
   useEffect(() => {
     if (searchParams.get('success') === 'true') {
       setBanner({
@@ -202,39 +207,13 @@ function BillingContent(): React.JSX.Element {
   // Handlers
   // ---------------------------------------------------------------------------
 
-  const effectiveAmount = selectedAmount ?? (parseInt(customAmount) || 0);
-
-  const handleCheckout = async (): Promise<void> => {
-    if (effectiveAmount < 100) return;
-    setCheckoutLoading(true);
-    try {
-      const res = await apiFetch('/api/billing/checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amountCzk: effectiveAmount }),
-      });
-      const data = (await res.json()) as CheckoutResponse & { error?: string };
-      if (!res.ok) {
-        setBanner({ type: 'cancelled', message: data.error ?? t('checkoutError') });
-        return;
-      }
-      if (data.url) {
-        window.location.href = data.url;
-      }
-    } catch {
-      setBanner({ type: 'cancelled', message: t('serverError') });
-    } finally {
-      setCheckoutLoading(false);
-    }
-  };
-
   /**
    * Načte přehled plateb (bez dotazu do Účtárny). Vrací, kolik plateb se od
    * posledního známého přehledu zaplatilo; `null`, když se načíst nepodařilo.
    */
   const loadBankPayments = useCallback(async (): Promise<number | null> => {
     try {
-      const res = await apiFetch('/api/billing/bank-payments');
+      const res = await apiFetch('/api/billing/payments');
       if (!res.ok) return null;
       const data = (await res.json()) as { requests: BankPayment[] };
       const newlyPaid = countNewlyPaid(bankPaymentsRef.current, data.requests);
@@ -261,14 +240,19 @@ function BillingContent(): React.JSX.Element {
         setBankResult(null);
       }
       try {
-        const res = await apiFetch('/api/billing/bank-payments/check', { method: 'POST' });
+        const res = await apiFetch('/api/billing/payments/check', { method: 'POST' });
         if (res.status === 429) {
           // Limit četnosti: jiné ověření proběhlo před chvílí, stav na serveru je
           // čerstvý. Ruční ověření proto ukáže výsledek z přehledu, ne ticho.
           if (!silent) {
             const newlyPaid = await loadBankPayments();
             await loadBalance();
-            setBankResult({ credited: newlyPaid ?? 0, unverified: newlyPaid === null });
+            // Stav je „čerstvý“ jen tak, jak dopadlo poslední ověření: když
+            // Účtárna tehdy neodpověděla, „žádné nové platby“ by nebyla pravda.
+            setBankResult({
+              credited: newlyPaid ?? 0,
+              unverified: newlyPaid === null || (lastCheckIncomplete.current && newlyPaid === 0),
+            });
           }
           return;
         }
@@ -285,6 +269,7 @@ function BillingContent(): React.JSX.Element {
           countNewlyPaid(bankPaymentsRef.current, data.requests),
         );
 
+        lastCheckIncomplete.current = data.incomplete;
         bankPaymentsRef.current = data.requests;
         setBankPayments(data.requests);
         setBalance(data.balance);
@@ -310,17 +295,37 @@ function BillingContent(): React.JSX.Element {
   useEffect(() => {
     if (!bankEnabled || bankInitDone.current) return;
     bankInitDone.current = true;
+    // Návrat z platby kartou: tu platbu vybrat a hned ověřit. Adresa sama nic
+    // neznamená (vede na ni i odkaz „zpět“ bez zaplacení) – o zaplacení
+    // rozhoduje jen stav ze serveru, do té doby „zpracovává se“.
+    const returned = searchParams.get('payment');
+    if (returned) {
+      setSelectedPaymentId(returned);
+      setCardReturnId(returned);
+      setFastPollUntil(Date.now() + CARD_RETURN_FAST_POLL_MS);
+    }
     void loadBankPayments().then(() => runBankCheck(true));
-  }, [bankEnabled, loadBankPayments, runBankCheck]);
+  }, [bankEnabled, loadBankPayments, runBankCheck, searchParams]);
 
   // Dokud nějaká platba čeká, ptát se průběžně – jen ve viditelné záložce.
+  // Po návratu z platby kartou chvíli častěji.
   useEffect(() => {
     if (!bankEnabled || !hasPendingPayment) return;
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') void runBankCheck(true);
-    }, BANK_POLL_INTERVAL_MS);
+    const timer = setInterval(
+      () => {
+        if (fastPollUntil !== null && Date.now() > fastPollUntil) setFastPollUntil(null);
+        if (document.visibilityState === 'visible') void runBankCheck(true);
+      },
+      fastPollUntil !== null ? CARD_RETURN_POLL_INTERVAL_MS : BANK_POLL_INTERVAL_MS,
+    );
     return () => clearInterval(timer);
-  }, [bankEnabled, hasPendingPayment, runBankCheck]);
+  }, [bankEnabled, hasPendingPayment, runBankCheck, fastPollUntil]);
+
+  /** Platba, ze které se uživatel vrátil z brány – jen pokud je jeho a známe ji. */
+  const cardReturnPayment = cardReturnId
+    ? (bankPayments.find((p) => p.id === cardReturnId) ?? null)
+    : null;
+  const cardReturn = cardReturnState(bankPayments, cardReturnId);
 
   const bankAmountCzk = /^\d+$/.test(bankAmount.trim()) ? parseInt(bankAmount, 10) : 0;
   const bankAmountValid = bankAmountCzk >= MIN_AMOUNT_CZK && bankAmountCzk <= MAX_AMOUNT_CZK;
@@ -330,7 +335,7 @@ function BillingContent(): React.JSX.Element {
     setBankCreating(true);
     setBankResult(null);
     try {
-      const res = await apiFetch('/api/billing/bank-payments', {
+      const res = await apiFetch('/api/billing/payments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ amountCzk: bankAmountCzk }),
@@ -362,7 +367,7 @@ function BillingContent(): React.JSX.Element {
     setBankCancelling(true);
     setBankResult(null);
     try {
-      const res = await apiFetch(`/api/billing/bank-payments/${encodeURIComponent(id)}/cancel`, {
+      const res = await apiFetch(`/api/billing/payments/${encodeURIComponent(id)}/cancel`, {
         method: 'POST',
       });
       const data = (await res.json()) as { request?: BankPayment; error?: string };
@@ -433,6 +438,8 @@ function BillingContent(): React.JSX.Element {
         return t('transferExpired');
       case 'cancelled':
         return t('transferCancelled');
+      case 'manual':
+        return t('transferManual');
     }
   };
 
@@ -558,125 +565,15 @@ function BillingContent(): React.JSX.Element {
           </div>
         </div>
 
-        {/* Stripe section */}
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-          <div className="border-b border-slate-100 px-5 py-3">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-              <svg
-                className="h-4 w-4 text-slate-400"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 0 0 2.25-2.25V6.75A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25v10.5A2.25 2.25 0 0 0 4.5 19.5Z"
-                />
-              </svg>
-              {t('cardPayment')}
-            </h2>
+        {/* Bez Účtárny nejde dobíjet ničím – říct to, ne ukázat prázdnou stránku. */}
+        {!loading && !bankEnabled && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-800">
+            <p className="font-medium">{t('topUpUnavailableTitle')}</p>
+            <p className="mt-1">{t('topUpUnavailable')}</p>
           </div>
-          <div className="px-5 py-4">
-            {/* Preset amounts */}
-            <div className="mb-3 flex flex-wrap gap-2">
-              {PRESET_AMOUNTS.map((amount) => (
-                <button
-                  key={amount}
-                  onClick={() => {
-                    setSelectedAmount(amount);
-                    setCustomAmount('');
-                  }}
-                  className={[
-                    'rounded-lg border px-4 py-2 text-sm font-medium transition-colors',
-                    selectedAmount === amount
-                      ? 'border-blue-500 bg-blue-50 text-blue-700'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50',
-                  ].join(' ')}
-                >
-                  {amount} {t('currency')}
-                  {tokensPer100Czk > 0 && (
-                    <span className="ml-1 text-xs opacity-60">
-                      ({formatTokensCompact(Math.floor((amount / 100) * tokensPer100Czk))} t.)
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
+        )}
 
-            {/* Custom amount */}
-            <div className="mb-4 flex items-center gap-2">
-              <input
-                type="number"
-                min={100}
-                max={10000}
-                placeholder={t('customAmount')}
-                value={customAmount}
-                onChange={(e) => {
-                  setCustomAmount(e.target.value);
-                  setSelectedAmount(null);
-                }}
-                className="w-40 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
-              />
-              <span className="text-sm text-slate-400">{t('currency')}</span>
-            </div>
-
-            {/* Pay button */}
-            <button
-              onClick={() => void handleCheckout()}
-              disabled={checkoutLoading || effectiveAmount < 100}
-              className="flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {checkoutLoading ? (
-                <>
-                  <svg className="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    />
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                    />
-                  </svg>
-                  {t('redirecting')}
-                </>
-              ) : (
-                <>
-                  <svg
-                    className="h-4 w-4"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 0 0 2.25-2.25V6.75A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25v10.5A2.25 2.25 0 0 0 4.5 19.5Z"
-                    />
-                  </svg>
-                  {effectiveAmount >= 100
-                    ? t('payByCard', {
-                        amount: effectiveAmount,
-                        tokens: formatTokensCompact(
-                          Math.floor((effectiveAmount / 100) * tokensPer100Czk),
-                        ),
-                      })
-                    : t('cardPayment')}
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Bank transfer / QR payment section (přes Účtárnu) */}
+        {/* Dobití přes Účtárnu: jedna platba, zaplatit jde převodem / QR nebo kartou */}
         {bankEnabled && (
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-5 py-3">
@@ -694,7 +591,7 @@ function BillingContent(): React.JSX.Element {
                     d="M12 21v-8.25M15.75 21v-8.25M8.25 21v-8.25M3 9l9-6 9 6m-1.5 12V10.332A48.36 48.36 0 0 0 12 9.75c-2.551 0-5.056.2-7.5.582V21M3 21h18M12 6.75h.008v.008H12V6.75Z"
                   />
                 </svg>
-                {t('bankTransfer')}
+                {t('topUpSection')}
               </h2>
             </div>
             <div className="space-y-5 px-5 py-4">
@@ -759,6 +656,23 @@ function BillingContent(): React.JSX.Element {
                 )}
               </div>
 
+              {/* Návrat z platby kartou */}
+              {cardReturnPayment && cardReturn === 'paid' && (
+                <p className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
+                  {t('cardPaid', {
+                    amount: formatCzk(
+                      cardReturnPayment.paidAmountCzk ?? cardReturnPayment.amountCzk,
+                    ),
+                  })}
+                </p>
+              )}
+              {cardReturn === 'processing' && (
+                <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                  <span className="mt-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
+                  <span>{t('cardProcessing')}</span>
+                </p>
+              )}
+
               {/* Pending payments */}
               {activePayment && (
                 <div className="border-t border-slate-100 pt-4">
@@ -778,6 +692,33 @@ function BillingContent(): React.JSX.Element {
                           {formatCzk(payment.amountCzk)} {t('currency')} · {payment.variableSymbol}
                         </button>
                       ))}
+                    </div>
+                  )}
+
+                  {activePayment.cardUrl && (
+                    <div className="mb-5">
+                      <a
+                        href={activePayment.cardUrl}
+                        className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+                      >
+                        <svg
+                          className="h-4 w-4"
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 0 0 2.25-2.25V6.75A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25v10.5A2.25 2.25 0 0 0 4.5 19.5Z"
+                          />
+                        </svg>
+                        {t('payByCard', { amount: formatCzk(activePayment.amountCzk) })}
+                      </a>
+                      <p className="mt-3 text-xs font-medium uppercase tracking-wider text-slate-400">
+                        {t('orByTransfer')}
+                      </p>
                     </div>
                   )}
 
@@ -900,7 +841,9 @@ function BillingContent(): React.JSX.Element {
                             'rounded-full px-2 py-0.5 text-xs font-medium',
                             payment.status === 'paid'
                               ? 'bg-green-50 text-green-700'
-                              : 'bg-slate-100 text-slate-500',
+                              : payment.status === 'manual'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-slate-100 text-slate-500',
                           ].join(' ')}
                         >
                           {bankStatusLabel(payment.status)}
@@ -908,6 +851,9 @@ function BillingContent(): React.JSX.Element {
                       </li>
                     ))}
                   </ul>
+                  {closedPayments.some((payment) => payment.status === 'manual') && (
+                    <p className="mt-2 text-xs text-amber-700">{t('transferManualHint')}</p>
+                  )}
                 </div>
               )}
             </div>

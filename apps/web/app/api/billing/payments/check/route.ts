@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getTokenBalance } from '@/lib/infrastructure/billing';
 import { rateLimit } from '@/lib/infrastructure/rate-limit';
-import { checkUserPayments, listPaymentRequests } from '@/lib/infrastructure/bank-payments';
+import { checkUserPayments, listPaymentRequests } from '@/lib/infrastructure/uctarna-payments';
 import { getUctarnaConfig } from '@/lib/infrastructure/uctarna';
 
 /** Jedno ověření uživatele za tuto dobu – stránka se ptá průběžně sama. */

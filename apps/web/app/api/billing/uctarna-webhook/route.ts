@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/infrastructure/db';
 import { readTextBody } from '@/lib/infrastructure/read-body';
-import { logSyncError, syncPaymentRequest } from '@/lib/infrastructure/bank-payments';
+import { logSyncError, syncPaymentRequest } from '@/lib/infrastructure/uctarna-payments';
 import {
   getUctarnaConfig,
   isUctarnaId,

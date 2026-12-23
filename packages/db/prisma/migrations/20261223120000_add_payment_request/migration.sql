@@ -1,4 +1,4 @@
--- Platební požadavky v Účtárně (dobíjení převodem / QR). Jen přidává novou tabulku.
+-- Platební požadavky v Účtárně (dobíjení převodem / QR a kartou). Jen přidává novou tabulku.
 -- CreateTable
 CREATE TABLE "PaymentRequest" (
     "id" TEXT NOT NULL,
@@ -10,6 +10,7 @@ CREATE TABLE "PaymentRequest" (
     "account" TEXT NOT NULL,
     "iban" TEXT NOT NULL,
     "spayd" TEXT NOT NULL,
+    "cardUrl" TEXT,
     "status" TEXT NOT NULL DEFAULT 'pending',
     "paidAmountCzk" INTEGER,
     "expiresAt" TIMESTAMP(3) NOT NULL,
