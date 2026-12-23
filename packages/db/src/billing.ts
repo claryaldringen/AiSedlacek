@@ -602,39 +602,3 @@ export function czkToTokens(amountHalire: number): number {
   // amountHalire is in halire (1 CZK = 100 halire)
   return czkToCredits(amountHalire);
 }
-
-export async function generateVariableSymbol(): Promise<number> {
-  for (let i = 0; i < 100; i++) {
-    const vs = Math.floor(Math.random() * 900000) + 100000;
-    const existing = await prisma.user.findFirst({ where: { variableSymbol: vs } });
-    if (!existing) return vs;
-  }
-  throw new Error('Nepodařilo se vygenerovat unikátní variabilní symbol');
-}
-
-/**
- * Variabilní symbol uživatele pro bankovní převody; chybí-li, přidělí ho.
- *
- * Přiděluje se jen jednou: zápis projde, jen dokud je VS prázdný, a vrací se
- * uložená hodnota. Souběžné první načtení (dvě záložky) tak nepřepíše symbol,
- * který už jedna záložka ukázala v QR kódu – platba s ním by se jinak nespárovala.
- */
-export async function ensureVariableSymbol(userId: string): Promise<number> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { variableSymbol: true },
-  });
-  if (user?.variableSymbol) return user.variableSymbol;
-
-  const vs = await generateVariableSymbol();
-  await prisma.user.updateMany({
-    where: { id: userId, variableSymbol: null },
-    data: { variableSymbol: vs },
-  });
-  const saved = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { variableSymbol: true },
-  });
-  if (!saved?.variableSymbol) throw new Error('Variabilní symbol se nepodařilo přidělit');
-  return saved.variableSymbol;
-}
