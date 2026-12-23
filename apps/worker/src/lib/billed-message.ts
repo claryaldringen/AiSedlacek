@@ -50,11 +50,14 @@ export async function createBilledMessage(
     ],
     // Stream přerušený uprostřed generování už stál peníze – vyúčtuje se
     // spotřeba ze snapshotu, zbytek rezervace se vrátí (stejně jako u OCR).
+    // Vlastní klíč: opakovaný běh téhož jobu volá znovu se stejným
+    // `referenceId` a úplné volání se musí naúčtovat celé, ne se přeskočit
+    // jako už zapsané.
     (err) =>
       isStreamInterrupted(err)
         ? [
             {
-              referenceId: billing.referenceId,
+              referenceId: interruptedReferenceId(billing.referenceId),
               description: `${billing.description} (přerušeno)`,
               model: err.partial.model,
               inputTokens: err.partial.inputTokens,
@@ -66,6 +69,11 @@ export async function createBilledMessage(
   );
   if (!outcome.ok) logUnbilledCall(billing, result, outcome.error);
   return { response: result, billing: outcome };
+}
+
+/** Klíč částečného odečtu přerušeného volání (odlišný od úspěšného). */
+export function interruptedReferenceId(referenceId: string): string {
+  return `${referenceId}:interrupted`;
 }
 
 /** Podle jména – testy modul `./llm` mockují, třída v nich není k dispozici. */

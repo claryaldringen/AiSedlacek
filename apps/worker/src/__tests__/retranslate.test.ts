@@ -215,7 +215,8 @@ describe('retranslate – rezervace kreditu (BIL-1)', () => {
     expect(billing.settleCreditHold).toHaveBeenCalledTimes(1);
     expect(billing.settleCreditHold.mock.calls[0]![1]).toEqual([
       expect.objectContaining({
-        referenceId: 'retranslate:job-r:doc-1:cs',
+        // Vlastní klíč – pozdější úplné volání téhož jobu se naúčtuje celé
+        referenceId: 'retranslate:job-r:doc-1:cs:interrupted',
         model: 'claude-sonnet-5-6',
         inputTokens: 900,
         outputTokens: 30,

@@ -122,7 +122,9 @@ async function createMessageApi(params: {
         model: snapshot.model,
         inputTokens: snapshot.usage.input_tokens,
         // Počet výstupních tokenů přijde až v závěrečném message_delta – do té
-        // doby odhad z vygenerovaného textu, nejvýš limit volání.
+        // doby odhad z vygenerovaného textu, nejvýš limit volání. Známá mezera
+        // (stejně jako v chatu): thinking se z přerušeného proudu změřit nedá
+        // a neúčtuje se.
         outputTokens: Math.min(
           params.maxTokens,
           Math.max(snapshot.usage.output_tokens, Math.ceil(textChars / CHARS_PER_TOKEN)),
