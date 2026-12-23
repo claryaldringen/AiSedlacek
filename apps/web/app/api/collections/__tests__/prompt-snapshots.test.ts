@@ -159,6 +159,19 @@ describe('prompty POST /api/collections/[id]/fetch-context – přesné znění'
     expect((await run({ url: '  https://katalog.example.org/rukopis/42 ' }))[0]).toMatchSnapshot();
   });
 
+  it('URL s mezerami okolo, svazek bez kontextu – do promptu jde ořezaná URL (ta, která se stahuje)', async () => {
+    setCollection('');
+    const [spaced] = await run({ url: '  https://katalog.example.org/rukopis/42 \n' });
+    expect(mockSafeFetch.mock.calls[0]![0]).toBe('https://katalog.example.org/rukopis/42');
+    expect((spaced as { messages: { content: string }[] }).messages[0]!.content).toContain(
+      '\n\nURL: https://katalog.example.org/rukopis/42\n\nText stránky:\n',
+    );
+    mockCreate.mockClear();
+    mockCollectionUpdateMany.mockClear();
+    const [plain] = await run({ url: 'https://katalog.example.org/rukopis/42' });
+    expect(spaced).toEqual(plain);
+  });
+
   it('URL s textem delším než 30 000 znaků – zkrácení', async () => {
     setCollection('');
     mockSafeFetch.mockImplementation(

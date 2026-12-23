@@ -50,7 +50,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   }
 
   const { url, text } = (body as { url?: string; text?: string }) ?? {};
-  const hasUrl = typeof url === 'string' && url.trim() !== '';
+  // Ořezaná URL – tatáž hodnota se stahuje, vkládá do promptu, do popisu odečtu
+  // i do seznamu zdrojů svazku
+  const sourceUrl = typeof url === 'string' ? url.trim() : '';
+  const hasUrl = sourceUrl !== '';
   const hasText = typeof text === 'string' && text.trim() !== '';
   if (!hasUrl && !hasText) {
     return NextResponse.json({ error: t('missingUrl') }, { status: 400 });
@@ -73,7 +76,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   if (hasUrl) {
     try {
-      const res = await safeFetch(url!.trim(), {
+      const res = await safeFetch(sourceUrl, {
         headers: { 'User-Agent': 'AiSedlacek/1.0 (manuscript OCR tool)' },
         signal: AbortSignal.timeout(30000),
       });
@@ -105,7 +108,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     if (newContent.length < 50) {
       return NextResponse.json({ error: 'Stránka neobsahuje dostatek textu' }, { status: 422 });
     }
-    sourceLabel = fetchContextSourceLabel(url);
+    sourceLabel = fetchContextSourceLabel(sourceUrl);
   } else {
     newContent = text!.trim();
     sourceLabel = fetchContextSourceLabel();
@@ -132,7 +135,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
           existingLanguage: collection.contextLanguage,
         })
       : hasUrl
-        ? buildContextFromUrlPrompt(url!, newContent, contextLanguage)
+        ? buildContextFromUrlPrompt(sourceUrl, newContent, contextLanguage)
         : buildContextFromTextPrompt(newContent, contextLanguage);
 
     // Rezervace maximální ceny před voláním, vyúčtování skutečné spotřeby hned
@@ -195,9 +198,9 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   // Update URLs list only when a URL was provided
   const updatedUrls = hasUrl
-    ? collection.contextUrls.includes(url!.trim())
+    ? collection.contextUrls.includes(sourceUrl)
       ? collection.contextUrls
-      : [...collection.contextUrls, url!.trim()]
+      : [...collection.contextUrls, sourceUrl]
     : collection.contextUrls;
 
   // Save to collection – předchozí kontext jde ve stejné transakci do historie verzí

@@ -154,7 +154,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 {
   "messages": [
     {
-      "content": "Máš existující kontext historického rukopisu/díla a nové informace z URL   https://katalog.example.org/rukopis/42 . Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace z URL https://katalog.example.org/rukopis/42. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
 
 Existující kontext:
 # Původní kontext
@@ -163,7 +163,7 @@ Sepsáno ručně.
 
 ---
 
-Nové informace z URL   https://katalog.example.org/rukopis/42 :
+Nové informace z URL https://katalog.example.org/rukopis/42:
 Katalog Domů | Sbírky Kronika města Rukopis z 15. století , signatura XVII A 1.",
       "role": "user",
     },
