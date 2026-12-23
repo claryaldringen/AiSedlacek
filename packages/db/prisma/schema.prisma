@@ -19,6 +19,9 @@ model User {
   // Poslední změna/zrušení hesla – session vydané dřív přestávají platit (lib/auth.ts).
   passwordChangedAt DateTime?
   credits       Int       @default(0)
+  // Stálý VS uživatele z doby, kdy aplikace četla výpis Fio sama. Od přechodu
+  // na Účtárnu (2026-12) se nepoužívá – VS přiděluje Účtárna každé platbě zvlášť
+  // (`PaymentRequest.variableSymbol`). Sloupec zůstává kvůli bezstrátovosti.
   variableSymbol Int?     @unique
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -29,6 +32,7 @@ model User {
   pages         Page[]
   tokenTransactions TokenTransaction[]
   creditHolds    CreditHold[]
+  paymentRequests PaymentRequest[]
   processingJobs ProcessingJob[]
   workspaces           Workspace[]
   workspaceMemberships WorkspaceMember[]
@@ -298,7 +302,7 @@ model TokenTransaction {
   amount      Int                  // positive = credit, negative = debit
   amountCzk   Int?                 // amount in halire, only for topup
   description String
-  referenceId String?              // Stripe payment ID, FIO transaction ID, document ID
+  referenceId String?              // Stripe session ID, `uctarna-<id požadavku>`, document ID
   createdAt   DateTime             @default(now())
   // Spotřeba LLM (BIL-11): model a tokeny, ze kterých se částka spočítala,
   // a svazek, ke kterému patří (cena svazku = součet skutečných odečtů).
@@ -319,6 +323,33 @@ model TokenTransaction {
 // ledgeru se zapíše jen skutečná spotřeba s `referenceId` rezervace; zbytek
 // rezervace se tím vrací. Rezervace osiřelé po pádu workeru/webu se uvolní
 // (`released`) při úklidu přerušených jobů nebo po vypršení `expiresAt`.
+// Platba převodem / QR kódem přes Účtárnu (platební jádro vlastníka, které jako
+// jediné čte účet v bance). Každé dobití = jeden požadavek s vlastním VS;
+// kredit se připisuje podle `paidAmountCzk` pod referenceId `uctarna-<uctarnaId>`.
+model PaymentRequest {
+  id             String    @id @default(cuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  uctarnaId      String    @unique // id požadavku v Účtárně (UUID)
+  reference      String    @unique // naše označení požadavku (idempotence založení)
+  amountCzk      Int       // požadovaná částka v haléřích
+  variableSymbol String
+  account        String    // číslo účtu příjemce, jak ho vrátila Účtárna
+  iban           String
+  spayd          String    // řetězec QR Platby – QR se kreslí v prohlížeči
+  status         String    @default("pending") // pending | paid | expired | cancelled
+  paidAmountCzk  Int?      // skutečně zaplaceno (haléře) – po ručním spárování se může lišit
+  expiresAt      DateTime
+  paidAt         DateTime?
+  creditedAt     DateTime? // kdy se kredit zapsal do ledgeru
+  lastCheckedAt  DateTime? // poslední ověření stavu dotazem do Účtárny
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([userId, status])
+  @@index([userId, createdAt])
+}
+
 model CreditHold {
   id          String    @id @default(cuid())
   userId      String
