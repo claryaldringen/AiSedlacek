@@ -492,49 +492,86 @@ systemctl reload caddy
 
 ## Proměnné prostředí (`/opt/AiSedlacek/.env`)
 
-| Proměnná                                                   | Povinná | Popis                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ---------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                                             | ano     | `postgresql://…@localhost:5432/aisedlacek`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `ANTHROPIC_API_KEY`                                        | ano     | Claude API                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `AUTH_SECRET`, `AUTH_TRUST_HOST`, `NEXTAUTH_URL`           | ano     | NextAuth v5 (`https://aisedlacek.com`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`                 | ano     | Google OAuth                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`                 | ne      | GitHub OAuth (v produkci zatím nenastaveno)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `RESEND_API_KEY`, `EMAIL_FROM`                             | **ano** | Odesílání e-mailů přes Resend. **Bez nich nefunguje registrace e-mailem ani reset hesla** (v produkci odeslání skončí chybou, při vývoji se odkaz vypíše do konzole). V produkci od 2026-11-14: `EMAIL_FROM="AI Sedláček <noreply@aisedlacek.com>"`, doména `aisedlacek.com` ověřená v Resendu (region EU, DNS v Cloudflare: CNAME `send` a `rsend`, TXT `resend._domainkey` a `_dmarc`), klíč jen pro odesílání z této domény.                                                                                                                    |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`               | ne      | Platby kartou. Bez klíčů vrací `POST /api/billing/checkout` 503 (platba kartou není nastavená) – dobíjet pak lze jen převodem (`UCTARNA_*`).                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `UCTARNA_URL`, `UCTARNA_API_KEY`, `UCTARNA_WEBHOOK_SECRET` | ne      | Dobíjení převodem / QR platbou přes Účtárnu – viz [Platby převodem přes Účtárnu](#platby-převodem-přes-účtárnu). Bez `UCTARNA_URL` a `UCTARNA_API_KEY` se sekce Bankovní převod v UI skryje; bez `UCTARNA_WEBHOOK_SECRET` vrací webhook 503 a platby se připisují jen ověřením ze stránky dobíjení. `UCTARNA_URL` musí být `https://…` (nešifrované `http://` jen na loopback, např. `http://127.0.0.1:3040`). Klíč i tajemství patří jen do `.env` (600). ~~`FIO_API_TOKEN`~~ se od 2026-12 nepoužívá – z `.env` ho smazat a token ve Fio zrušit. |
-| ~~`TOKEN_MULTIPLIER`, `TOKEN_PRICE_PER_MILLION`~~          | –       | Od 2026-10 se nepoužívají. Ceník je v kódu (`packages/shared/src/pricing.ts`): uživatel platí skutečný náklad API daného modelu × marže 2 (kurz 23 Kč/USD), 1M kreditů = 50 Kč.                                                                                                                                                                                                                                                                                                                                                                    |
-| `UPLOAD_DIR`                                               | ano     | `/opt/AiSedlacek/uploads` (absolutní cesta)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `LLM_PROVIDER`                                             | ne      | `claude` (výchozí). `claude-cli` jen pro lokální vývoj – v produkci worker odmítne start.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `MAX_FILE_SIZE_MB`                                         | ne      | Limit uploadu (výchozí 20)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Proměnná                                                   | Povinná            | Popis                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                             | ano                | `postgresql://…@localhost:5432/aisedlacek`                                                                                                                                                                                                                                                                                                                                                                                      |
+| `ANTHROPIC_API_KEY`                                        | ano                | Claude API                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `AUTH_SECRET`, `AUTH_TRUST_HOST`, `NEXTAUTH_URL`           | ano                | NextAuth v5 (`https://aisedlacek.com`)                                                                                                                                                                                                                                                                                                                                                                                          |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`                 | ano                | Google OAuth                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`                 | ne                 | GitHub OAuth (v produkci zatím nenastaveno)                                                                                                                                                                                                                                                                                                                                                                                     |
+| `RESEND_API_KEY`, `EMAIL_FROM`                             | **ano**            | Odesílání e-mailů přes Resend. **Bez nich nefunguje registrace e-mailem ani reset hesla** (v produkci odeslání skončí chybou, při vývoji se odkaz vypíše do konzole). V produkci od 2026-11-14: `EMAIL_FROM="AI Sedláček <noreply@aisedlacek.com>"`, doména `aisedlacek.com` ověřená v Resendu (region EU, DNS v Cloudflare: CNAME `send` a `rsend`, TXT `resend._domainkey` a `_dmarc`), klíč jen pro odesílání z této domény. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`               | ne                 | **Dočasné** – jen pro starý Stripe webhook (`/api/billing/webhook`), který doběhne platby založené před přechodem karty na Účtárnu. Oba klíče potřebuje k ověření podpisu. V následující verzi se odstraní i s webhookem – viz [Platby přes Účtárnu](#platby-přes-účtárnu).                                                                                                                                                     |
+| `UCTARNA_URL`, `UCTARNA_API_KEY`, `UCTARNA_WEBHOOK_SECRET` | ano (pro dobíjení) | Dobíjení kartou i převodem / QR platbou přes Účtárnu – viz [Platby přes Účtárnu](#platby-přes-účtárnu). Bez `UCTARNA_URL` a `UCTARNA_API_KEY` **nejde dobíjet ničím** (stránka dobíjení to oznámí), bez `UCTARNA_WEBHOOK_SECRET` vrací webhook 503 a platby se připisují jen dotazem ze stránky dobíjení.                                                                                                                       |
+| `UCTARNA_PUBLIC_URL`                                       | ne                 | Veřejná https adresa Účtárny – jen když se liší od `UCTARNA_URL` (typicky `UCTARNA_URL=http://127.0.0.1:…`). Na tuhle adresu smí vést odkaz „Zaplatit kartou“; bez ní se při `UCTARNA_URL` na loopbacku karta nenabízí.                                                                                                                                                                                                         |
+| ~~`TOKEN_MULTIPLIER`, `TOKEN_PRICE_PER_MILLION`~~          | –                  | Od 2026-10 se nepoužívají. Ceník je v kódu (`packages/shared/src/pricing.ts`): uživatel platí skutečný náklad API daného modelu × marže 2 (kurz 23 Kč/USD), 1M kreditů = 50 Kč.                                                                                                                                                                                                                                                 |
+| `UPLOAD_DIR`                                               | ano                | `/opt/AiSedlacek/uploads` (absolutní cesta)                                                                                                                                                                                                                                                                                                                                                                                     |
+| `LLM_PROVIDER`                                             | ne                 | `claude` (výchozí). `claude-cli` jen pro lokální vývoj – v produkci worker odmítne start.                                                                                                                                                                                                                                                                                                                                       |
+| `MAX_FILE_SIZE_MB`                                         | ne                 | Limit uploadu (výchozí 20)                                                                                                                                                                                                                                                                                                                                                                                                      |
 
-## Platby převodem přes Účtárnu
+## Platby přes Účtárnu
 
-Od 2026-12 AiSedlacek výpis z Fio sám nečte. Účet čte jen **Účtárna** (platební jádro
-vlastníka): aplikace si u ní pro každé dobití založí platební požadavek, Účtárna přidělí
-variabilní symbol a složí QR Platbu, po spárování platby pošle webhook.
+Od 2026-12 jde **veškeré dobíjení přes Účtárnu** (platební jádro vlastníka). AiSedlacek
+sám nečte výpis z Fio ani nezakládá Stripe Checkout: pro každé dobití si v Účtárně založí
+platební požadavek, Účtárna přidělí variabilní symbol, složí QR Platbu a dá odkaz na platbu
+kartou (Stripe drží ona). Po zaplacení kterýmkoli způsobem pošle webhook.
 
-Platba kartou v AiSedlacku (vlastní Stripe Checkout, `/api/billing/checkout` + `webhook`) se
-nemění. Účtárna od 2026-12 umí ke každému požadavku i vlastní veřejnou platební stránku
-s kartou (`payment.pageUrl`, `payment.cardUrl`) – **AiSedlacek tyto odkazy uživateli
-neukazuje** a id požadavku v Účtárně do prohlížeče neposílá. Kdyby přesto někdo požadavek
-kartou na stránce Účtárny zaplatil, pozná se to stejně jako převod a připíše se (v ledgeru
-s popisem „Platba kartou (Účtárna)“).
+**Bez konfigurace Účtárny nejde dobíjet ničím** – stránka `/workspace/billing` pak ukáže
+„Dobíjení teď není dostupné“. Proto záleží na [pořadí nasazení](#pořadí-nasazení-přechod-karty-na-účtárnu).
 
 **Jak to běží**
 
 1. Uživatel na `/workspace/billing` zvolí částku (100–10 000 Kč, celé koruny) →
-   `POST /api/billing/bank-payments` založí požadavek v Účtárně (`reference`
-   `aisedlacek-topup-<uuid>`, `metadata.userId`, platnost 7 dní) a uloží ho do tabulky
-   `PaymentRequest`. Limity: nejvýš 3 nezaplacené požadavky na uživatele, 5 založení za 10 minut.
-2. Stránka ukáže QR kód (kreslí se v prohlížeči ze `payment.spayd`), číslo účtu, VS a částku.
-3. Po spárování platby pošle Účtárna `payment_request.paid` na
-   `POST /api/billing/uctarna-webhook`. Routa ověří podpis (`X-Uctarna-Signature`), stav
-   a zaplacenou částku si přečte dotazem do Účtárny a připíše kredit. Webhook je jen
-   zrychlení: stránka dobíjení se ptá i sama (při otevření, tlačítkem „Ověřit platbu“
-   a každých 20 s, dokud nějaká platba čeká).
-4. Kredit se připisuje podle **skutečně zaplacené částky** (`paidAmount`), v ledgeru pod
+   `POST /api/billing/payments` založí požadavek v Účtárně (`reference`
+   `aisedlacek-topup-<id platby>`, `metadata.userId`, platnost 7 dní, `returnUrl` na stránku
+   dobíjení v jazyce uživatele) a uloží ho do tabulky `PaymentRequest`. Limity: nejvýš
+   3 nezaplacené požadavky na uživatele, 5 založení za 10 minut.
+2. Stránka ukáže tlačítko **Zaplatit kartou** (odkaz `payment.cardUrl` – stránka Účtárny,
+   která přesměruje na Stripe) a pod ním QR kód (kreslí se v prohlížeči ze `payment.spayd`),
+   číslo účtu, VS a částku. Tlačítko karty chybí, když Účtárna `cardUrl` nevrátí (karta v ní
+   není zapnutá, částka pod jejím minimem) nebo když odkaz nevede na její veřejnou adresu.
+3. Po zaplacení pošle Účtárna `payment_request.paid` na `POST /api/billing/uctarna-webhook`.
+   Routa ověří podpis (`X-Uctarna-Signature`), stav a zaplacenou částku si přečte dotazem
+   do Účtárny a připíše kredit. Webhook je jen zrychlení: stránka dobíjení se ptá i sama
+   (při otevření, tlačítkem „Ověřit platbu“ a každých 20 s, dokud nějaká platba čeká).
+4. Po platbě kartou vrátí Stripe uživatele na `returnUrl`
+   (`…/workspace/billing?payment=<id>`). Návrat sám nic nedokazuje (stejná adresa je
+   i odkaz „Zpět do aplikace“ bez zaplacení): stránka platbu hned ověří, a dokud ji server
+   nepotvrdí, ukazuje „Platbu kartou ověřujeme“ a 2 minuty se ptá každých 6 s.
+5. Kredit se připisuje podle **skutečně zaplacené částky** (`paidAmount`), v ledgeru pod
    `referenceId` `uctarna-<id požadavku v Účtárně>` – opakovaný webhook ani souběžné ověření
-   nepřipíšou dvakrát.
+   nepřipíšou dvakrát. Platba kartou má typ `topup_stripe` a popis „Dobití kartou: X Kč“
+   (v historii „Karta“), převod `topup_bank` a „Bankovní převod: X Kč“ („Převod“) – stejně
+   jako před přechodem.
+
+**Odkaz na kartu a veřejná adresa Účtárny**
+
+Prohlížeč se posílá jen na odkaz, který je https, leží na veřejné adrese Účtárny a má cestu
+`/platba/<id tohoto požadavku>/karta`; cokoli jiného z odpovědi se zahodí (karta se
+nenabídne, v logu `[uctarna] Odkaz na platbu kartou … nevede na její veřejnou adresu`).
+Veřejná adresa je `UCTARNA_PUBLIC_URL`, a když chybí, `UCTARNA_URL` (je-li https). Běží-li
+Účtárna na stejném stroji a `UCTARNA_URL` je `http://127.0.0.1:…`, **je `UCTARNA_PUBLIC_URL`
+nutná** – musí se shodovat s `PUBLIC_URL` v konfiguraci Účtárny (z ní Účtárna odkazy skládá).
+
+Adresa návratu se skládá z `NEXTAUTH_URL` (ne z hlavičky požadavku); musí být https, jinak
+se neposílá a uživatel po platbě zůstane na stránce Účtárny.
+
+**Pořadí nasazení (přechod karty na Účtárnu)**
+
+1. **Účtárna**: nasadit verzi s platbou kartou, zapnout v ní Stripe (její README, sekce
+   „Platby kartou (Stripe)“ – klíče, webhook Stripe → Účtárna), založit aplikaci a její
+   webhook (příkazy níže). Ověřit, že nový požadavek vrací `payment.cardUrl`.
+2. **AiSedlacek `.env`**: `UCTARNA_URL`, `UCTARNA_API_KEY`, `UCTARNA_WEBHOOK_SECRET`,
+   případně `UCTARNA_PUBLIC_URL`. `STRIPE_SECRET_KEY` a `STRIPE_WEBHOOK_SECRET` **zatím
+   nechat**.
+3. **Deploy AiSedlacku.** V opačném pořadí by po nasazení nešlo platit ničím.
+4. Webhook AiSedlacku ve Stripe dashboardu (`…/api/billing/webhook`) nechat běžet do
+   příští verze. Sdílí-li Účtárna stejný účet Stripe, dostává tenhle webhook i její platby –
+   pozná je podle `client_reference_id` / `metadata.payment_request` a nepřipisuje je
+   (připíše je Účtárna svou cestou).
+
+**Dočasný Stripe webhook** – `/api/billing/webhook` zůstává jen kvůli platbám rozpracovaným
+v okamžiku nasazení (Checkout session platí 24 h). V následující verzi odstranit: routu,
+balíček `stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` a endpoint ve Stripe dashboardu.
 
 **Zapnutí**
 
@@ -558,11 +595,13 @@ V AiSedlacku do `/opt/AiSedlacek/.env` (práva 600):
 UCTARNA_URL=https://<adresa Účtárny>        # nebo http://127.0.0.1:3040, běží-li na stejném stroji
 UCTARNA_API_KEY=uct_aisedlacek_…
 UCTARNA_WEBHOOK_SECRET=<tajemství z příkazu webhook>
+# UCTARNA_PUBLIC_URL=https://<veřejná adresa Účtárny>   # nutné, je-li UCTARNA_URL loopback
 ```
 
 Pak deploy (migrace `add_payment_request` přidá tabulku `PaymentRequest`, nic nemaže) nebo
 u už nasazené verze `pm2 restart ai-sedlacek-web` (`.env` se čte při startu procesu). Ověření: na
-`/workspace/billing` se objeví sekce Bankovní převod; vytvořit platbu na 100 Kč, zaplatit
+`/workspace/billing` se objeví sekce Dobití; vytvořit platbu na 100 Kč (musí se ukázat QR
+i tlačítko „Zaplatit kartou“), zaplatit
 a sledovat `pm2 logs ai-sedlacek-web | grep '\[uctarna'`.
 
 Výměna klíče: `npm run apikey -- rotate aisedlacek` v Účtárně (starý klíč hned přestává
@@ -585,6 +624,10 @@ platit) → nový klíč do `.env` → restart webu. Nové tajemství webhooku v
   v DB a kredit se připíše ručně.
 - **Testovací platba kartou** (`payer.test`, Stripe Účtárny v testovacím režimu) – nejsou za
   ní skutečné peníze, kredit se nepřipíše (log „testovací platbou“).
+- Požadavek, který takhle nejde připsat, dostane lokálně stav **`manual`** („Řeší se
+  ručně“): uživatel u něj nevidí QR ani kartu, nepočítá se do stropu 3 nezaplacených a ověřuje
+  se už jen jednou za 10 minut (60 dní). Když ho Účtárna později vrátí jako řádně zaplacený,
+  připíše se sám.
 - **Vratka** (`payment_request.refunded`, `refundedAmount` > 0) – kredit se neodebírá, v logu
   je varování „byla vrácena … kredit zkontrolovat ručně“. Vratka dřív, než se platba stihla
   připsat, připsání zastaví (ručně).
@@ -595,7 +638,7 @@ platit) → nový klíč do `.env` → restart webu. Nové tajemství webhooku v
 
 Ruční připsání zapisovat do `TokenTransaction` se stejným `referenceId`
 (`uctarna-<id požadavku>`), aby ho automatika brala jako hotové. Vratka peněz kredit sama
-neodebírá (zůstatek nesmí do minusu) – stejně jako u Stripe.
+neodebírá (zůstatek nesmí do minusu).
 
 `User.variableSymbol` (stálý šestimístný VS z doby přímého čtení Fio) se už nepoužívá;
 sloupec v DB zůstává.
