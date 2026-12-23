@@ -204,7 +204,7 @@ export function buildContextFromUrlPrompt(
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.${contextOutputLanguageInstruction(language)}
 
@@ -230,7 +230,7 @@ export function buildContextFromTextPrompt(
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je.${contextOutputLanguageInstruction(language)}
 

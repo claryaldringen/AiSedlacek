@@ -184,15 +184,15 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
 
 URL: https://katalog.example.org/dlouhy
 
 Text stránky:
-slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo ",
-  "length": 30539,
+slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo",
+  "length": 30540,
   "tail": "vo slovo slovo slovo slovo slovo slovo …",
 }
 `;
@@ -212,7 +212,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
 
@@ -241,7 +241,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je. Write the entire output in German, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
 
@@ -312,7 +312,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je. Write the entire output in English, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
 
@@ -340,7 +340,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je.
 
