@@ -117,7 +117,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      maxAttempts: 3,
       processing: {
         rawResponse: 'nová odpověď',
         model: 'nový-model',
@@ -135,7 +134,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      maxAttempts: 5,
     };
   }
 
@@ -370,7 +368,7 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     const id = await seedDocument();
 
     await Promise.all([
-      // Každý neúspěch znamená cizí potvrzený zápis – ty jsou dva, tři pokusy stačí
+      // Každý neúspěch znamená cizí potvrzený zápis – ty jsou dva, pět pokusů stačí
       apply(prisma, regenerateParams(id)),
       createVersion(id, 'transcription', 'ruční úprava A', 'manual_edit'),
       createVersion(id, 'translation:en', 'ruční úprava B', 'manual_edit'),

@@ -8,9 +8,6 @@ import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-// Kolikrát se zápis nejvýš zkusí při kolizi čísla verze se souběžným zápisem.
-const MAX_ATTEMPTS = 5;
-
 /**
  * Re-parse a document from its stored rawResponse without calling the LLM again.
  * Returns the updated document if successful, or 422 if parsing still fails.
@@ -77,7 +74,6 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     documentId: id,
     result: parsed,
     language: lang,
-    maxAttempts: MAX_ATTEMPTS,
   });
 
   // Mark page as done – archivovanou („smazanou") stránku nechat archivovanou.

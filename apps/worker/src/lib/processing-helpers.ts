@@ -163,8 +163,6 @@ export async function saveDocumentResult(
 
 // ── regenerateDocumentResult ──────────────────────────────────
 
-const REGENERATE_MAX_ATTEMPTS = 3;
-
 /**
  * Zapíše výsledek regenerace do EXISTUJÍCÍHO dokumentu (DAT-1) – dokument se nikdy
  * nemaže ani nevytváří znovu, takže zůstane historie verzí i překlady.
@@ -191,7 +189,6 @@ export async function regenerateDocumentResult(
     documentId,
     result,
     language,
-    maxAttempts: REGENERATE_MAX_ATTEMPTS,
     processing: {
       rawResponse,
       model: metadata.model,

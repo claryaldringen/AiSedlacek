@@ -433,13 +433,13 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     expect(fake.state.store.document).toEqual(NEW_DOCUMENT);
   });
 
-  it('opakovaná kolize: po třech pokusech chybu propustí a dokument zůstane beze změny', async () => {
+  it('opakovaná kolize: po pěti pokusech chybu propustí a dokument zůstane beze změny', async () => {
     fake.state.collisions = 99;
     const before = initialStore();
 
     await expect(regenerate()).rejects.toMatchObject({ code: 'P2002' });
 
-    expect(fake.state.transactions).toBe(3);
+    expect(fake.state.transactions).toBe(5);
     expect(fake.state.store.document).toEqual(before.document);
     expect(fake.state.store.translations).toEqual(before.translations);
     expect(fake.state.store.glossary).toEqual(before.glossary);

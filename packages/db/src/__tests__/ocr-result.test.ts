@@ -47,13 +47,11 @@ const reparse: ApplyOcrResultParams = {
   documentId: 'doc-1',
   result,
   language: 'cs',
-  maxAttempts: 5,
 };
 
 /** Parametry regenerace: s metadaty nového zpracování. */
 const regenerate: ApplyOcrResultParams = {
   ...reparse,
-  maxAttempts: 3,
   processing: {
     rawResponse: 'nová odpověď',
     model: 'nový-model',
@@ -266,16 +264,24 @@ describe('applyOcrResultToDocument', () => {
     ]);
   });
 
-  it('kolize čísla verze: opakuje celou transakci nejvýš maxAttempts-krát', async () => {
+  it.each([
+    ['reparse', reparse],
+    ['regenerace', regenerate],
+  ])('kolize čísla verze: opakuje celou transakci nejvýš pětkrát (%s)', async (_name, params) => {
     createVersions.mockRejectedValue(p2002());
 
-    await expect(applyOcrResultToDocument(db, regenerate)).rejects.toMatchObject({
-      code: 'P2002',
-    });
-    expect(transaction).toHaveBeenCalledTimes(3);
+    await expect(applyOcrResultToDocument(db, params)).rejects.toMatchObject({ code: 'P2002' });
+    expect(transaction).toHaveBeenCalledTimes(5);
+  });
 
-    transaction.mockClear();
-    await expect(applyOcrResultToDocument(db, reparse)).rejects.toMatchObject({ code: 'P2002' });
+  it('kolize čtyřikrát po sobě: pátý pokus uspěje', async () => {
+    createVersions.mockRejectedValue(p2002());
+    transaction.mockImplementation(async (fn: (client: typeof tx) => Promise<unknown>) => {
+      if (transaction.mock.calls.length === 5) createVersions.mockResolvedValue({ count: 4 });
+      return fn(tx);
+    });
+
+    await expect(applyOcrResultToDocument(db, regenerate)).resolves.toEqual({ id: 'doc-1' });
     expect(transaction).toHaveBeenCalledTimes(5);
   });
 

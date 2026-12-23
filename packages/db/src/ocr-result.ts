@@ -8,6 +8,12 @@ function isUniqueViolation(e: unknown): boolean {
 }
 
 /**
+ * Kolikrát se transakce nejvýš provede při kolizi čísla verze (P2002). Každý
+ * neúspěch znamená cizí potvrzený zápis verze – stejný strop pro regeneraci i reparse.
+ */
+export const OCR_RESULT_MAX_ATTEMPTS = 5;
+
+/**
  * Nové zpracování (placené volání modelu), ze kterého výsledek pochází. Zapisuje
  * se k dokumentu místo metadat předchozího zpracování.
  */
@@ -32,8 +38,6 @@ export interface ApplyOcrResultParams {
    * `result.translationLanguage` se tu nečte (výstup modelu není důvěryhodný).
    */
   language: string;
-  /** Kolikrát se transakce nejvýš provede při kolizi čísla verze (P2002). */
-  maxAttempts: number;
   /**
    * Vyplněné = výsledek nového volání modelu (regenerace): přepíšou se i metadata
    * dokumentu (`rawResponse`, model, tokeny, čas, `chargedCredits`, `batchId`)
@@ -66,7 +70,8 @@ export interface ApplyOcrResultParams {
  * Překlady v ostatních jazycích zůstávají beze změny.
  *
  * Číslo verze se alokuje uvnitř transakce; při kolizi se souběžným zápisem verze
- * (P2002 na `[documentId, version]`) se celá transakce zopakuje.
+ * (P2002 na `[documentId, version]`) se celá transakce zopakuje (nejvýš
+ * `OCR_RESULT_MAX_ATTEMPTS` pokusů, pak chybu propustí).
  *
  * Vlastnictví dokumentu neověřuje – to je na volajícím. Klient se předává
  * parametrem (modul nezávisí na `./client`), volající dává svou instanci Prismy.
@@ -204,7 +209,7 @@ export async function applyOcrResultToDocument(
         return { id: documentId };
       });
     } catch (e) {
-      if (isUniqueViolation(e) && attempt < params.maxAttempts) continue;
+      if (isUniqueViolation(e) && attempt < OCR_RESULT_MAX_ATTEMPTS) continue;
       throw e;
     }
   }
