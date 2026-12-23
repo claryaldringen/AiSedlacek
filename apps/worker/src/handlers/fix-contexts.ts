@@ -39,54 +39,66 @@ function isUniqueViolation(e: unknown): boolean {
 }
 
 /**
- * Zapíše opravený kontext – jen pokud kontext v DB pořád odpovídá stavu, ze
- * kterého job vycházel (dokumenty se načítají na začátku a job běží i desítky
- * minut). V jedné transakci podmíněný zápis `updateMany where context = výchozí`
+ * Zapíše opravený kontext do všech míst cíle – do každého jen pokud tam kontext
+ * pořád odpovídá stavu, ze kterého job vycházel (dokumenty se načítají na začátku
+ * a job běží i desítky minut): podmíněný zápis `updateMany where context = výchozí`
  * (podmínku vyhodnotí Postgres po zamčení řádku) a verze s předchozím kontextem.
- * Kolize čísla verze (P2002) transakci vrátí a zopakuje.
+ * Všechna místa v jedné transakci – po pádu workeru nezůstane zapsaná jen část
+ * (opakovaný běh zaplacený cíl přeskakuje a nedokončil by ji). Kolize čísla verze
+ * (P2002) transakci vrátí a zopakuje.
  *
  * Kontext dokumentu se zapisuje do `Document.context` s verzí pole `context`,
  * vlastní kontext překladu do `Translation.context` s verzí `context:<jazyk>`
  * (stejně jako ruční úprava v PATCH dokumentu).
  *
- * @returns false, pokud se kontext mezitím změnil (nic se nezapsalo)
+ * @returns místa, kde se kontext mezitím změnil (tam se nic nezapsalo)
  */
 async function saveFixedContext(
   target: FixTarget,
   newContext: string,
   model: string,
-): Promise<boolean> {
-  const { documentId, translation, context: baseContext } = target;
+): Promise<FixPlace[]> {
+  const { documentId, places, context: baseContext } = target;
   for (let attempt = 1; ; attempt++) {
     try {
       return await prisma.$transaction(async (tx) => {
-        const { count } = translation
-          ? await tx.translation.updateMany({
-              where: { id: translation.id, context: baseContext },
-              data: { context: newContext },
-            })
-          : await tx.document.updateMany({
-              where: { id: documentId, context: baseContext },
-              data: { context: newContext },
-            });
-        if (count === 0) return false;
+        const changed: FixPlace[] = [];
+        let nextVersion: number | null = null;
+        for (const place of places) {
+          const { count } = place.translation
+            ? await tx.translation.updateMany({
+                where: { id: place.translation.id, context: baseContext },
+                data: { context: newContext },
+              })
+            : await tx.document.updateMany({
+                where: { id: documentId, context: baseContext },
+                data: { context: newContext },
+              });
+          if (count === 0) {
+            changed.push(place);
+            continue;
+          }
 
-        const last = await tx.documentVersion.findFirst({
-          where: { documentId },
-          orderBy: { version: 'desc' },
-          select: { version: true },
-        });
-        await tx.documentVersion.create({
-          data: {
-            documentId,
-            version: (last?.version ?? 0) + 1,
-            field: translation ? `context:${translation.language}` : 'context',
-            content: baseContext,
-            source: 'ai_regenerate',
-            model,
-          },
-        });
-        return true;
+          if (nextVersion === null) {
+            const last = await tx.documentVersion.findFirst({
+              where: { documentId },
+              orderBy: { version: 'desc' },
+              select: { version: true },
+            });
+            nextVersion = (last?.version ?? 0) + 1;
+          }
+          await tx.documentVersion.create({
+            data: {
+              documentId,
+              version: nextVersion++,
+              field: place.translation ? `context:${place.translation.language}` : 'context',
+              content: baseContext,
+              source: 'ai_regenerate',
+              model,
+            },
+          });
+        }
+        return changed;
       });
     } catch (e) {
       if (isUniqueViolation(e) && attempt < SAVE_MAX_ATTEMPTS) continue;
@@ -112,27 +124,39 @@ export function documentContextLanguage(
   return isTranslationLanguage(language) ? language : undefined;
 }
 
+/** Místo, kde je opravovaný kontext uložený. */
+interface FixPlace {
+  /** null = kontext dokumentu; jinak vlastní kontext tohoto překladu */
+  translation: { id: string; language: string } | null;
+  /** Označení v poznámkách jobu (`errors`) */
+  label: string;
+}
+
 /**
- * Jeden opravovaný kontext = jedno volání modelu s vlastní rezervací a odečtem.
- * UI ukazuje u překladu `Translation.context || Document.context`, proto se
- * opravuje kontext dokumentu i vlastní kontexty jednotlivých překladů.
+ * Jeden opravovaný text kontextu = jedno volání modelu s vlastní rezervací
+ * a odečtem. UI ukazuje u překladu `Translation.context || Document.context`,
+ * proto se opravuje kontext dokumentu i vlastní kontexty jednotlivých překladů.
+ * Tentýž text uložený v dokumentu na víc místech (agentní OCR zakládá
+ * `Document.context` i kontext překladu se stejným textem) je jeden cíl: jedno
+ * volání, výsledek se zapíše do všech míst.
  */
 interface FixTarget {
   documentId: string;
-  /** null = kontext dokumentu; jinak vlastní kontext tohoto překladu */
-  translation: { id: string; language: string } | null;
-  /** Kontext na začátku jobu – z něj vychází prompt i podmíněný zápis */
+  /** Místa se shodným textem – první určuje `referenceId` a `label` */
+  places: FixPlace[];
+  /** Kontext na začátku jobu – z něj vychází prompt i podmíněné zápisy */
   context: string;
   transcription: string;
   /** Jazyk kontextu pro pokyn v promptu; undefined = bez pokynu */
   language: TranslationLanguage | undefined;
   /**
-   * Deterministické ID odečtu. Kontext dokumentu drží původní tvar
+   * Deterministické ID odečtu. Cíl s kontextem dokumentu drží původní tvar
    * `fix-context:<jobId>:<docId>` (idempotence jobů rozpracovaných před
-   * zavedením kontextů překladů), kontext překladu přidává jazyk.
+   * zavedením kontextů překladů), cíl jen z kontextů překladů přidává jazyk
+   * nejstaršího z nich.
    */
   referenceId: string;
-  /** Označení v poznámkách jobu (`errors`) a v popisu odečtu */
+  /** Označení cíle v poznámkách jobu (`errors`) – označení prvního místa */
   label: string;
 }
 
@@ -151,35 +175,75 @@ function isFixable(context: string | null | undefined): context is string {
 /**
  * Kontexty k opravě v pořadí stránek: u každého dokumentu nejdřív kontext
  * dokumentu, pak vlastní kontexty překladů od nejstaršího. Prázdné kontexty
- * (i jen z bílých znaků) se vynechají – stejná podmínka jako počet v routě
- * (`countContextsToFix`).
+ * (i jen z bílých znaků) se vynechají.
+ *
+ * Místa se v rámci dokumentu slučují podle přesně shodného textu (bez ořezu –
+ * podmíněný zápis porovnává přesný text). Routa počítá stejně (`countContextsToFix`:
+ * různé texty na dokument).
+ *
+ * Jazyk výstupu sloučeného cíle: shodný text je tentýž text, tedy v jednom
+ * jazyce. Jistý je jazyk překladu, který ho má jako vlastní kontext – bere se
+ * nejstarší takový překlad s jazykem ze seznamu. Teprve když v cíli žádný
+ * takový překlad není, platí odvozený jazyk kontextu dokumentu
+ * (`documentContextLanguage`), případně žádný pokyn.
  */
 export function fixTargets(jobId: string, documents: readonly FixableDocument[]): FixTarget[] {
   const targets: FixTarget[] = [];
   for (const doc of documents) {
+    const byText = new Map<string, FixTarget>();
+    // Cíle, jejichž jazyk už určil překlad (ne odhad z kontextu dokumentu)
+    const certain = new Set<FixTarget>();
+    const add = (
+      context: string,
+      place: FixPlace,
+      referenceId: string,
+      language: TranslationLanguage | undefined,
+      certainLanguage: boolean,
+    ): void => {
+      const existing = byText.get(context);
+      if (!existing) {
+        const target: FixTarget = {
+          documentId: doc.id,
+          places: [place],
+          context,
+          transcription: doc.transcription,
+          language,
+          referenceId,
+          label: place.label,
+        };
+        byText.set(context, target);
+        targets.push(target);
+        if (certainLanguage && language) certain.add(target);
+        return;
+      }
+      existing.places.push(place);
+      // Jazyk překladu má přednost před odvozeným jazykem kontextu dokumentu
+      if (certainLanguage && language && !certain.has(existing)) {
+        existing.language = language;
+        certain.add(existing);
+      }
+    };
     if (isFixable(doc.context)) {
-      targets.push({
-        documentId: doc.id,
-        translation: null,
-        context: doc.context,
-        transcription: doc.transcription,
-        language: documentContextLanguage(doc.translations),
-        referenceId: `fix-context:${jobId}:${doc.id}`,
-        label: `Dokument ${doc.id}`,
-      });
+      add(
+        doc.context,
+        { translation: null, label: `Dokument ${doc.id}` },
+        `fix-context:${jobId}:${doc.id}`,
+        documentContextLanguage(doc.translations),
+        false,
+      );
     }
     for (const tr of doc.translations ?? []) {
       if (!isFixable(tr.context)) continue;
-      targets.push({
-        documentId: doc.id,
-        translation: { id: tr.id, language: tr.language },
-        context: tr.context,
-        transcription: doc.transcription,
-        // Jazyk vlastního kontextu překladu je jazyk překladu
-        language: isTranslationLanguage(tr.language) ? tr.language : undefined,
-        referenceId: `fix-context:${jobId}:${doc.id}:${tr.language}`,
-        label: `Dokument ${doc.id} (kontext překladu ${tr.language})`,
-      });
+      add(
+        tr.context,
+        {
+          translation: { id: tr.id, language: tr.language },
+          label: `Dokument ${doc.id} (kontext překladu ${tr.language})`,
+        },
+        `fix-context:${jobId}:${doc.id}:${tr.language}`,
+        isTranslationLanguage(tr.language) ? tr.language : undefined,
+        true,
+      );
     }
   }
   return targets;
@@ -277,6 +341,7 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
 
   for (const [targetIndex, target] of targets.entries()) {
     const { referenceId } = target;
+    const primary = target.places[0]!;
 
     if (paid.has(referenceId)) {
       completed++;
@@ -301,8 +366,8 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
           userId,
           jobId,
           referenceId,
-          description: target.translation
-            ? `Oprava kontextu překladu (${target.translation.language}) dokumentu ${target.documentId} [${collection.name}]`
+          description: primary.translation
+            ? `Oprava kontextu překladu (${primary.translation.language}) dokumentu ${target.documentId} [${collection.name}]`
             : `Oprava kontextu dokumentu ${target.documentId} [${collection.name}]`,
           collectionId,
         },
@@ -337,22 +402,23 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
 
       const newContext = response.text;
 
-      let saved = true;
+      // Místa, kde se kontext během jobu změnil – ruční úprava má přednost
+      let changed: FixPlace[] = [];
       if (newContext && newContext !== target.context) {
-        saved = await saveFixedContext(target, newContext, response.model);
+        changed = await saveFixedContext(target, newContext, response.model);
       }
 
       completed++;
-      if (saved) {
-        succeeded++;
-      } else {
-        // Ruční úprava během jobu má přednost – ani úspěch, ani chyba
+      // Cíl je opravený, když se zapsal aspoň do jednoho místa (nebo nebylo co
+      // měnit); jen samé mezitím změněné kontexty nejsou úspěch ani chyba
+      if (changed.length < target.places.length) succeeded++;
+      for (const place of changed) {
         console.warn(
           `[Worker:fix-contexts] Context of document ${target.documentId}${
-            target.translation ? ` (translation ${target.translation.language})` : ''
+            place.translation ? ` (translation ${place.translation.language})` : ''
           } changed during the job – fix discarded`,
         );
-        errors.push(`${target.label}: ${FIX_CONTEXT_CHANGED_NOTE}`);
+        errors.push(`${place.label}: ${FIX_CONTEXT_CHANGED_NOTE}`);
       }
     } catch (err) {
       const described = describeJobError(err);

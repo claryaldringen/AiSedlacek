@@ -153,7 +153,10 @@ Worker `fix-contexts` opraví proti kontextu svazku (`buildFixDocumentContextPro
 které se u zpracovaných stránek svazku zobrazují: `Document.context` a vlastní
 `Translation.context` jednotlivých překladů (UI u překladu ukazuje vlastní kontext, jinak kontext
 dokumentu). Každý kontext je samostatné volání s vlastní rezervací, odečtem a verzí
-(`fixTargets` v `apps/worker/src/handlers/fix-contexts.ts`).
+(`fixTargets` v `apps/worker/src/handlers/fix-contexts.ts`). Přesně shodný text uložený
+v jednom dokumentu na víc místech (agentní OCR ukládá tentýž kontext do dokumentu i do překladu)
+je jedno volání: výsledek se zapíše do všech míst v jedné transakci, každé s vlastním podmíněným
+zápisem a verzí.
 
 - **Jazyk výstupu** zůstává jazykem opravovaného kontextu. U vlastního kontextu překladu je to
   jazyk překladu. `Document.context` patří k překladu, který nemá vlastní `Translation.context`
@@ -166,8 +169,11 @@ dokumentu). Každý kontext je samostatné volání s vlastní rezervací, odeč
   a do průběhu jobu se nepočítá. Průběh (`totalPages`) je počet kontextů k opravě – routa ho
   počítá úzkým dotazem bez přenosu textů (`countContextsToFix`). Svazek bez jediného kontextu
   routa odmítne (422); job nad takovým svazkem skončí jako hotový.
+- **Jazyk sloučeného volání:** rozhoduje nejstarší překlad (s jazykem ze seznamu), který text má
+  jako vlastní kontext; odvozený jazyk kontextu dokumentu platí, jen když takový překlad není.
 - **Odečty:** kontext dokumentu `fix-context:<jobId>:<docId>`, kontext překladu
-  `fix-context:<jobId>:<docId>:<jazyk>`. Zápis je podmíněný (kontext se od začátku jobu
+  `fix-context:<jobId>:<docId>:<jazyk>`; sloučené volání má ID prvního místa (s kontextem dokumentu
+  tedy `fix-context:<jobId>:<docId>`). Zápis je podmíněný (kontext se od začátku jobu
   nezměnil); předchozí text jde do verze pole `context`, resp. `context:<jazyk>`.
 
 ## Chat nad dokumentem
@@ -182,7 +188,10 @@ překladu vidí: vlastní kontext a glosář překladu (`Translation.context`, `
 kontext a glosář dokumentu – stejné pravidlo jako panel stránky (`visibleContext`,
 `visibleGlossary` v `apps/web/lib/visible-translation.ts`). Návrh `<update field="context">`
 klient pošle s `contextLanguage` a PATCH dokumentu ho zapíše tam, odkud se kontext zobrazuje
-(vlastní kontext překladu s verzí `context:<jazyk>`, jinak `Document.context`). Odhad vstupu pro
+(vlastní kontext překladu s verzí `context:<jazyk>`, jinak `Document.context`). Obnova verze
+`context:<jazyk>` z historie posílá navíc `contextTarget: 'translation'` – zapíše vždy do kontextu
+toho překladu (409, když už neexistuje). Regenerace OCR a reparse vlastní kontext přepisovaného
+překladu nulují; neprázdný předtím uloží jako verzi `context:<jazyk>`. Odhad vstupu pro
 rezervaci kreditu se počítá z téhož textu, který se posílá.
 
 ---

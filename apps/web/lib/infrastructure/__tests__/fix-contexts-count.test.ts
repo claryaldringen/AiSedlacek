@@ -32,24 +32,25 @@ describe('countContextsToFix', () => {
     return { sql: strings.join('?').replace(/\s+/g, ' ').trim(), values };
   }
 
-  it('sečte kontexty dokumentů a vlastní kontexty překladů – jen počty, bez textů', async () => {
-    mockQueryRaw.mockResolvedValueOnce([{ count: 3 }]).mockResolvedValueOnce([{ count: 2 }]);
+  it('počítá různé texty kontextu na dokument (dokument + překlady) – jen počet, bez textů', async () => {
+    mockQueryRaw.mockResolvedValue([{ count: 5 }]);
 
     expect(await countContextsToFix('col-1')).toBe(5);
 
     expect(mockQueryRaw.mock.calls.map(query)).toEqual([
       {
+        // UNION (ne UNION ALL) slučuje shodné dvojice (dokument, text) – tentýž
+        // text v dokumentu i v překladu je jedno volání, stejně jako ve workeru
         sql:
-          'SELECT COUNT(*)::int AS count FROM "Document" d JOIN "Page" p ON p."id" = d."pageId" ' +
-          'WHERE p."collectionId" = ? AND p."status" = \'done\' AND btrim(d."context", ?) <> \'\'',
-        values: ['col-1', JS_TRIM_CHARACTERS],
-      },
-      {
-        sql:
-          'SELECT COUNT(*)::int AS count FROM "Translation" t ' +
+          'SELECT COUNT(*)::int AS count FROM ( ' +
+          'SELECT d."id", d."context" FROM "Document" d JOIN "Page" p ON p."id" = d."pageId" ' +
+          'WHERE p."collectionId" = ? AND p."status" = \'done\' AND btrim(d."context", ?) <> \'\' ' +
+          'UNION ' +
+          'SELECT d."id", t."context" FROM "Translation" t ' +
           'JOIN "Document" d ON d."id" = t."documentId" JOIN "Page" p ON p."id" = d."pageId" ' +
-          'WHERE p."collectionId" = ? AND p."status" = \'done\' AND btrim(t."context", ?) <> \'\'',
-        values: ['col-1', JS_TRIM_CHARACTERS],
+          'WHERE p."collectionId" = ? AND p."status" = \'done\' AND btrim(t."context", ?) <> \'\' ' +
+          ') contexts',
+        values: ['col-1', JS_TRIM_CHARACTERS, 'col-1', JS_TRIM_CHARACTERS],
       },
     ]);
   });

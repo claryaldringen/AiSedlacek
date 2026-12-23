@@ -690,7 +690,12 @@ describe('fix-contexts – vlastní kontexty překladů', () => {
     ).toEqual([
       {
         documentId: 'doc-1',
-        translation: { id: 'tr-pl', language: 'pl' },
+        places: [
+          {
+            translation: { id: 'tr-pl', language: 'pl' },
+            label: 'Dokument doc-1 (kontext překladu pl)',
+          },
+        ],
         context: 'kontekst',
         transcription: 't',
         language: undefined,
@@ -698,6 +703,205 @@ describe('fix-contexts – vlastní kontexty překladů', () => {
         label: 'Dokument doc-1 (kontext překladu pl)',
       },
     ]);
+  });
+});
+
+// Agentní OCR (`ais submit`) ukládá tentýž kontext do dokumentu i do překladu –
+// dvě volání by platila dvakrát za tentýž text.
+describe('fix-contexts – tentýž text kontextu na víc místech dokumentu', () => {
+  function setDocument(
+    context: string | null,
+    translations: { id: string; language: string; context: string | null }[],
+  ): void {
+    mocks.prisma.collection.findUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      name: 'Svazek',
+      context: 'Kontext svazku',
+      pages: [{ document: { id: 'doc-1', context, transcription: 't1', translations } }],
+    });
+  }
+
+  const SAME = [{ id: 'tr-de', language: 'de', context: 'Gleicher Kontext' }];
+
+  it('jedno volání, jedna rezervace a odečet pod ID kontextu dokumentu, zápis do obou míst s verzemi', async () => {
+    setDocument('Gleicher Kontext', SAME);
+    mocks.createMessage.mockResolvedValue(response('Neuer Kontext', 'end_turn'));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(billing.reserveCredits).toHaveBeenCalledTimes(1);
+    expect(charges().map((c) => c.referenceId)).toEqual(['fix-context:job-f:doc-1']);
+    // Jazyk výstupu podle překladu, který text má jako vlastní kontext
+    const prompt = (mocks.createMessage.mock.calls[0]![0] as { messages: { content: string }[] })
+      .messages[0]!.content;
+    expect(prompt).toContain('Write it in German');
+
+    // Oba zápisy podmíněné, v jedné transakci, verze navazují
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1', context: 'Gleicher Kontext' },
+      data: { context: 'Neuer Kontext' },
+    });
+    expect(mocks.prisma.translation.updateMany).toHaveBeenCalledWith({
+      where: { id: 'tr-de', context: 'Gleicher Kontext' },
+      data: { context: 'Neuer Kontext' },
+    });
+    expect(
+      mocks.prisma.documentVersion.create.mock.calls.map(([arg]) => {
+        const { field, version, content } = (
+          arg as { data: { field: string; version: number; content: string } }
+        ).data;
+        return [field, version, content];
+      }),
+    ).toEqual([
+      ['context', 4, 'Gleicher Kontext'],
+      ['context:de', 5, 'Gleicher Kontext'],
+    ]);
+
+    const totals = mocks.prisma.processingJob.update.mock.calls
+      .map(([arg]) => (arg as { data: { totalPages?: number } }).data.totalPages)
+      .filter((n) => n !== undefined);
+    expect(totals).toEqual([1]);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({
+      status: 'completed',
+      completedPages: 1,
+      errors: [],
+    });
+  });
+
+  it('opakovaný běh (reclaim): zaplacený sloučený cíl se nevolá ani neplatí znovu', async () => {
+    setDocument('Gleicher Kontext', SAME);
+    billing.chargedReferenceIds.mockResolvedValue(new Set(['fix-context:job-f:doc-1']));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    expect(charges()).toEqual([]);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    // Jedna poznámka na cíl (volání)
+    expect(lastJobUpdate.data.errors).toEqual([`Dokument doc-1: ${FIX_CONTEXT_SKIPPED_NOTE}`]);
+  });
+
+  it('jedno z míst mezitím ručně upravené: druhé se opraví, k upravenému poznámka', async () => {
+    setDocument('Gleicher Kontext', SAME);
+    mocks.prisma.translation.updateMany.mockResolvedValue({ count: 0 });
+    mocks.createMessage.mockResolvedValue(response('Neuer Kontext', 'end_turn'));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.prisma.document.updateMany).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.documentVersion.create).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.documentVersion.create.mock.calls[0]![0].data.field).toBe('context');
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({
+      status: 'completed',
+      errors: [`Dokument doc-1 (kontext překladu de): ${FIX_CONTEXT_CHANGED_NOTE}`],
+    });
+  });
+
+  it('kolize čísla verze (P2002) zopakuje celou transakci se všemi místy', async () => {
+    setDocument('Gleicher Kontext', SAME);
+    mocks.createMessage.mockResolvedValue(response('Neuer Kontext', 'end_turn'));
+    mocks.prisma.documentVersion.create
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }))
+      .mockResolvedValue({});
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(charges()).toHaveLength(1);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({ status: 'completed', errors: [] });
+  });
+
+  describe('fixTargets – slučování a jazyk', () => {
+    const doc = (
+      context: string | null,
+      translations: { id: string; language: string; context: string | null }[],
+    ): Parameters<typeof fixTargets>[1] => [
+      { id: 'doc-1', context, transcription: 't', translations },
+    ];
+    const summary = (targets: ReturnType<typeof fixTargets>): unknown[] =>
+      targets.map((t) => ({
+        ref: t.referenceId,
+        language: t.language,
+        places: t.places.map((p) => p.translation?.language ?? 'document'),
+      }));
+
+    it('agentní OCR: kontext dokumentu = kontext jediného překladu → jeden cíl v jazyce překladu', () => {
+      expect(
+        summary(fixTargets('j', doc('X', [{ id: 'a', language: 'cs', context: 'X' }]))),
+      ).toEqual([{ ref: 'fix-context:j:doc-1', language: 'cs', places: ['document', 'cs'] }]);
+    });
+
+    it('jazyk překladu má přednost před odvozeným jazykem kontextu dokumentu', () => {
+      // en nemá vlastní kontext → odvozený jazyk kontextu dokumentu by byl en;
+      // tentýž text má ale jako vlastní kontext český překlad
+      expect(
+        summary(
+          fixTargets(
+            'j',
+            doc('X', [
+              { id: 'a', language: 'en', context: null },
+              { id: 'b', language: 'cs', context: 'X' },
+            ]),
+          ),
+        ),
+      ).toEqual([{ ref: 'fix-context:j:doc-1', language: 'cs', places: ['document', 'cs'] }]);
+    });
+
+    it('shodný text u dvou překladů bez kontextu dokumentu: jeden cíl, ID a jazyk nejstaršího', () => {
+      expect(
+        summary(
+          fixTargets(
+            'j',
+            doc('', [
+              { id: 'a', language: 'de', context: 'X' },
+              { id: 'b', language: 'en', context: 'X' },
+            ]),
+          ),
+        ),
+      ).toEqual([{ ref: 'fix-context:j:doc-1:de', language: 'de', places: ['de', 'en'] }]);
+    });
+
+    it('překlad mimo seznam jazyků jazyk neurčí – platí další překlad se shodným textem', () => {
+      expect(
+        summary(
+          fixTargets(
+            'j',
+            doc('X', [
+              { id: 'a', language: 'pl', context: 'X' },
+              { id: 'b', language: 'de', context: 'X' },
+            ]),
+          ),
+        ),
+      ).toEqual([{ ref: 'fix-context:j:doc-1', language: 'de', places: ['document', 'pl', 'de'] }]);
+    });
+
+    it('texty lišící se jen bílými znaky se neslučují (podmíněný zápis porovnává přesný text)', () => {
+      expect(
+        summary(fixTargets('j', doc('X', [{ id: 'a', language: 'de', context: 'X\n' }]))),
+      ).toEqual([
+        { ref: 'fix-context:j:doc-1', language: undefined, places: ['document'] },
+        { ref: 'fix-context:j:doc-1:de', language: 'de', places: ['de'] },
+      ]);
+    });
+
+    it('shodný text v různých dokumentech se neslučuje', () => {
+      const targets = fixTargets('j', [
+        { id: 'doc-1', context: 'X', transcription: 't', translations: [] },
+        { id: 'doc-2', context: 'X', transcription: 't', translations: [] },
+      ]);
+      expect(targets.map((t) => t.referenceId)).toEqual([
+        'fix-context:j:doc-1',
+        'fix-context:j:doc-2',
+      ]);
+    });
   });
 });
 

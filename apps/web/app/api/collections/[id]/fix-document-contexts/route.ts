@@ -52,8 +52,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   }
 
   // Opravují se jen neprázdné kontexty – kontext dokumentu i vlastní kontexty
-  // překladů (stejná podmínka jako ve workeru, `fixTargets`); každý je jedno
-  // volání modelu. Jen počet – texty se z databáze nepřenášejí.
+  // překladů; tentýž text na víc místech dokumentu je jedno volání modelu (stejná
+  // pravidla jako ve workeru, `fixTargets`). Jen počet – texty se nepřenášejí.
   const contextsToFix = await countContextsToFix(id);
   if (contextsToFix === 0) {
     return NextResponse.json({ error: t('noDocumentContexts') }, { status: 422 });
