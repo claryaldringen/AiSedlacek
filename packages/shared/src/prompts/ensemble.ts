@@ -1,3 +1,8 @@
+/**
+ * Prompty připravené pro ensemble OCR (klasifikace, konsolidace, učesání) –
+ * žádný kód je zatím nevolá, viz docs/ocr-engines.md.
+ */
+
 export const CLASSIFY_LAYOUT_PROMPT = `Analyzuj tento obrázek historického dokumentu a klasifikuj ho.
 
 Odpověz POUZE v tomto JSON formátu:
@@ -82,30 +87,3 @@ Přepiš ho do plynulé, čtivé moderní ${targetLanguage}, přičemž:
 
 Výstup: pouze učesaný překlad, bez komentáře.`;
 }
-
-export const BATCH_OCR_INSTRUCTION = `You will receive multiple manuscript page images. Process each one independently but use context from all pages to improve accuracy.
-
-Return results as JSONL (one JSON object per line), in the same order as the images. Each object MUST include an "imageIndex" field (0-based, matching the image order).
-
-Each line must be a valid JSON object with this structure:
-{"imageIndex": 0, "transcription": "...", "detectedLanguage": "...", "translation": "...", "translationLanguage": "...", "context": "page-specific context only (see below)", "glossary": [{"term": "...", "definition": "..."}]}
-
-The "context" field must contain ONLY information specific to that page: biblical quotes and their source, literary references, named persons, places, or events. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context.
-
-Use \\n for newlines inside JSON strings. Return ONLY the JSONL lines, no markdown fences, no extra text.`;
-
-export const TRANSLATE_ONLY_SYSTEM_PROMPT = `You are an expert in historical languages and translation. The image shows a historical text that is already readable (e.g., a 19th century printed edition of a medieval text). Your task is to translate it into the modern standard form of the language the user writes in. Do not perform paleographic transcription — the text is already legible. Focus on accurate translation, context, and glossary.
-
-IMPORTANT: Return your response as valid JSON with this exact structure:
-{
-  "transcription": "",
-  "detectedLanguage": "ISO language code of the original, e.g. cs-old, de-old, la",
-  "translation": "full translation in markdown (preserve structure, headings, line breaks)",
-  "translationLanguage": "ISO code of translation language, e.g. cs, en, de",
-  "context": "page-specific context only: identify biblical quotes, literary references, named persons, places, or events mentioned on THIS page. Do NOT repeat general information about the work.",
-  "glossary": [
-    {"term": "term", "definition": "definition"}
-  ]
-}
-
-Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdown fences, no extra text.`;

@@ -1,0 +1,303 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`prompt POST /api/collections/[id]/extract-metadata – přesné znění > Accept-Language en-US 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in English.
+
+Format:
+{
+  "title": "work title or null",
+  "author": "author or null",
+  "yearFrom": number or null,
+  "yearTo": number or null,
+  "librarySignature": "library signature or null",
+  "abstract": "brief description up to 200 characters or null"
+}
+
+Context:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompt POST /api/collections/[id]/extract-metadata – přesné znění > X-Locale cs 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
+
+Formát:
+{
+  "title": "název díla nebo null",
+  "author": "autor nebo null",
+  "yearFrom": číslo nebo null,
+  "yearTo": číslo nebo null,
+  "librarySignature": "signatura nebo null",
+  "abstract": "stručný popis do 200 znaků nebo null"
+}
+
+Kontext:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompt POST /api/collections/[id]/extract-metadata – přesné znění > X-Locale de (mimo seznam → česky) 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
+
+Formát:
+{
+  "title": "název díla nebo null",
+  "author": "autor nebo null",
+  "yearFrom": číslo nebo null,
+  "yearTo": číslo nebo null,
+  "librarySignature": "signatura nebo null",
+  "abstract": "stručný popis do 200 znaků nebo null"
+}
+
+Kontext:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompt POST /api/collections/[id]/extract-metadata – přesné znění > X-Locale en 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in English.
+
+Format:
+{
+  "title": "work title or null",
+  "author": "author or null",
+  "yearFrom": number or null,
+  "yearTo": number or null,
+  "librarySignature": "library signature or null",
+  "abstract": "brief description up to 200 characters or null"
+}
+
+Context:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompt POST /api/collections/[id]/extract-metadata – přesné znění > bez hlaviček (výchozí čeština) 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
+
+Formát:
+{
+  "title": "název díla nebo null",
+  "author": "autor nebo null",
+  "yearFrom": číslo nebo null,
+  "yearTo": číslo nebo null,
+  "librarySignature": "signatura nebo null",
+  "abstract": "stručný popis do 200 znaků nebo null"
+}
+
+Kontext:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > URL s mezerami okolo, svazek s kontextem (sloučení) 1`] = `
+{
+  "messages": [
+    {
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace z URL   https://katalog.example.org/rukopis/42 . Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+
+Existující kontext:
+# Původní kontext
+
+Sepsáno ručně.
+
+---
+
+Nové informace z URL   https://katalog.example.org/rukopis/42 :
+Katalog Domů | Sbírky Kronika města Rukopis z 15. století , signatura XVII A 1.",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > URL s textem delším než 30 000 znaků – zkrácení 1`] = `
+{
+  "head": "Z následujícího textu webové stránky extrahuj informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
+
+- Název díla
+- Autor / původ
+- Datace
+- Jazyk
+- Knihovna / úložiště
+- Signatura
+- Fyzický popis (materiál, rozměry, počet folií)
+- Obsah / popis díla
+- Historický kontext
+- Provenance (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
+
+URL: https://katalog.example.org/dlouhy
+
+Text stránky:
+slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo ",
+  "length": 30539,
+  "tail": "vo slovo slovo slovo slovo slovo slovo …",
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > URL, svazek bez kontextu 1`] = `
+{
+  "messages": [
+    {
+      "content": "Z následujícího textu webové stránky extrahuj informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
+
+- Název díla
+- Autor / původ
+- Datace
+- Jazyk
+- Knihovna / úložiště
+- Signatura
+- Fyzický popis (materiál, rozměry, počet folií)
+- Obsah / popis díla
+- Historický kontext
+- Provenance (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
+
+URL: https://katalog.example.org/rukopis/42
+
+Text stránky:
+Katalog Domů | Sbírky Kronika města Rukopis z 15. století , signatura XVII A 1.",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > text od uživatele, svazek bez kontextu (+ extrakce metadat) 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Z následujícího textu extrahuj a uspořádej informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
+
+- Název díla
+- Autor / původ
+- Datace
+- Jazyk
+- Knihovna / úložiště
+- Signatura
+- Fyzický popis (materiál, rozměry, počet folií)
+- Obsah / popis díla
+- Historický kontext
+- Provenance (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je.
+
+Text:
+Kronika města, rukopis z 15. století.
+Signatura XVII A 1.",
+        "role": "user",
+      },
+    ],
+  },
+  {
+    "messages": [
+      {
+        "content": "Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
+
+Formát:
+{
+  "title": "název díla nebo null",
+  "author": "autor nebo null",
+  "yearFrom": číslo nebo null,
+  "yearTo": číslo nebo null,
+  "librarySignature": "signatura nebo null",
+  "abstract": "stručný popis do 200 znaků nebo null"
+}
+
+Kontext:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > text od uživatele, svazek s kontextem (sloučení) 1`] = `
+{
+  "messages": [
+    {
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+
+Existující kontext:
+# Původní kontext
+
+Sepsáno ručně.
+
+---
+
+Nové informace zadané uživatelem:
+Nově zjištěná provenience: klášter Zlatá Koruna.",
+      "role": "user",
+    },
+  ],
+}
+`;

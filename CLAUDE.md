@@ -242,14 +242,18 @@ Známé výjimky (zatím neodstraněné):
   `apps/web/app/api/collections/[id]/fetch-context/route.ts`,
   `apps/web/app/api/collections/[id]/extract-metadata/route.ts` a `apps/worker/src/lib/llm.ts`
   (klient v `apps/worker/src/lib/anthropic.ts`).
-- **Prompty mimo `packages/shared/src/prompts.ts`:** systémový prompt OCR je v `packages/ocr/src/process.ts`,
-  prompty chatu, kontextů a metadat u svých rout a handlerů.
 - **Aplikace OCR výsledku na dokument s verzemi dvakrát:** reparse
   (`apps/web/app/api/documents/[id]/reparse/route.ts`) a regenerate ve workeru
   (`apps/worker/src/lib/processing-helpers.ts`).
 
 Sdílený kód, který se nesmí znovu kopírovat (dřív výjimky):
 
+- **Texty promptů** – všechny (systémové i šablony zpráv pro OCR, retranslaci, kontexty, metadata a chat)
+  jsou v `packages/shared/src/prompts/` (vstup `index.ts`, export přes `@ai-sedlacek/shared`); routy
+  a handlery jen volají `build…Prompt()`. Znění promptu je chování produktu: přesný text odeslaný do API
+  hlídají snapshot testy (`prompt-snapshots*.test.ts`, `process-pages.test.ts`, `prompts-route.test.ts` – seznam v `docs/prompts.md`) – snapshot se
+  mění jen při vědomé změně promptu, nikdy kvůli refaktoru. Mimo zůstává jen JSON schéma výstupu pro
+  vývojový režim `claude-cli` (`packages/ocr/src/process-cli.ts`).
 - **`LocalStorageProvider`** – `packages/shared/src/local-storage.ts`, import jen přes
   `@ai-sedlacek/shared/local-storage` ze serverového kódu (používá `fs`; do `index.ts` balíčku
   nepatří, ten berou i klientské komponenty).
@@ -271,5 +275,5 @@ Sdílený kód, který se nesmí znovu kopírovat (dřív výjimky):
 - **Ensemble OCR / Transkribus / Kraken** – zatím neimplementováno, viz [docs/ocr-engines.md](docs/ocr-engines.md).
 - **Export** – PDF/DOCX s paralelním zobrazením originálu a překladu.
 
-> Prompty: [docs/prompts.md](docs/prompts.md) (zdroj pravdy je kód – `packages/shared/src/prompts.ts` a `packages/ocr/src/process.ts`) ·
+> Prompty: [docs/prompts.md](docs/prompts.md) (zdroj pravdy je kód – `packages/shared/src/prompts/`) ·
 > Testovací data: [docs/test-data.md](docs/test-data.md)

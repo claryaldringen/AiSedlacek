@@ -1,0 +1,186 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`prompty OCR přes claude CLI – přesné znění > dávka 1 stránky, režim translate, bez kontextu 1`] = `
+[
+  {
+    "content": "You are an expert in historical languages and translation. The image shows a historical text that is already readable (e.g., a 19th century printed edition of a medieval text). Your task is to translate it into the modern standard form of the language the user writes in. Do not perform paleographic transcription — the text is already legible. Focus on accurate translation, context, and glossary.
+
+IMPORTANT: Return your response as valid JSON with this exact structure:
+{
+  "transcription": "",
+  "detectedLanguage": "ISO language code of the original, e.g. cs-old, de-old, la",
+  "translation": "full translation in markdown (preserve structure, headings, line breaks)",
+  "translationLanguage": "ISO code of translation language, e.g. cs, en, de",
+  "context": "page-specific context only: identify biblical quotes, literary references, named persons, places, or events mentioned on THIS page. Do NOT repeat general information about the work.",
+  "glossary": [
+    {"term": "term", "definition": "definition"}
+  ]
+}
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdown fences, no extra text.
+
+You will receive multiple manuscript page images. Process each one independently but use context from all pages to improve accuracy.
+
+Return results as JSONL (one JSON object per line), in the same order as the images. Each object MUST include an "imageIndex" field (0-based, matching the image order).
+
+Each line must be a valid JSON object with this structure:
+{"imageIndex": 0, "transcription": "...", "detectedLanguage": "...", "translation": "...", "translationLanguage": "...", "context": "page-specific context only (see below)", "glossary": [{"term": "...", "definition": "..."}]}
+
+The "context" field must contain ONLY information specific to that page: biblical quotes and their source, literary references, named persons, places, or events. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context.
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSONL lines, no markdown fences, no extra text.",
+    "path": "/tmp/ocr-sys-uuid-2.txt",
+  },
+  {
+    "content": "First, read the image file at /tmp/ocr-uuid-1.jpg. Then:
+
+Transcribe the text from this manuscript. Write the translation, the context and the glossary in German (translationLanguage: "de").",
+    "path": "/tmp/ocr-prompt-uuid-3.txt",
+  },
+]
+`;
+
+exports[`prompty OCR přes claude CLI – přesné znění > dávka 2 stránek, kontext předchozích stránek, čeština 1`] = `
+[
+  {
+    "content": "You are an expert in paleography and historical manuscripts. Transcribe the text from this manuscript. Use your knowledge of historical orthography to disambiguate unclear characters (e.g. long ſ looks like f — always transcribe it as s). Then translate the transcribed text fully into the modern standard form of the language the user writes in. Do not summarize — translate the complete text. Preserve all references and citations. Use square brackets to clarify archaic terms or add context a modern reader would need. Then add a brief contextual explanation and a glossary. Respond in the user's language.
+
+IMPORTANT: Return your response as valid JSON with this exact structure:
+{
+  "transcription": "the transcribed original text in markdown (use headings, bold for initials etc.). Rejoin words broken by line-end hyphens (e.g. 'prá-\\nvem' → 'právem'). Use paragraph breaks, not line-for-line breaks from the source layout.",
+  "detectedLanguage": "ISO language code of the original, e.g. cs-old, de-old, la",
+  "translation": "full translation in markdown (preserve structure and headings, use paragraph breaks, not line-for-line breaks)",
+  "translationLanguage": "ISO code of translation language, e.g. cs, en, de",
+  "context": "page-specific context only: identify biblical quotes, literary references, named persons, places, or events mentioned on THIS page. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context. Focus on what helps the reader understand this specific page.",
+  "glossary": [
+    {"term": "term", "definition": "definition"}
+  ]
+}
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdown fences, no extra text.
+
+You will receive multiple manuscript page images. Process each one independently but use context from all pages to improve accuracy.
+
+Return results as JSONL (one JSON object per line), in the same order as the images. Each object MUST include an "imageIndex" field (0-based, matching the image order).
+
+Each line must be a valid JSON object with this structure:
+{"imageIndex": 0, "transcription": "...", "detectedLanguage": "...", "translation": "...", "translationLanguage": "...", "context": "page-specific context only (see below)", "glossary": [{"term": "...", "definition": "..."}]}
+
+The "context" field must contain ONLY information specific to that page: biblical quotes and their source, literary references, named persons, places, or events. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context.
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSONL lines, no markdown fences, no extra text.",
+    "path": "/tmp/ocr-sys-uuid-2.txt",
+  },
+  {
+    "content": "First, read the image file at /tmp/ocr-uuid-1.jpg. Then:
+
+Kontext z předchozích stránek rukopisu:
+[Stránka 1]
+In nomine Domini
+
+Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky (translationLanguage: "cs").",
+    "path": "/tmp/ocr-prompt-uuid-3.txt",
+  },
+  {
+    "content": "You are an expert in paleography and historical manuscripts. Transcribe the text from this manuscript. Use your knowledge of historical orthography to disambiguate unclear characters (e.g. long ſ looks like f — always transcribe it as s). Then translate the transcribed text fully into the modern standard form of the language the user writes in. Do not summarize — translate the complete text. Preserve all references and citations. Use square brackets to clarify archaic terms or add context a modern reader would need. Then add a brief contextual explanation and a glossary. Respond in the user's language.
+
+IMPORTANT: Return your response as valid JSON with this exact structure:
+{
+  "transcription": "the transcribed original text in markdown (use headings, bold for initials etc.). Rejoin words broken by line-end hyphens (e.g. 'prá-\\nvem' → 'právem'). Use paragraph breaks, not line-for-line breaks from the source layout.",
+  "detectedLanguage": "ISO language code of the original, e.g. cs-old, de-old, la",
+  "translation": "full translation in markdown (preserve structure and headings, use paragraph breaks, not line-for-line breaks)",
+  "translationLanguage": "ISO code of translation language, e.g. cs, en, de",
+  "context": "page-specific context only: identify biblical quotes, literary references, named persons, places, or events mentioned on THIS page. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context. Focus on what helps the reader understand this specific page.",
+  "glossary": [
+    {"term": "term", "definition": "definition"}
+  ]
+}
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdown fences, no extra text.
+
+You will receive multiple manuscript page images. Process each one independently but use context from all pages to improve accuracy.
+
+Return results as JSONL (one JSON object per line), in the same order as the images. Each object MUST include an "imageIndex" field (0-based, matching the image order).
+
+Each line must be a valid JSON object with this structure:
+{"imageIndex": 0, "transcription": "...", "detectedLanguage": "...", "translation": "...", "translationLanguage": "...", "context": "page-specific context only (see below)", "glossary": [{"term": "...", "definition": "..."}]}
+
+The "context" field must contain ONLY information specific to that page: biblical quotes and their source, literary references, named persons, places, or events. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context.
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSONL lines, no markdown fences, no extra text.",
+    "path": "/tmp/ocr-sys-uuid-5.txt",
+  },
+  {
+    "content": "First, read the image file at /tmp/ocr-uuid-4.jpg. Then:
+
+Kontext z předchozích stránek rukopisu:
+[Stránka 1]
+In nomine Domini
+
+Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky (translationLanguage: "cs").",
+    "path": "/tmp/ocr-prompt-uuid-6.txt",
+  },
+]
+`;
+
+exports[`prompty OCR přes claude CLI – přesné znění > jedna stránka, přepis + překlad, bez kontextu 1`] = `
+[
+  {
+    "content": "You are an expert in paleography and historical manuscripts. Transcribe the text from this manuscript. Use your knowledge of historical orthography to disambiguate unclear characters (e.g. long ſ looks like f — always transcribe it as s). Then translate the transcribed text fully into the modern standard form of the language the user writes in. Do not summarize — translate the complete text. Preserve all references and citations. Use square brackets to clarify archaic terms or add context a modern reader would need. Then add a brief contextual explanation and a glossary. Respond in the user's language.
+
+IMPORTANT: Return your response as valid JSON with this exact structure:
+{
+  "transcription": "the transcribed original text in markdown (use headings, bold for initials etc.). Rejoin words broken by line-end hyphens (e.g. 'prá-\\nvem' → 'právem'). Use paragraph breaks, not line-for-line breaks from the source layout.",
+  "detectedLanguage": "ISO language code of the original, e.g. cs-old, de-old, la",
+  "translation": "full translation in markdown (preserve structure and headings, use paragraph breaks, not line-for-line breaks)",
+  "translationLanguage": "ISO code of translation language, e.g. cs, en, de",
+  "context": "page-specific context only: identify biblical quotes, literary references, named persons, places, or events mentioned on THIS page. Do NOT repeat general information about the work (author, date, genre) — that is already known from the collection context. Focus on what helps the reader understand this specific page.",
+  "glossary": [
+    {"term": "term", "definition": "definition"}
+  ]
+}
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdown fences, no extra text.",
+    "path": "/tmp/ocr-sys-uuid-2.txt",
+  },
+  {
+    "content": "First, read the image file at /tmp/ocr-uuid-1.jpg. Then:
+
+Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky (translationLanguage: "cs").",
+    "path": "/tmp/ocr-prompt-uuid-3.txt",
+  },
+]
+`;
+
+exports[`prompty OCR přes claude CLI – přesné znění > jedna stránka, režim translate, kontext předchozích stránek, němčina 1`] = `
+[
+  {
+    "content": "You are an expert in historical languages and translation. The image shows a historical text that is already readable (e.g., a 19th century printed edition of a medieval text). Your task is to translate it into the modern standard form of the language the user writes in. Do not perform paleographic transcription — the text is already legible. Focus on accurate translation, context, and glossary.
+
+IMPORTANT: Return your response as valid JSON with this exact structure:
+{
+  "transcription": "",
+  "detectedLanguage": "ISO language code of the original, e.g. cs-old, de-old, la",
+  "translation": "full translation in markdown (preserve structure, headings, line breaks)",
+  "translationLanguage": "ISO code of translation language, e.g. cs, en, de",
+  "context": "page-specific context only: identify biblical quotes, literary references, named persons, places, or events mentioned on THIS page. Do NOT repeat general information about the work.",
+  "glossary": [
+    {"term": "term", "definition": "definition"}
+  ]
+}
+
+Use \\n for newlines inside JSON strings. Return ONLY the JSON object, no markdown fences, no extra text.",
+    "path": "/tmp/ocr-sys-uuid-2.txt",
+  },
+  {
+    "content": "First, read the image file at /tmp/ocr-uuid-1.jpg. Then:
+
+Context from previous pages of the manuscript:
+[Stránka 1]
+In nomine Domini
+
+Transcribe the text from this manuscript. Write the translation, the context and the glossary in German (translationLanguage: "de").",
+    "path": "/tmp/ocr-prompt-uuid-3.txt",
+  },
+]
+`;

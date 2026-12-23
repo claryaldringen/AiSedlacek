@@ -10,6 +10,7 @@ import {
   FIX_CONTEXT_SKIPPED_NOTE,
   LLM_MAX_TOKENS,
   TEXT_MODEL,
+  buildFixDocumentContextPrompt,
   type JobErrorCode,
 } from '@ai-sedlacek/shared';
 import { errorsKeepingReclaimMarkers } from '../lib/reclaim';
@@ -183,26 +184,11 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
           messages: [
             {
               role: 'user',
-              content: `Máš k dispozici kontext celého díla (svazku) a kontext jednoho konkrétního dokumentu (stránky) z tohoto díla. Kontext dokumentu byl vytvořen bez znalosti kontextu díla a může obsahovat obecné informace o díle, které patří spíše do kontextu svazku.
-
-Tvým úkolem je přepsat kontext dokumentu tak, aby:
-1. Neobsahoval informace, které už jsou v kontextu díla (neopakuj je)
-2. Obsahoval pouze informace specifické pro tuto konkrétní stránku/folium
-3. Pokud je to relevantní, zmínil co je na této stránce (typ obsahu, zajímavosti)
-4. Byl stručný a konkrétní
-
-Pokud dokument nemá žádné specifické informace navíc oproti kontextu díla, vrať krátkou větu popisující obsah stránky na základě transkripce.
-
-=== KONTEXT DÍLA (svazku) ===
-${collection.context}
-
-=== AKTUÁLNÍ KONTEXT DOKUMENTU ===
-${doc.context}
-
-=== TRANSKRIPCE DOKUMENTU (pro orientaci) ===
-${doc.transcription.slice(0, 2000)}
-
-Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.`,
+              content: buildFixDocumentContextPrompt({
+                collectionContext: collection.context,
+                documentContext: doc.context,
+                transcription: doc.transcription,
+              }),
             },
           ],
         },

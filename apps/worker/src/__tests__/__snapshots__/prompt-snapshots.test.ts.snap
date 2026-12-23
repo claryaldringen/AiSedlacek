@@ -1,0 +1,714 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`prompt opravy kontextů dokumentů – přesné znění > dokument s kontextem, dokument s prázdným kontextem, přepis delší než 2 000 znaků 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Máš k dispozici kontext celého díla (svazku) a kontext jednoho konkrétního dokumentu (stránky) z tohoto díla. Kontext dokumentu byl vytvořen bez znalosti kontextu díla a může obsahovat obecné informace o díle, které patří spíše do kontextu svazku.
+
+Tvým úkolem je přepsat kontext dokumentu tak, aby:
+1. Neobsahoval informace, které už jsou v kontextu díla (neopakuj je)
+2. Obsahoval pouze informace specifické pro tuto konkrétní stránku/folium
+3. Pokud je to relevantní, zmínil co je na této stránce (typ obsahu, zajímavosti)
+4. Byl stručný a konkrétní
+
+Pokud dokument nemá žádné specifické informace navíc oproti kontextu díla, vrať krátkou větu popisující obsah stránky na základě transkripce.
+
+=== KONTEXT DÍLA (svazku) ===
+# Kronika
+
+Rukopis z 15. století.
+
+=== AKTUÁLNÍ KONTEXT DOKUMENTU ===
+Kronika z 15. století, fol. 1r.
+
+=== TRANSKRIPCE DOKUMENTU (pro orientaci) ===
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…
+
+Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.",
+        "role": "user",
+      },
+    ],
+  },
+  {
+    "messages": [
+      {
+        "content": "Máš k dispozici kontext celého díla (svazku) a kontext jednoho konkrétního dokumentu (stránky) z tohoto díla. Kontext dokumentu byl vytvořen bez znalosti kontextu díla a může obsahovat obecné informace o díle, které patří spíše do kontextu svazku.
+
+Tvým úkolem je přepsat kontext dokumentu tak, aby:
+1. Neobsahoval informace, které už jsou v kontextu díla (neopakuj je)
+2. Obsahoval pouze informace specifické pro tuto konkrétní stránku/folium
+3. Pokud je to relevantní, zmínil co je na této stránce (typ obsahu, zajímavosti)
+4. Byl stručný a konkrétní
+
+Pokud dokument nemá žádné specifické informace navíc oproti kontextu díla, vrať krátkou větu popisující obsah stránky na základě transkripce.
+
+=== KONTEXT DÍLA (svazku) ===
+# Kronika
+
+Rukopis z 15. století.
+
+=== AKTUÁLNÍ KONTEXT DOKUMENTU ===
+
+
+=== TRANSKRIPCE DOKUMENTU (pro orientaci) ===
+řádek 0
+řádek 1
+řádek 2
+řádek 3
+řádek 4
+řádek 5
+řádek 6
+řádek 7
+řádek 8
+řádek 9
+řádek 10
+řádek 11
+řádek 12
+řádek 13
+řádek 14
+řádek 15
+řádek 16
+řádek 17
+řádek 18
+řádek 19
+řádek 20
+řádek 21
+řádek 22
+řádek 23
+řádek 24
+řádek 25
+řádek 26
+řádek 27
+řádek 28
+řádek 29
+řádek 30
+řádek 31
+řádek 32
+řádek 33
+řádek 34
+řádek 35
+řádek 36
+řádek 37
+řádek 38
+řádek 39
+řádek 40
+řádek 41
+řádek 42
+řádek 43
+řádek 44
+řádek 45
+řádek 46
+řádek 47
+řádek 48
+řádek 49
+řádek 50
+řádek 51
+řádek 52
+řádek 53
+řádek 54
+řádek 55
+řádek 56
+řádek 57
+řádek 58
+řádek 59
+řádek 60
+řádek 61
+řádek 62
+řádek 63
+řádek 64
+řádek 65
+řádek 66
+řádek 67
+řádek 68
+řádek 69
+řádek 70
+řádek 71
+řádek 72
+řádek 73
+řádek 74
+řádek 75
+řádek 76
+řádek 77
+řádek 78
+řádek 79
+řádek 80
+řádek 81
+řádek 82
+řádek 83
+řádek 84
+řádek 85
+řádek 86
+řádek 87
+řádek 88
+řádek 89
+řádek 90
+řádek 91
+řádek 92
+řádek 93
+řádek 94
+řádek 95
+řádek 96
+řádek 97
+řádek 98
+řádek 99
+řádek 100
+řádek 101
+řádek 102
+řádek 103
+řádek 104
+řádek 105
+řádek 106
+řádek 107
+řádek 108
+řádek 109
+řádek 110
+řádek 111
+řádek 112
+řádek 113
+řádek 114
+řádek 115
+řádek 116
+řádek 117
+řádek 118
+řádek 119
+řádek 120
+řádek 121
+řádek 122
+řádek 123
+řádek 124
+řádek 125
+řádek 126
+řádek 127
+řádek 128
+řádek 129
+řádek 130
+řádek 131
+řádek 132
+řádek 133
+řádek 134
+řádek 135
+řádek 136
+řádek 137
+řádek 138
+řádek 139
+řádek 140
+řádek 141
+řádek 142
+řádek 143
+řádek 144
+řádek 145
+řádek 146
+řádek 147
+řádek 148
+řádek 149
+řádek 150
+řádek 151
+řádek 152
+řádek 153
+řádek 154
+řádek 155
+řádek 156
+řádek 157
+řádek 158
+řádek 159
+řádek 160
+řádek 161
+řádek 162
+řádek 163
+řádek 164
+řádek 165
+řádek 166
+řádek 167
+řádek 168
+řádek 169
+řádek 170
+řádek 171
+řádek 172
+řádek 173
+řádek 174
+řádek 175
+řádek 176
+řádek 177
+řádek 178
+řádek 179
+řádek 180
+řádek 181
+řádek 182
+řádek 183
+řádek 184
+řádek 185
+řádek 186
+řádek 187
+řádek 188
+řádek 189
+řádek 190
+řádek 191
+řádek 192
+řádek 193
+řádek 194
+řádek 195
+řádek 196
+řádek 197
+řádek 198
+řádek 199
+řádek 200
+řádek 201
+řádek 202
+řádek 203
+řádek 204
+řádek 205
+řádek 206
+řádek 207
+řádek 208
+řádek 209
+řádek 210
+
+
+Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty kontextu svazku – přesné znění > generování kontextu z 1 stránky + extrakce metadat 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Jsi expert na historické rukopisy. Z následujících přepisů stránek starého textu vytvoř podrobný kontext díla v českém jazyce.
+
+Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
+- Název díla
+- Autor / původ
+- Datace (přibližný rok nebo období vzniku)
+- Jazyk textu
+- Knihovna / úložiště a signatura
+- Fyzický popis (počet listů, rozměry, materiál)
+- Obsah a struktura díla
+- Historický kontext
+- Provenience (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown s nadpisy a tabulkami.
+
+Přepisy stránek:
+--- Stránka 1: a.jpg ---
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+  {
+    "messages": [
+      {
+        "content": "Z následujícího kontextu historického díla extrahuj strukturovaná metadata. Vrať POUZE platný JSON objekt bez markdown backticks, bez dalšího textu.
+
+Formát:
+{
+  "title": "název díla nebo null",
+  "author": "autor nebo null",
+  "yearFrom": číslo nebo null,
+  "yearTo": číslo nebo null,
+  "librarySignature": "signatura nebo null",
+  "abstract": "stručný popis do 200 znaků nebo null"
+}
+
+Kontext:
+# Kronika
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty kontextu svazku – přesné znění > generování kontextu z přepisů nad 100 000 znaků – zkrácení 1`] = `
+{
+  "head": "Jsi expert na historické rukopisy. Z následujících přepisů stránek starého textu vytvoř podrobný kontext díla v českém jazyce.
+
+Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
+- Název díla
+- Autor / původ
+- Datace (přibližný rok nebo období vzniku)
+- Jazyk textu
+- Knihovna / úložiště a signatura
+- Fyzický popis (počet listů, rozměry, materiál)
+- Obsah a struktura díla
+- Historický kontext
+- Provenience (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown s nadpisy a tabulkami.
+
+Přepisy stránek:
+--- Stránka 1: fol. 1r ---
+žžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžžž",
+  "length": 100545,
+  "sha256": "8928958cf54d46b65e4efdcccc1448055ee002666da30566d4b49c3eec4f09c8",
+  "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+[... text zkrácen ...]",
+}
+`;
+
+exports[`prompty kontextu svazku – přesné znění > generování kontextu ze 3 stránek (název stránky, název souboru, stránka bez přepisu) 1`] = `
+{
+  "messages": [
+    {
+      "content": "Jsi expert na historické rukopisy. Z následujících přepisů stránek starého textu vytvoř podrobný kontext díla v českém jazyce.
+
+Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
+- Název díla
+- Autor / původ
+- Datace (přibližný rok nebo období vzniku)
+- Jazyk textu
+- Knihovna / úložiště a signatura
+- Fyzický popis (počet listů, rozměry, materiál)
+- Obsah a struktura díla
+- Historický kontext
+- Provenience (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown s nadpisy a tabulkami.
+
+Přepisy stránek:
+--- Stránka 1: fol. 1r ---
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…
+
+--- Stránka 2: b.jpg ---
+Druhá strana.
+
+--- Stránka 3: c.jpg ---
+",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty kontextu svazku – přesné znění > překlad kontextu cs → en 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate the following historical manuscript context from Czech to English. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
+
+# Kronika
+
+Rukopis z **15. století**.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty kontextu svazku – přesné znění > překlad kontextu de → fr 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate the following historical manuscript context from German to French. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
+
+# Kronika
+
+Rukopis z **15. století**.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty kontextu svazku – přesné znění > překlad kontextu en → la 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate the following historical manuscript context from English to Latin. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
+
+# Kronika
+
+Rukopis z **15. století**.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty kontextu svazku – přesné znění > překlad kontextu null → en 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate the following historical manuscript context from Czech to English. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
+
+# Kronika
+
+Rukopis z **15. století**.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty kontextu svazku – přesné znění > překlad kontextu pl → it 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate the following historical manuscript context from pl to it. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
+
+# Kronika
+
+Rukopis z **15. století**.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > inkrementální (překlad z DB), jazyk cs 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Transkripce historického textu byla upravena. Aktualizuj existující překlad tak, aby odpovídal změnám v transkripci. Měň JEN ta místa, která se změnila – zbytek překladu ponech beze změny.
+
+UPRAVENÁ TRANSKRIPCE:
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…
+
+STÁVAJÍCÍ PŘEKLAD (uprav jen změněná místa):
+Ve jménu Páně, amen.
+
+Léta 1348…
+
+Vrať POUZE aktualizovaný překlad v markdown, nic dalšího.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > inkrementální (překlad z DB), jazyk de 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "The transcription of a historical text has been edited. Update the existing translation to match the changes in the transcription. Change ONLY the parts that were modified — keep the rest of the translation unchanged.
+
+UPDATED TRANSCRIPTION:
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…
+
+EXISTING TRANSLATION (update only changed parts):
+Ve jménu Páně, amen.
+
+Léta 1348…
+
+Return ONLY the updated translation in markdown, nothing else.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > inkrementální (překlad z DB), jazyk en 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "The transcription of a historical text has been edited. Update the existing translation to match the changes in the transcription. Change ONLY the parts that were modified — keep the rest of the translation unchanged.
+
+UPDATED TRANSCRIPTION:
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…
+
+EXISTING TRANSLATION (update only changed parts):
+Ve jménu Páně, amen.
+
+Léta 1348…
+
+Return ONLY the updated translation in markdown, nothing else.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > inkrementální s překladem z klienta (previousTranslation má přednost před DB) 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Transkripce historického textu byla upravena. Aktualizuj existující překlad tak, aby odpovídal změnám v transkripci. Měň JEN ta místa, která se změnila – zbytek překladu ponech beze změny.
+
+UPRAVENÁ TRANSKRIPCE:
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…
+
+STÁVAJÍCÍ PŘEKLAD (uprav jen změněná místa):
+rozpracovaný překlad z editoru
+
+Vrať POUZE aktualizovaný překlad v markdown, nic dalšího.",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > plný překlad (bez existujícího), jazyk cs 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Přelož tento historický přepis do moderní češtiny. Zachovej strukturu, všechny reference a citace. Hranaté závorky použij pro vysvětlení archaických pojmů. Formátuj jako markdown.
+
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > plný překlad (bez existujícího), jazyk de 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate this historical transcription into modern German. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.
+
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > plný překlad (bez existujícího), jazyk en 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate this historical transcription into modern English. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.
+
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > plný překlad (bez existujícího), jazyk fr 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate this historical transcription into modern French. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.
+
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > plný překlad (bez existujícího), jazyk la 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate this historical transcription into modern Latin. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.
+
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > plný překlad (bez existujícího), jazyk pl 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Translate this historical transcription into modern pl. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.
+
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;
+
+exports[`prompty retranslace – přesné znění > plný překlad bez určeného jazyka (výchozí čeština) 1`] = `
+[
+  {
+    "messages": [
+      {
+        "content": "Přelož tento historický přepis do moderní češtiny. Zachovej strukturu, všechny reference a citace. Hranaté závorky použij pro vysvětlení archaických pojmů. Formátuj jako markdown.
+
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…",
+        "role": "user",
+      },
+    ],
+  },
+]
+`;

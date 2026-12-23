@@ -2111,3 +2111,153 @@ describe('processPages – jazyk překladu určuje job, ne model', () => {
     );
   });
 });
+
+// ── Charakterizace promptů ───────────────────────────────────
+// Přesné znění textů, které processPages předá do OCR a do překladu existujícího
+// dokumentu. Text promptu se nesmí změnit bez měření kvality a ceny – snapshot
+// se aktualizuje jen při vědomé změně promptu, nikdy kvůli refaktoru.
+describe('processPages – přesné znění promptů (charakterizace)', () => {
+  /** Textové vstupy OCR dávek: uživatelský prompt a volby, které tvoří prompt. */
+  function sentToOcr(): unknown[] {
+    return mocks.processWithClaudeBatch.mock.calls.map((call) => {
+      const [, userPrompt, options] = call as [
+        unknown,
+        string,
+        { previousContext?: string; mode?: string; language?: string },
+      ];
+      return {
+        userPrompt,
+        previousContext: options.previousContext,
+        mode: options.mode,
+        language: options.language,
+      };
+    });
+  }
+
+  /** Předchozí zpracované stránky svazku pro getPreviousPageContext (od nejnovější). */
+  function setPreviousPages(transcriptions: (string | null)[]): void {
+    const batchLookup = mocks.prisma.page.findMany.getMockImplementation()!;
+    mocks.prisma.page.findMany.mockImplementation(async (args: { where: { order?: unknown } }) =>
+      args.where.order !== undefined
+        ? transcriptions.map((t) => ({ document: t === null ? null : { transcription: t } }))
+        : batchLookup(args),
+    );
+  }
+
+  it.each(['cs', 'en', 'de', 'fr', 'la', 'pl'])(
+    'uživatelský prompt OCR bez kontextu svazku, jazyk %s',
+    async (language) => {
+      addPage('p1');
+      await processPages({ ...baseJob, language, pageIds: ['p1'] });
+      expect(sentToOcr()).toMatchSnapshot();
+      expect(ocrUserPrompt(language)).toBe((sentToOcr()[0] as { userPrompt: string }).userPrompt);
+    },
+  );
+
+  it.each(['cs', 'en', 'de'])(
+    'uživatelský prompt OCR s kontextem svazku, jazyk %s',
+    async (language) => {
+      addPage('p1', {
+        collection: { id: 'col-1', context: '# Kronika\n\nRukopis z **15. století**.\n' },
+      });
+      await processPages({ ...baseJob, language, pageIds: ['p1'] });
+      expect(sentToOcr()).toMatchSnapshot();
+    },
+  );
+
+  it('režim translate s kontextem svazku', async () => {
+    addPage('p1', { collection: { id: 'col-1', context: 'Tištěná edice z 19. století.' } });
+    await processPages({ ...baseJob, mode: 'translate', pageIds: ['p1'] });
+    expect(sentToOcr()).toMatchSnapshot();
+  });
+
+  it('kontext předchozích stránek svazku (3 stránky, jedna bez přepisu)', async () => {
+    addPage('p0', { collection: { id: 'col-1', context: '' } });
+    addPage('p1', { collection: { id: 'col-1', context: '' } });
+    // Prisma vrací od nejbližší předchozí stránky (order desc)
+    setPreviousPages(['třetí přepis', null, 'první přepis\ns druhým řádkem']);
+
+    await processPages({ ...baseJob, pageIds: ['p1'] });
+
+    expect(sentToOcr()).toMatchSnapshot();
+  });
+
+  it('kontext předchozích stránek delší než limit se zkrátí', async () => {
+    addPage('p0', { collection: { id: 'col-1', context: 'Kontext svazku' } });
+    addPage('p1', { collection: { id: 'col-1', context: 'Kontext svazku' } });
+    setPreviousPages(['b'.repeat(1500), 'a'.repeat(1500)]);
+
+    await processPages({ ...baseJob, language: 'en', pageIds: ['p1'] });
+
+    expect(sentToOcr()).toMatchSnapshot();
+  });
+
+  describe('překlad existujícího dokumentu do dalšího jazyka', () => {
+    /** Zprávy předané modelu při překladu dokumentu. */
+    function sentToTranslation(): unknown[] {
+      return mocks.createMessage.mock.calls.map(([params]) => {
+        const { system, messages } = params as { system?: string; messages: unknown };
+        return { ...(system === undefined ? {} : { system }), messages };
+      });
+    }
+
+    beforeEach(() => {
+      mocks.createMessage.mockResolvedValue({
+        text: '{"translation": "Překlad", "context": "kontext", "glossary": []}',
+        model: 'claude-sonnet-4-6',
+        inputTokens: 1200,
+        outputTokens: 300,
+        stopReason: 'end_turn',
+      });
+    });
+
+    it('s kontextem a glosářem, en → cs', async () => {
+      addPage('p1', {
+        document: {
+          id: 'doc-1',
+          context: 'Quote from **Psalm 23**.',
+          translations: [{ language: 'en', text: '# Heading\n\nEnglish translation.' }],
+          glossary: [
+            { term: 'groš', definition: 'a silver coin' },
+            { term: 'rychtář', definition: 'a village magistrate' },
+          ],
+        },
+      });
+
+      await processPages({ ...baseJob, pageIds: ['p1'] });
+
+      expect(sentToTranslation()).toHaveLength(1);
+      expect(sentToTranslation()).toMatchSnapshot();
+    });
+
+    it('bez kontextu a glosáře, cs → de', async () => {
+      addPage('p1', {
+        document: {
+          id: 'doc-1',
+          context: '',
+          translations: [{ language: 'cs', text: 'Český překlad.' }],
+          glossary: [],
+        },
+      });
+
+      await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
+
+      expect(sentToTranslation()).toMatchSnapshot();
+    });
+
+    it('jazyky mimo seznam (kód místo názvu), pl → it', async () => {
+      addPage('p1', {
+        document: {
+          id: 'doc-1',
+          context: 'kontekst',
+          translations: [{ language: 'pl', text: 'Polski przekład.' }],
+          glossary: [{ term: 'grosz', definition: 'moneta' }],
+        },
+      });
+
+      await processPages({ ...baseJob, language: 'it', pageIds: ['p1'] });
+
+      expect(sentToTranslation()).toMatchSnapshot();
+    });
+  });
+});

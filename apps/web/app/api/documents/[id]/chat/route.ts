@@ -13,10 +13,12 @@ import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
 import { withSharpLimit } from '@/lib/infrastructure/sharp-limit';
 import {
+  CHAT_SYSTEM_PROMPT,
   LLM_MAX_TOKENS,
   MAX_IMAGE_INPUT_TOKENS,
   TEXT_MODEL,
   TEXT_EFFORT,
+  buildChatContextText,
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
@@ -30,36 +32,6 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
 }
-
-const SYSTEM_PROMPT = `Jsi expert na paleografii a historické rukopisy. Pomáháš uživateli s analýzou a korekcí přepisu středověkého dokumentu.
-
-Máš k dispozici:
-- Originální obrázek dokumentu
-- Aktuální transkripci (přepis)
-- Aktuální překlad do moderního jazyka
-- Historický kontext
-- Glosář
-
-Když uživatel požádá o opravu transkripce nebo překladu, odpověz s opraveným textem ve speciálním formátu:
-
-Pro opravu transkripce:
-<update field="transcription">
-opravený celý text transkripce
-</update>
-
-Pro opravu překladu:
-<update field="translation">
-opravený celý text překladu
-</update>
-
-Pro opravu kontextu:
-<update field="context">
-opravený text kontextu
-</update>
-
-Tyto bloky vlož do své odpovědi na místě, kde je přirozené. Můžeš kombinovat vysvětlení s opravami.
-Pokud uživatel žádá jen informaci (ne opravu), odpověz normálně bez update bloků.
-Odpovídej v jazyce, kterým píše uživatel.`;
 
 // 100 000 znaků konverzace (MAX_TOTAL_CHARS) je v UTF-8 nejvýš ~400 kB; 1 MiB
 // nechává rezervu na JSON a escapování.
@@ -144,23 +116,12 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   }
 
   // Build context message
-  const translation = doc.translations[0];
-  const glossaryText =
-    doc.glossary.length > 0
-      ? doc.glossary.map((g) => `${g.term}: ${g.definition}`).join('\n')
-      : '(žádný)';
-
-  const contextText = `=== AKTUÁLNÍ TRANSKRIPCE ===
-${doc.transcription}
-
-=== AKTUÁLNÍ PŘEKLAD (${translation?.language ?? '?'}) ===
-${translation?.text ?? '(žádný)'}
-
-=== KONTEXT ===
-${doc.context || '(žádný)'}
-
-=== GLOSÁŘ ===
-${glossaryText}`;
+  const contextText = buildChatContextText({
+    transcription: doc.transcription,
+    translation: doc.translations[0],
+    context: doc.context,
+    glossary: doc.glossary,
+  });
 
   // Build messages for Claude
   type ContentBlock =
@@ -198,7 +159,7 @@ ${glossaryText}`;
     amount: reservationCredits(
       [TEXT_MODEL],
       estimateInputTokens(
-        [SYSTEM_PROMPT, contextText, ...messages.map((m) => m.content)].join('\n'),
+        [CHAT_SYSTEM_PROMPT, contextText, ...messages.map((m) => m.content)].join('\n'),
       ) + (imageBase64 ? MAX_IMAGE_INPUT_TOKENS : 0),
       LLM_MAX_TOKENS.chat,
     ),
@@ -272,7 +233,7 @@ ${glossaryText}`;
           // Stejný limit, se kterým počítá rezervace (LLM_MAX_TOKENS.chat)
           max_tokens: LLM_MAX_TOKENS.chat,
           output_config: { effort: TEXT_EFFORT },
-          system: SYSTEM_PROMPT,
+          system: CHAT_SYSTEM_PROMPT,
           messages: claudeMessages,
         });
         anthropicStream = messageStream;

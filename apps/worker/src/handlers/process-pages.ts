@@ -52,7 +52,15 @@ import { createBatches } from '../lib/batch-utils';
 import { jobInterruption, type JobInterruption } from '../lib/job-status';
 import { isShuttingDown, requeueForShutdown } from '../lib/shutdown';
 import { ocrJobDataForResume, type OcrJobResume } from '../lib/job-options';
-import { LLM_MAX_TOKENS, OCR_MODEL, TEXT_MODEL, isRefusalBilled } from '@ai-sedlacek/shared';
+import {
+  LLM_MAX_TOKENS,
+  OCR_MODEL,
+  TEXT_MODEL,
+  buildOcrUserPrompt,
+  buildTranslateDocumentPrompt,
+  isRefusalBilled,
+  ocrUserPrompt,
+} from '@ai-sedlacek/shared';
 
 /**
  * Hláška pro stránku, jejíž obrázek nejde načíst z úložiště (chybí soubor apod.).
@@ -114,24 +122,8 @@ export const TRANSLATION_UNPARSEABLE_MESSAGE =
 /** Z kolika posledních dokumentů uživatele se odhaduje průměrný výstup na stránku. */
 const AVG_OUTPUT_SAMPLE_SIZE = 200;
 
-/**
- * Uživatelský prompt OCR s výslovně uvedeným cílovým jazykem. Systémový prompt
- * říká „přelož do jazyka, kterým píše uživatel“ – samotná česká věta tak pro
- * `de`/`fr`/`la` vedla k českému překladu za plnou cenu.
- */
-export function ocrUserPrompt(language: string): string {
-  if (language === 'cs') {
-    return (
-      'Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky ' +
-      '(translationLanguage: "cs").'
-    );
-  }
-  const name = LANGUAGE_NAMES[language] ?? language;
-  return (
-    `Transcribe the text from this manuscript. Write the translation, the context and the glossary in ${name} ` +
-    `(translationLanguage: "${language}").`
-  );
-}
+// Znění promptu je v packages/shared – tady jen dosavadní export.
+export { ocrUserPrompt };
 
 /** Hláška stránky, jejíž výsledek se nepodařilo uložit (surová chyba DB jen do logu). */
 export const RESULT_SAVE_FAILED_MESSAGE =
@@ -679,16 +671,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
 
     // Build user prompt — localized so Claude responds in the target language
     // (česky jen pro češtinu; cílový jazyk je v promptu výslovně, viz ocrUserPrompt)
-    const transcribePrompt = ocrUserPrompt(language);
-    const contextPrefix =
-      language === 'cs'
-        ? 'Kontext díla (použij pro lepší porozumění dokumentu):'
-        : 'Context of the work (use for better understanding of the document):';
-    let userPrompt = transcribePrompt;
-    const batchCollectionContext = firstPage.collectionContext;
-    if (batchCollectionContext) {
-      userPrompt = `${contextPrefix}\n${batchCollectionContext}\n\n---\n\n${transcribePrompt}`;
-    }
+    const userPrompt = buildOcrUserPrompt(language, firstPage.collectionContext);
     const promptText = `${previousContext ?? ''}\n${userPrompt}`;
     const holdFor = (pageCount: number): number =>
       ocrBatchReservationCredits(pageCount, promptText, mode);
@@ -1287,7 +1270,6 @@ async function translateExistingDocument(
   collectionLabel: string,
   collectionId: string | null,
 ): Promise<void> {
-  const sourceLang = LANGUAGE_NAMES[sourceTranslation.language] ?? sourceTranslation.language;
   const targetLang = LANGUAGE_NAMES[targetLanguage] ?? targetLanguage;
 
   await prisma.processingJob.update({
@@ -1295,31 +1277,14 @@ async function translateExistingDocument(
     data: { currentStep: `Překládám do ${targetLang}…` },
   });
 
-  // Build a single prompt that translates translation + context + glossary
-  const glossaryText =
-    doc.glossary.length > 0
-      ? doc.glossary.map((g) => `- **${g.term}**: ${g.definition}`).join('\n')
-      : '';
-
-  const prompt = `Translate the following historical manuscript data from ${sourceLang} to ${targetLang}. Keep all markdown formatting intact. Translate naturally — this is scholarly/academic text.
-
-Return your response as valid JSON with this exact structure:
-{
-  "translation": "the translated text in markdown",
-  "context": "the translated context in markdown",
-  "glossary": [{"term": "translated term", "definition": "translated definition"}]
-}
-
-=== TRANSLATION ===
-${sourceTranslation.text}
-
-=== CONTEXT ===
-${doc.context || '(empty)'}
-
-=== GLOSSARY ===
-${glossaryText || '(empty)'}
-
-Return ONLY the JSON object, no markdown fences, no extra text.`;
+  // Jeden prompt přeloží překlad, kontext i glosář
+  const prompt = buildTranslateDocumentPrompt({
+    sourceLanguage: sourceTranslation.language,
+    targetLanguage,
+    translation: sourceTranslation.text,
+    context: doc.context,
+    glossary: doc.glossary,
+  });
 
   // Rezervace před voláním a vyúčtování hned po něm (BIL-1) – spotřeba vznikla,
   // i když se výsledek neuloží. Deterministický referenceId (bez Date.now()) –
