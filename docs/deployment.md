@@ -1,7 +1,9 @@
 # Deployment
 
-> Stav ověřený na serveru 2026-10-14. Dřívější verze tohoto dokumentu popisovala
-> architekturu z jara 2026 (Vercel + Neon + Cloudflare R2 + systemd), která už neplatí.
+> Architektura a server ověřeny na serveru 2026-10-14; zálohy, e-maily a Caddy doplněny při
+> nasazení 2026-11-14. Naposledy revidováno proti repozitáři 2026-12-23 (bez nové kontroly
+> serveru). Dřívější verze tohoto dokumentu popisovala architekturu z jara 2026 (Vercel +
+> Neon + Cloudflare R2 + systemd), která už neplatí.
 
 ## Architektura
 
@@ -28,6 +30,9 @@ mají dopad i na ně.
 - **IP:** 204.168.176.128, Ubuntu 24.04, 8 GB RAM, 2 GB swap, disk 38 GB
 - **Firewall:** `ufw` – povoleno jen 22, 80, 443 (porty aplikací zvenku nedostupné)
 - **SSH:** `ssh root@204.168.176.128`
+- **Node.js:** 24 (stejná major verze jako `.nvmrc` a CI; `engines` v `package.json`
+  vyžadují ≥ 22). Na serveru je Node sdílený s ostatními aplikacemi – upgrade major verze
+  má dopad i na ně.
 - **Aplikace:** `/opt/AiSedlacek` (git checkout větve `main`)
 - **Uploady:** `/opt/AiSedlacek/uploads` (`UPLOAD_DIR`), servíruje je přímo Caddy
 - **Env:** `/opt/AiSedlacek/.env` – sdílí web i worker (načítá se přes `--env-file` v `ecosystem.config.cjs`)
@@ -48,50 +53,35 @@ pm2 logs ai-sedlacek-worker --lines 200
 pm2 restart ai-sedlacek-worker
 ```
 
-## První deploy verze z 2026-10 (jednorázově)
+### Přežití restartu serveru a rotace logů
 
-Na serveru běží commit `fcf24c2`. Starý `deploy.sh` neumí zálohu ani kontrolu
-migrací a bash by ho dočetl i po `git pull` – proto nejdřív ručně připravit
-server a teprve pak spustit nový skript:
-
-1. `cd /opt/AiSedlacek && git status` – lokálně upravený `package-lock.json`
-   vrátit (`git checkout -- package-lock.json`), jinak `git pull --ff-only` spadne.
-2. Ruční záloha mimo rotovaný adresář (denní zálohy mažou `*.dump` starší 14 dní):
-   `install -d -m 700 /var/backups/aisedlacek-manual && (umask 077; sudo -u postgres pg_dump --format=custom aisedlacek > /var/backups/aisedlacek-manual/pre-2026-10.dump)`
-   (peer autentizace přes lokální socket – heslo DB není v argumentech, viz [Ruční přístup k DB](#ruční-přístup-k-db))
-   (dump obsahuje hashe hesel a OAuth tokeny – jen pro roota).
-3. `pm2 stop ai-sedlacek-worker` (joby počkají ve frontě – worker běží přes tsx přímo
-   ze zdrojáků a s novým kódem nad starými `node_modules` by padal; `deploy.sh` ho
-   na konci znovu spustí), pak `git pull --ff-only origin main` – od teď poběží nový `deploy.sh`.
-4. Kontrola historie migrací a případný baseline – viz
-   [Kontrola historie migrací](#kontrola-historie-migrací-a-jednorázový-baseline).
-5. Caddy: hlavičky pro `/uploads/*` a limity `request_body` z
-   [caddy-uploads.md](caddy-uploads.md) (**povinné**), `caddy validate`, reload.
-6. `.env`: doplnit `RESEND_API_KEY` a `EMAIL_FROM` (bez nich nefunguje registrace e-mailem).
-7. `./deploy.sh`, pak `pm2 env <id workeru> | grep NODE_ENV` → `production`.
-8. Zálohy: instalace `ops/backup/` (viz [Zálohy](#zálohy)).
-9. CLI: vydat `ai-sedlacek-cli@0.2.0` na npm – tagem `cli-v0.2.0`, viz [Vydání CLI](#vydání-cli).
-   Starší CLI dál funguje, jen `ais push` u dokumentu s víc překlady a nahrání víc než
-   200 URL najednou vyžadují novou verzi (server to v chybě řekne).
-
-**Přerušení před krokem 7** (např. baseline ukáže nečekaný stav):
-`git checkout --detach fcf24c2 && pm2 start ai-sedlacek-worker` – zpět na starý kód nad
-starými `node_modules`.
-
-**Rollback prvního deploye:** po checkoutu `fcf24c2` leží na disku starý `deploy.sh`, který
-`DEPLOY_REF` nezná a stáhl by zpět `main` bez kontroly a zálohy. Rollback (i jeho opakování)
-proto vždy z kopie aktuálního skriptu mimo repo:
+PM2 po rebootu spustí jen procesy z uloženého seznamu. Po každé změně seznamu procesů
+(nový proces, přejmenování v `ecosystem.config.cjs`) proto:
 
 ```bash
-git show origin/main:deploy.sh > /root/deploy-current.sh
-DEPLOY_REF=fcf24c2 bash /root/deploy-current.sh
+pm2 save                       # uloží aktuální seznam do ~/.pm2/dump.pm2
+pm2 startup systemd            # jednorázově – vypíše příkaz, který zaregistruje službu pm2-root
+systemctl is-enabled pm2-root  # kontrola
 ```
 
-Verze z 2026-10 nepřidává žádnou migraci, takže obnova DB není potřeba (jen pokud se při
-baseline něco pokazilo – pak ruční dump z kroku 2). **Další deploy po rollbacku** znovu
-podle tohoto postupu od kroku 3 (stop workeru, `git checkout main && git pull --ff-only
-origin main`, kontrola historie migrací, `./deploy.sh`), případně
-`bash /root/deploy-current.sh`.
+PM2 je na serveru sdílené s ostatními aplikacemi – `pm2 save` ukládá seznam **všech**
+procesů; spouštět jen ve chvíli, kdy běží vše, co běžet má (zastavený cizí proces by se
+uložil jako zastavený).
+
+Logy (`~/.pm2/logs/ai-sedlacek-*.log`) PM2 samo nerotuje a disk je sdílený (plný disk
+shodí Postgres). Rotaci dělá modul `pm2-logrotate` (platí pro všechny procesy PM2):
+
+```bash
+pm2 install pm2-logrotate
+pm2 set pm2-logrotate:max_size 20M
+pm2 set pm2-logrotate:retain 14
+pm2 set pm2-logrotate:compress true
+pm2 conf pm2-logrotate         # kontrola nastavení
+```
+
+Stav na serveru (zda je `pm2 startup` a `pm2-logrotate` nastavené) z repozitáře ověřit
+nejde – zkontrolovat při nejbližším deployi (`systemctl is-enabled pm2-root`, `pm2 ls`
+ukáže modul `pm2-logrotate`).
 
 ## Deploy nové verze
 
@@ -99,7 +89,9 @@ origin main`, kontrola historie migrací, `./deploy.sh`), případně
 ssh root@204.168.176.128 /opt/AiSedlacek/deploy.sh
 ```
 
-`deploy.sh` udělá: `git pull` (při změně sebe sama pokračuje novou verzí) → kontrola
+`deploy.sh` udělá: zámek proti souběžnému běhu (`flock` na
+`/var/lock/aisedlacek-deploy.lock` – druhý současně spuštěný deploy skončí s hláškou) →
+`git pull` (při změně sebe sama pokračuje novou verzí) → kontrola
 historie migrací → **pg_dump do `/var/backups/aisedlacek/pre-deploy-*.dump`** →
 `npm ci` → `prisma generate` → build webu → `prisma migrate deploy` → `pm2 restart`.
 Kontrola i záloha běží před `npm ci`, takže když selžou, běžící aplikace zůstane
@@ -118,12 +110,67 @@ deploy zastaví a nezůstane po něm nic.
 tato oprava** (2026-11) ale spustí `deploy.sh` toho commitu, který heslo v argumentech
 předává – po dobu takového rollbacku je heslo v `ps` vidět.
 
-> **Pozor:** restart workeru přeruší rozpracované joby; po startu je worker
-> znovu zařadí. Deployovat ideálně ve chvíli, kdy neběží velké OCR dávky.
+Před restartem `deploy.sh` vypíše varování, pokud v DB běží joby
+(`ProcessingJob.status = 'running'`) – jen informativně, deploy nezastaví.
 
-### Verze s rezervací kreditu (otevřené nálezy review 2026-10)
+### Ukončení workeru při deployi
 
-Běžný `deploy.sh`, ruční kroky jen tyto:
+`pm2 restart` pošle workeru signál k ukončení. Worker na něj reaguje řízeně: přestane
+z fronty brát nové joby a rozpracované nechá doběhnout na bezpečnou hranici (dokončená
+dávka = uložený výsledek a vyúčtovaný kredit); zbytek práce vrátí do fronty a zpracuje
+ho po startu. Teprve potom skončí. PM2 mu na to dává čas `kill_timeout`
+z `ecosystem.config.cjs` – po jeho uplynutí proces ukončí natvrdo (`SIGKILL`); joby
+přerušené takto worker po startu uklidí a uvolní jejich rezervace kreditu.
+
+Důsledky pro deploy:
+
+- Krok „Restarting PM2 processes“ může trvat až `kill_timeout` – deploy čeká na doběhnutí
+  rozpracované dávky. Neukončovat ho ručně (`Ctrl+C`, `pm2 kill`).
+- Volání modelu, které se nestihne, je zaplacené u API, ale výsledek se neuloží – proto
+  deployovat ideálně ve chvíli, kdy neběží velké OCR dávky (varování výše).
+
+Konkrétní hodnoty: worker čeká na doběhnutí nejdéle 4 minuty, `kill_timeout` je 300 s,
+`max_memory_restart` workeru 1G (při překročení jde stejnou řízenou cestou). Job, který
+se do limitu nestihne, vrátí po startu úklid přerušených jobů se značkou obnovy (nejvýš
+`MAX_RECLAIMS`×). OCR stream bez jakékoli události 10 minut se ukončí a zpracuje jako
+přerušená dávka. Po prvním deployi této verze ověřit `pm2 show ai-sedlacek-worker`
+(kill timeout 300000) a `pm2 save` – první restart ještě ukončí starý worker po 1,6 s.
+
+V logu workeru hledat:
+
+- `UNBILLED_LLM_CALL` – volání modelu proběhlo, ale odečet kreditu selhal (userId,
+  referenceId, model, tokeny) – doúčtovat ručně.
+- `context changed during job` – výstup generování/překladu kontextu svazku se neuložil,
+  protože uživatel kontext mezitím ručně upravil (ruční úprava má přednost).
+- `kill_timeout` musí být delší než doba, po kterou worker na joby čeká (konstanta
+  v `apps/worker/src/index.ts`), jinak PM2 zabije worker dřív, než stihne uklidit.
+
+### Verze po auditu 2026-12
+
+Ruční kroky a změny chování při nasazení této verze:
+
+- Migrace `20261223100000_add_password_changed_at_and_job_index` – jen přidává nullable
+  sloupec `User.passwordChangedAt` a index `ProcessingJob(status, createdAt)`.
+- **Ověření e-mailu**: odkaz z e-mailu vede na `/login?verifyToken=…` a ověření se dokončí
+  až přihlášením heslem. Starší odkazy (`/api/auth/verify-email?token=…`) se jen přesměrují
+  tamtéž a fungují dál. Samotné otevření odkazu nic nemění.
+- **Reset hesla** ruší všechny dosavadní session uživatele (do minuty) i jeho API tokeny CLI
+  – po resetu je potřeba nové `ais login`. API token nepoužitý 180 dní přestává platit,
+  na uživatele se drží nejvýš 20 tokenů.
+- Minimální délka nového hesla je 8 znaků (stávající hesla platí dál).
+- **`RESEND_API_KEY` je v produkci povinný** – bez něj odeslání e-mailu skončí chybou
+  (dřív se odkazy tiše vypisovaly do logu).
+- Odebrané routy: `/api/auth/check-verification`, `/api/pages/process/cancel`,
+  `/api/pages/process/interrupted`, `/api/public/[slug]` a `DELETE /api/documents/[id]`.
+  Web ani CLI je nevolaly.
+- `ais upload <url>` nově může vrátit stránku se stavem `blank` (detekce prázdné stránky
+  jako u nahrání souboru).
+- Po deployi přeinstalovat systemd unit zálohy (viz „Když záloha selže“) a vydat novou
+  verzi CLI (změny v `apps/cli`).
+
+### Verze s rezervací kreditu (2026-11)
+
+Ruční kroky při nasazení této verze (ponecháno kvůli měření spotřeby níže):
 
 - Migrace (všechny jen přidávají tabulky nebo nullable sloupce, data se nemění):
   `20261114120000_add_credit_hold`, `20261114130000_add_charge_records`,
@@ -131,8 +178,8 @@ Běžný `deploy.sh`, ruční kroky jen tyto:
 - Web a worker nasazovat spolu (deploy restartuje oba) – worker po startu uvolní
   rezervace kreditu jobů přerušených deployem.
 - Po deployi znovu nainstalovat zálohovací skript (viz [Zálohy](#zálohy)).
-- **Hned po deployi** vydat CLI 0.3.0 (viz [CLI 0.3.0](#cli-030--přihlášení-bez-tokenu-v-url))
-  – stránka `/auth/cli` od deploye radí uživatelům 0.2.0 aktualizovat.
+- CLI 0.3.0 se vydává hned po deployi serveru (viz
+  [CLI 0.3.0](#cli-030--přihlášení-bez-tokenu-v-url)) – hotovo, tag `cli-v0.3.0`.
 
 Změna chování pro uživatele: před každým voláním modelu se rezervuje **maximální** možná
 cena (celý `max_tokens` sazbou primárního modelu), nevyužitá část se po dokončení vrací.
@@ -189,17 +236,16 @@ Jednorázové nastavení (vlastník balíčku na npmjs.com):
 
 ### CLI 0.3.0 – přihlášení bez tokenu v URL
 
-Verze 0.3.0 (připravená, zatím nevydaná) předává při `ais login` místo tokenu jen
-jednorázový kód s PKCE; token si vyzvedne `POST /api/auth/cli/exchange`. Pořadí:
-
-1. Nasadit server (migrace `…_add_cli_auth_code` přidá tabulku `CliAuthCode`).
-2. **Hned potom, bez odkladu,** otagovat `cli-v0.3.0` podle postupu výše – stránka
-   `/auth/cli` od deploye uživatelům 0.2.0 radí aktualizovat.
+Verze 0.3.0 (vydaná, tag `cli-v0.3.0`) předává při `ais login` místo tokenu jen
+jednorázový kód s PKCE; token si vyzvedne `POST /api/auth/cli/exchange`. Vydávala se až
+po nasazení serveru s migrací `…_add_cli_auth_code` (tabulka `CliAuthCode`) – stránka
+`/auth/cli` od té doby uživatelům 0.2.0 radí aktualizovat.
 
 Starší CLI (≤ 0.2.0) dál funguje – autorizační stránka mu bez PKCE výzvy předá token
 postaru a doporučí aktualizaci. CLI 0.3.0 token v callbacku **nepřijme** (podvržený
 callback s cizím tokenem by uživatele přihlásil k cizímu účtu – login CSRF), funguje
-proto jen proti serveru s výměnou kódu; proto se vydává až po deployi serveru.
+proto jen proti serveru s výměnou kódu. Obecné pravidlo pro další verze: změna, která
+potřebuje nové API, se vydává až po deployi serveru.
 
 ## Databáze a migrace
 
@@ -266,6 +312,31 @@ EOF
 # (alternativa: rsync přes SSH, např. BACKUP_REMOTE=uXXXXXX@uXXXXXX.your-storagebox.de:aisedlacek)
 ```
 
+### Když záloha selže
+
+Časovač běží v noci a nikdo se na něj nedívá – selhání je vidět jen takto:
+
+- **Journal:** služba při neúspěchu (nenulový kód, timeout) zapíše řádek
+  `ZALOHA AISEDLACEK SELHALA …` s prioritou `err`:
+  `journalctl -u aisedlacek-backup.service -p err --since -7d`; jednotka je zároveň ve
+  `systemctl --failed`. Poslední běh: `systemctl status aisedlacek-backup.service`,
+  příští: `systemctl list-timers aisedlacek-backup.timer`.
+- **Heartbeat (doporučeno – jediná cesta, která upozorní sama):** skript po **úspěšném**
+  běhu zavolá `BACKUP_HEARTBEAT_URL`; monitor, kterému ping nepřijde, pošle upozornění.
+  Nastavení:
+  1. V monitoringu založit „push“ monitor (na serveru běží Uptime Kuma: typ _Push_,
+     interval heartbeatu ~25 h – časovač má náhodné zpoždění a běh trvá) a zapnout u něj
+     notifikaci (e-mail apod.). Monitor vydá adresu s tokenem.
+  2. Adresu přidat do `/etc/default/aisedlacek-backup` (práva 600 – adresa nese token):
+     `BACKUP_HEARTBEAT_URL=https://…/api/push/<token>?status=up&msg=OK`
+  3. Ověřit ručním během: `systemctl start aisedlacek-backup.service` → monitor zezelená.
+     Selhání vyzkoušet nejde bez rozbití zálohy; stačí ověřit, že monitor po vypršení
+     intervalu bez pingu upozorní (dočasně zkrátit interval).
+
+Po změně `ops/backup/aisedlacek-backup.service` nebo skriptu v repu je potřeba je na
+serveru znovu nainstalovat (příkazy výše + `systemctl daemon-reload`) – `deploy.sh` to
+nedělá.
+
 ### Off-site záloha v Cloudflare R2
 
 - Bucket **`aisedlacek-backup`** v Cloudflare účtu provozovatele (jurisdikce **EU**,
@@ -288,10 +359,7 @@ EOF
   (ani útočník s rootem na sdíleném VPS) nesmaže ani nepřepíše dumpy mladší 30 dnů
   a uploady mladší roku. Zámek uploadů bez omezení by šel nastavit, ale pak by nešlo
   zálohu skenů smazat ani na žádost uživatele (GDPR).
-- Volitelně `BACKUP_HEARTBEAT_URL` v `/etc/default/aisedlacek-backup` (např. push monitor
-  Uptime Kuma, která na serveru běží, s intervalem ~25 h – časovač má náhodné zpoždění
-  a běh trvá): skript ho zavolá jen po úspěšném běhu, monitor pak upozorní, když záloha
-  neproběhne. Soubor s URL (nese token) má mít práva 600.
+- Upozornění na selhání: `BACKUP_HEARTBEAT_URL` – viz [Když záloha selže](#když-záloha-selže).
 
 #### Stažení zálohy z R2
 
@@ -416,10 +484,59 @@ systemctl reload caddy
 | `AUTH_SECRET`, `AUTH_TRUST_HOST`, `NEXTAUTH_URL` | ano | NextAuth v5 (`https://aisedlacek.com`) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | ano | Google OAuth |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | ne | GitHub OAuth (v produkci zatím nenastaveno) |
-| `RESEND_API_KEY`, `EMAIL_FROM` | **ano** | Odesílání e-mailů přes Resend. **Bez nich nefunguje registrace e-mailem** (ověřovací odkaz skončí jen v logu) ani reset hesla. V produkci od 2026-11-14: `EMAIL_FROM="AI Sedláček <noreply@aisedlacek.com>"`, doména `aisedlacek.com` ověřená v Resendu (region EU, DNS v Cloudflare: CNAME `send` a `rsend`, TXT `resend._domainkey` a `_dmarc`), klíč jen pro odesílání z této domény. |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | ano | Platby kartou |
-| `FIO_API_TOKEN` | ne | Dobíjení převodem na účet 2803462929/2010 (číslo účtu je v `apps/web/lib/bank-transfer.ts`). Bez tokenu se sekce Bankovní převod v UI skryje. **Účet musí sloužit jen k dobíjení kreditu** – platby se párují jen podle variabilního symbolu, takže cizí příchozí platba se shodným šestimístným VS by se připsala uživateli. Token si vytvoří majitel účtu ve Fio internetbankingu (Nastavení → API) **jen s právem sledování účtu** a **samostatný** – Fio povolí jeden dotaz za 30 s na token, takže sdílený token by se s jinou aplikací blokoval (aplikace drží výpis 32 s v paměti pro všechny uživatele). Platba se v ledgeru eviduje pod `fio-pokyn-<ID pokynu>` (pohyb bez pokynu pod `fio-<ID pohybu>`) – storno bankou má stejné ID pokynu a sečte se s platbou. Token čte všechny pohyby na účtu – patří jen do `.env` (600). Ověřuje se tlačítkem i při otevření stránky Dobíjení tokenů (`/workspace/billing`), v okně posledních 85 dní (starší data Fio bez silné autorizace nevydá – HTTP 422). Automaticky se nepřipíše: platba starší než účet uživatele, jiná měna než CZK, kredit nad rozsah ledgeru (převod nad ~107 000 Kč); pokyn s pohyby s různými VS; storno nebo další pohyb už připsané platby se jen nahlásí. Každý případ se hlásí jednou za běh procesu – po restartu webu znovu, proto před ručním řešením zkontrolovat ledger podle `referenceId` z logu a ruční připsání zapsat se stejným `referenceId` (unikátní `[userId, referenceId]` pak druhé připsání odmítne a automatika platbu bere jako připsanou). Vše takové je v logu webu s prefixem `[fio]` (`pm2 logs ai-sedlacek-web | grep '\[fio\]'`) a řeší se ručně. Neplatný token se projeví jako `[fio] Fio API vrátilo HTTP 500`. |
+| `RESEND_API_KEY`, `EMAIL_FROM` | **ano** | Odesílání e-mailů přes Resend. **Bez nich nefunguje registrace e-mailem ani reset hesla** (v produkci odeslání skončí chybou, při vývoji se odkaz vypíše do konzole). V produkci od 2026-11-14: `EMAIL_FROM="AI Sedláček <noreply@aisedlacek.com>"`, doména `aisedlacek.com` ověřená v Resendu (region EU, DNS v Cloudflare: CNAME `send` a `rsend`, TXT `resend._domainkey` a `_dmarc`), klíč jen pro odesílání z této domény. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | ne | Platby kartou. Bez klíčů vrací `POST /api/billing/checkout` 503 (platba kartou není nastavená) – dobíjet pak lze jen převodem (`FIO_API_TOKEN`). |
+| `FIO_API_TOKEN` | ne | Dobíjení převodem na účet 2803462929/2010 (číslo účtu je v `apps/web/lib/bank-transfer.ts`). Bez tokenu se sekce Bankovní převod v UI skryje. **Účet je sdílený – neslouží jen k dobíjení kreditu** (vlastník toto riziko přijal 2026-12-01). Platby se párují jen podle variabilního symbolu, takže cizí příchozí platba se shodným šestimístným VS by se připsala uživateli; takový případ se řeší ručně podle logu `[fio]`. Token si vytvoří majitel účtu ve Fio internetbankingu (Nastavení → API) **jen s právem sledování účtu** a **samostatný** – Fio povolí jeden dotaz za 30 s na token, takže sdílený token by se s jinou aplikací blokoval (aplikace drží výpis 32 s v paměti pro všechny uživatele). Platba se v ledgeru eviduje pod `fio-pokyn-<ID pokynu>` (pohyb bez pokynu pod `fio-<ID pohybu>`) – storno bankou má stejné ID pokynu a sečte se s platbou. Token čte všechny pohyby na účtu – patří jen do `.env` (600). Ověřuje se tlačítkem i při otevření stránky Dobíjení tokenů (`/workspace/billing`), v okně posledních 85 dní (starší data Fio bez silné autorizace nevydá – HTTP 422). Automaticky se nepřipíše: platba starší než účet uživatele, jiná měna než CZK, kredit nad rozsah ledgeru (převod nad ~107 000 Kč); pokyn s pohyby s různými VS; storno nebo další pohyb už připsané platby se jen nahlásí. Každý případ se hlásí jednou za běh procesu – po restartu webu znovu, proto před ručním řešením zkontrolovat ledger podle `referenceId` z logu a ruční připsání zapsat se stejným `referenceId` (unikátní `[userId, referenceId]` pak druhé připsání odmítne a automatika platbu bere jako připsanou). Vše takové je v logu webu s prefixem `[fio]` (`pm2 logs ai-sedlacek-web | grep '\[fio\]'`) a řeší se ručně. Neplatný token se projeví jako `[fio] Fio API vrátilo HTTP 500`. |
 | ~~`TOKEN_MULTIPLIER`, `TOKEN_PRICE_PER_MILLION`~~ | – | Od 2026-10 se nepoužívají. Ceník je v kódu (`packages/shared/src/pricing.ts`): uživatel platí skutečný náklad API daného modelu × marže 2 (kurz 23 Kč/USD), 1M kreditů = 50 Kč. |
 | `UPLOAD_DIR` | ano | `/opt/AiSedlacek/uploads` (absolutní cesta) |
 | `LLM_PROVIDER` | ne | `claude` (výchozí). `claude-cli` jen pro lokální vývoj – v produkci worker odmítne start. |
 | `MAX_FILE_SIZE_MB` | ne | Limit uploadu (výchozí 20) |
+
+## Archiv
+
+### První deploy verze z 2026-10 (hotovo 2026-10-15)
+
+Historický záznam jednorázového postupu – **už neplatí**, ponechán kvůli souvislostem
+(proč `deploy.sh` kontroluje historii migrací, odkud je baseline). Stav před ním:
+na serveru běžel commit `fcf24c2`. Starý `deploy.sh` neumí zálohu ani kontrolu
+migrací a bash by ho dočetl i po `git pull` – proto nejdřív ručně připravit
+server a teprve pak spustit nový skript:
+
+1. `cd /opt/AiSedlacek && git status` – lokálně upravený `package-lock.json`
+   vrátit (`git checkout -- package-lock.json`), jinak `git pull --ff-only` spadne.
+2. Ruční záloha mimo rotovaný adresář (denní zálohy mažou `*.dump` starší 14 dní):
+   `install -d -m 700 /var/backups/aisedlacek-manual && (umask 077; sudo -u postgres pg_dump --format=custom aisedlacek > /var/backups/aisedlacek-manual/pre-2026-10.dump)`
+   (peer autentizace přes lokální socket – heslo DB není v argumentech, viz [Ruční přístup k DB](#ruční-přístup-k-db))
+   (dump obsahuje hashe hesel a OAuth tokeny – jen pro roota).
+3. `pm2 stop ai-sedlacek-worker` (joby počkají ve frontě – worker běží přes tsx přímo
+   ze zdrojáků a s novým kódem nad starými `node_modules` by padal; `deploy.sh` ho
+   na konci znovu spustí), pak `git pull --ff-only origin main` – od teď poběží nový `deploy.sh`.
+4. Kontrola historie migrací a případný baseline – viz
+   [Kontrola historie migrací](#kontrola-historie-migrací-a-jednorázový-baseline).
+5. Caddy: hlavičky pro `/uploads/*` a limity `request_body` z
+   [caddy-uploads.md](caddy-uploads.md) (**povinné**), `caddy validate`, reload.
+6. `.env`: doplnit `RESEND_API_KEY` a `EMAIL_FROM` (bez nich nefunguje registrace e-mailem).
+7. `./deploy.sh`, pak `pm2 env <id workeru> | grep NODE_ENV` → `production`.
+8. Zálohy: instalace `ops/backup/` (viz [Zálohy](#zálohy)).
+9. CLI: vydat `ai-sedlacek-cli@0.2.0` na npm – tagem `cli-v0.2.0`, viz [Vydání CLI](#vydání-cli).
+   Starší CLI dál funguje, jen `ais push` u dokumentu s víc překlady a nahrání víc než
+   200 URL najednou vyžadují novou verzi (server to v chybě řekne).
+
+**Přerušení před krokem 7** (např. baseline ukáže nečekaný stav):
+`git checkout --detach fcf24c2 && pm2 start ai-sedlacek-worker` – zpět na starý kód nad
+starými `node_modules`.
+
+**Rollback prvního deploye:** po checkoutu `fcf24c2` leží na disku starý `deploy.sh`, který
+`DEPLOY_REF` nezná a stáhl by zpět `main` bez kontroly a zálohy. Rollback (i jeho opakování)
+proto vždy z kopie aktuálního skriptu mimo repo:
+
+```bash
+git show origin/main:deploy.sh > /root/deploy-current.sh
+DEPLOY_REF=fcf24c2 bash /root/deploy-current.sh
+```
+
+Verze z 2026-10 nepřidává žádnou migraci, takže obnova DB není potřeba (jen pokud se při
+baseline něco pokazilo – pak ruční dump z kroku 2). **Další deploy po rollbacku** znovu
+podle tohoto postupu od kroku 3 (stop workeru, `git checkout main && git pull --ff-only
+origin main`, kontrola historie migrací, `./deploy.sh`), případně
+`bash /root/deploy-current.sh`.

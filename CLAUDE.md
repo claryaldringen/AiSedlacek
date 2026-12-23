@@ -20,14 +20,17 @@ Jazyky překladu: `cs`, `en`, `de`, `fr`, `la` (`TRANSLATION_LANGUAGES` v `packa
 
 - **Monorepo:** Turborepo – `apps/web`, `apps/worker`, `apps/cli`, `packages/db`, `packages/ocr`, `packages/shared`
 - **Web:** Next.js 15 (App Router, standalone), React 19, Tailwind CSS v4, next-intl (`en` výchozí, `cs`)
-- **Auth:** NextAuth v5 (JWT session) – Google, GitHub, e-mail + heslo s ověřením e-mailu; API tokeny pro CLI (Bearer)
-- **Worker:** Node + `tsx`, polling DB fronty `ProcessingJob` á 3 s, max. 5 souběžných jobů
+- **Auth:** NextAuth v5 (JWT session) – Google, GitHub, e-mail + heslo s ověřením e-mailu; API tokeny pro CLI (Bearer).
+  Ověření e-mailu se dokončuje až přihlášením heslem (odkaz z e-mailu vede na `/login?verifyToken=…`, samotné otevření nic nemění);
+  reset hesla a propojení OAuth s neověřeným účtem ruší staré session (`User.passwordChangedAt`) i API tokeny
+- **Worker:** Node + `tsx`, polling DB fronty `ProcessingJob` á 3 s, max. 5 souběžných jobů; na SIGTERM nechá doběhnout
+  rozpracovanou dávku a zbytek jobu vrátí do fronty (`apps/worker/src/lib/shutdown.ts`, PM2 `kill_timeout` 300 s)
 - **Databáze:** PostgreSQL 16 + Prisma 6 (jediné schéma `packages/db/prisma/schema.prisma`)
 - **LLM:** Claude API – modely v `packages/shared/src/models.ts` (`OCR_MODEL` = Opus 5.5 s `effort: medium` a serverovým fallbackem při odmítnutí,
   `TEXT_MODEL` = Sonnet 4.6 pro retranslaci, chat, kontexty, metadata)
 - **Obrázky:** Sharp (validace formátu z obsahu, náhledy, příprava pro API), soubory na lokálním disku (`UPLOAD_DIR`)
 - **Billing:** append-only ledger `TokenTransaction`, Stripe Checkout + webhook, Fio (převod s VS, česká QR Platba se kreslí v prohlížeči – `apps/web/lib/bank-transfer.ts`). Ceník v `packages/shared/src/pricing.ts` – účtuje se skutečný náklad API podle modelu (vstup/výstup zvlášť) × marže; UI počítá stejnou funkcí. Zůstatek nikdy nejde do minusu: před každým voláním LLM se atomicky rezervuje maximální cena (`CreditHold`), po volání se odečte skutečná spotřeba a zbytek se vrátí
-- **E-maily:** Resend (bez `RESEND_API_KEY` jen konzolový výpis – v produkci nutné nastavit)
+- **E-maily:** Resend (bez `RESEND_API_KEY` jen konzolový výpis při vývoji – v produkci odeslání e-mailu selže)
 - **Deployment:** Hetzner VPS (sdílený s dalšími aplikacemi), PM2 + Caddy – viz [docs/deployment.md](docs/deployment.md)
 
 ---
@@ -115,15 +118,16 @@ v `lib/infrastructure/authz.ts`, u stránek/dokumentů přes `page.userId`).
 
 | Oblast | Routy |
 |--------|-------|
-| auth | `[...nextauth]`, `register`, `verify-email`, `send-verification`, `check-verification`, `forgot-password`, `reset-password`, `cli/token` (starší CLI), `cli/code` + `cli/exchange` (`ais login` ≥ 0.3.0 – jednorázový kód s PKCE, token není v URL), `cli/me` |
-| pages | `GET/upload`, `upload-url` (CLI), `import-url`, `prefetch`, `discover-urls`, `detect-blank`, `search`, `[id]` (GET/PATCH/DELETE), `[id]/result` (agentní OCR), `process` (POST/GET), `process/status`, `process/cancel`, `process/interrupted` |
-| documents | `[id]` (GET/PATCH/DELETE), `[id]/retranslate`, `[id]/reparse`, `[id]/versions`, `[id]/chat` (SSE) |
+| auth | `[...nextauth]`, `register`, `verify-email` (jen přesměruje starší odkazy na login), `send-verification`, `forgot-password`, `reset-password`, `cli/token` (starší CLI), `cli/code` + `cli/exchange` (`ais login` ≥ 0.3.0 – jednorázový kód s PKCE, token není v URL), `cli/me` |
+| pages | `GET/upload`, `upload-url` (CLI), `import-url`, `prefetch`, `discover-urls`, `detect-blank`, `search`, `[id]` (GET/PATCH/DELETE), `[id]/result` (agentní OCR), `process` (POST/GET), `process/status` (stav i zrušení jobu) |
+| documents | `[id]` (GET/PATCH – dokument se nikdy nemaže), `[id]/retranslate`, `[id]/reparse`, `[id]/versions`, `[id]/chat` (SSE) |
 | collections | `GET` (`?workspaceId=` povinné)/`POST`, `[id]`, `[id]/generate-context`, `[id]/fetch-context`, `[id]/translate-context`, `[id]/fix-document-contexts`, `[id]/extract-metadata` |
 | billing | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check` (Fio API, výpis sdílený 32 s) |
-| ostatní | `workspaces`, `workspaces/[id]`, `workspaces/[id]/items`, `workspaces/[id]/members/[userId]` (DELETE – odebrání člena / opuštění), `workspaces/[id]/invite-code` (POST – nový kód), `workspaces/join`, `public/[slug]`, `user/locale`, `prompts`, `images/[...path]` (legacy URL) |
+| ostatní | `workspaces`, `workspaces/[id]`, `workspaces/[id]/items`, `workspaces/[id]/members/[userId]` (DELETE – odebrání člena / opuštění), `workspaces/[id]/invite-code` (POST – nový kód), `workspaces/join`, `user/locale`, `prompts`, `images/[...path]` (legacy URL) |
 
 Uploady servíruje v produkci přímo Caddy na `/uploads/*` (viz [docs/caddy-uploads.md](docs/caddy-uploads.md)).
-Server-side fetch uživatelských URL vždy přes `safeFetch` (`lib/infrastructure/safe-fetch.ts` – SSRF ochrana).
+Server-side fetch uživatelských URL vždy přes `safeFetch` (`lib/infrastructure/safe-fetch.ts` – SSRF ochrana, spojení jen na
+ověřenou IP). Nahrání stránky ze souboru, URL i CLI jde přes společný `ingestPage` (`lib/infrastructure/page-ingest.ts`).
 
 ---
 
@@ -229,13 +233,16 @@ Známé výjimky (zatím neodstraněné):
 
 - **Přímá volání Claude mimo `packages/ocr`:** `apps/web/app/api/documents/[id]/chat/route.ts`,
   `apps/web/app/api/collections/[id]/fetch-context/route.ts`,
-  `apps/web/app/api/collections/[id]/extract-metadata/route.ts` a `apps/worker/src/lib/llm.ts`.
+  `apps/web/app/api/collections/[id]/extract-metadata/route.ts` a `apps/worker/src/lib/llm.ts`
+  (klient v `apps/worker/src/lib/anthropic.ts`).
 - **Kopie `LocalStorageProvider`:** `apps/web/lib/adapters/storage/local-storage.ts`
   a `apps/worker/src/lib/local-storage.ts`.
 - **`MAX_INPUT_PIXELS` a sharp limity dvakrát:** `apps/web/lib/infrastructure/image-validation.ts`
   a `packages/ocr/src/prepare-image.ts`.
-- **Detekce formátu obrázku třikrát:** `apps/cli/src/lib/mime.ts`,
-  `apps/web/lib/infrastructure/image-validation.ts` a `packages/ocr/src/parse.ts`.
+- **Prompty mimo `packages/shared/src/prompts.ts`:** systémový prompt OCR je v `packages/ocr/src/process.ts`,
+  prompty chatu, kontextů a metadat u svých rout a handlerů.
+- **Detekce formátu obrázku dvakrát:** `apps/cli/src/lib/mime.ts`
+  a `apps/web/lib/infrastructure/image-validation.ts` (CLI se publikuje samostatně).
 - **Aplikace OCR výsledku na dokument s verzemi dvakrát:** reparse
   (`apps/web/app/api/documents/[id]/reparse/route.ts`) a regenerate ve workeru
   (`apps/worker/src/lib/processing-helpers.ts`).
@@ -244,11 +251,13 @@ Známé výjimky (zatím neodstraněné):
 
 ## Plánovaný vývoj
 
-- **Upgrade modelů** (Claude 5 – Opus/Sonnet/Haiku 5.5), structured outputs, Batch API a prompt
-  caching – viz sekce „Příležitosti OCR/LLM" v `CODE-REVIEW-2026-10-14.md`. Předpoklad: zlatý
-  vzorek stránek pro měření kvality.
+- **Upgrade textového modelu** – OCR už běží na Opus 5.5; `TEXT_MODEL` (Sonnet 4.6) je u Anthropicu
+  vedený jako legacy. Novější Sonnet odmítá `temperature`, odpověď začíná bloky `thinking` a potřebuje
+  rezervu `max_tokens` – před změnou upravit volání a doplnit řádek ceníku. Dále structured outputs,
+  Batch API a prompt caching (ceník zatím nezná cache tokeny). Předpoklad: zlatý vzorek stránek
+  pro měření kvality.
 - **Ensemble OCR / Transkribus / Kraken** – zatím neimplementováno, viz [docs/ocr-engines.md](docs/ocr-engines.md).
 - **Export** – PDF/DOCX s paralelním zobrazením originálu a překladu.
 
-> Prompty: [docs/prompts.md](docs/prompts.md) (zdroj pravdy je `packages/shared/src/prompts.ts`) ·
+> Prompty: [docs/prompts.md](docs/prompts.md) (zdroj pravdy je kód – `packages/shared/src/prompts.ts` a `packages/ocr/src/process.ts`) ·
 > Testovací data: [docs/test-data.md](docs/test-data.md)

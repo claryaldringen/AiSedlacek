@@ -1,3 +1,5 @@
+> **Historický dokument** – popisuje stav/plán z doby vzniku, neodpovídá nutně aktuálnímu kódu.
+
 # DocumentPanel – třísloupcový layout
 
 ## Problém

@@ -1,3 +1,5 @@
+> **Historický dokument** – popisuje stav/plán z doby vzniku, neodpovídá nutně aktuálnímu kódu.
+
 # Migrace Vercel → Hetzner VPS
 
 ## Cíl

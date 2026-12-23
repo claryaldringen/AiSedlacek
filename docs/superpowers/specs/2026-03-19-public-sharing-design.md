@@ -1,3 +1,5 @@
+> **Historický dokument** – popisuje stav/plán z doby vzniku, neodpovídá nutně aktuálnímu kódu.
+
 # Veřejné sdílení kolekcí a dokumentů
 
 ## Shrnutí
