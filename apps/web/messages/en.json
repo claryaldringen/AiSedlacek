@@ -573,6 +573,7 @@
     "tokenBalance": "{count} tokens",
     "topUpTokens": "Top up tokens",
     "revokeCli": "Sign out all CLI devices",
+    "revokeCliConfirm": "Sign out every CLI device? Click again.",
     "revokeCliDone": "Devices signed out: {count}",
     "revokeCliError": "Could not sign out CLI devices",
     "logout": "Sign out"

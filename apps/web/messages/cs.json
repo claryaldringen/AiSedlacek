@@ -573,6 +573,7 @@
     "tokenBalance": "{count} tokenů",
     "topUpTokens": "Dobít tokeny",
     "revokeCli": "Odhlásit všechna CLI",
+    "revokeCliConfirm": "Opravdu odhlásit všechna CLI? Klikněte znovu.",
     "revokeCliDone": "Odhlášeno zařízení: {count}",
     "revokeCliError": "Odhlášení CLI se nepovedlo",
     "logout": "Odhlásit se"

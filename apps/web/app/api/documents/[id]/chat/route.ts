@@ -24,7 +24,7 @@ import {
 type RouteContext = { params: Promise<{ id: string }> };
 
 /** Odhad výstupních tokenů z textu přerušené odpovědi (stejně jako worker). */
-const CHARS_PER_TOKEN = 4;
+const CHARS_PER_TOKEN = 3;
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -306,8 +306,10 @@ ${glossaryText}`;
         // Přerušená odpověď (klient zavřel spojení, chyba API uprostřed streamu) už
         // stála peníze – naúčtujeme spotřebu, která vznikla. Vstup a model známe
         // z message_start (snapshot `currentMessage`), výstup z posledního
-        // message_delta; dokud nepřišel, odhadneme ho z odeslaného textu (4 znaky
-        // na token – spíš podhodnocuje, uživatel nezaplatí víc, než spotřeboval).
+        // message_delta; dokud nepřišel, odhadneme ho z odeslaného textu (3 znaky
+        // na token – tokenizer Sonnet 5.6). Známá mezera: thinking přerušené
+        // odpovědi se z proudu změřit nedá (počet tokenů přijde až v message_delta)
+        // a neúčtuje se – uživatel nezaplatí víc, než prokazatelně spotřeboval.
         // Bez snapshotu (chyba před message_start) žádná spotřeba nevznikla.
         const partial = anthropicStream?.currentMessage ?? lastSnapshot;
         // Částečná spotřeba, kterou se podařilo vyúčtovat – klient ji přičte k ceně

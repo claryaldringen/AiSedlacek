@@ -56,7 +56,7 @@ vi.mock('@anthropic-ai/sdk', async (importOriginal) => {
 });
 
 import { POST } from '@/app/api/collections/[id]/fetch-context/route';
-import { LLM_MAX_TOKENS, TEXT_MODEL, reservationCredits } from '@ai-sedlacek/shared';
+import { LLM_MAX_TOKENS, TEXT_EFFORT, TEXT_MODEL, reservationCredits } from '@ai-sedlacek/shared';
 
 // ── Helpers ──────────────────────────────────────────────
 
@@ -155,6 +155,14 @@ describe('POST /api/collections/[id]/fetch-context', () => {
         data: expect.objectContaining({ context: '# Kontext\n\nKompletní text' }),
       }),
     );
+    // Tvar požadavku pro Sonnet 5.6: bez temperature, explicitní effort
+    const params = mockCreate.mock.calls[0]![0];
+    expect(params).not.toHaveProperty('temperature');
+    expect(params).toMatchObject({
+      model: TEXT_MODEL,
+      max_tokens: LLM_MAX_TOKENS.fetchContext,
+      output_config: { effort: TEXT_EFFORT },
+    });
   });
 
   // Druhé volání (metadata z uloženého kontextu, na pozadí) – také s rezervací

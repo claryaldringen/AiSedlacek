@@ -204,9 +204,17 @@ export function Sidebar({
   const { data: session } = useSession();
   const [balance, setBalance] = useState<number | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  // „Odhlásit všechna CLI“: null = nic, jinak výsledek posledního pokusu
-  const [cliRevoke, setCliRevoke] = useState<'pending' | 'error' | number | null>(null);
+  // „Odhlásit všechna CLI“: první kliknutí jen požádá o potvrzení (akce je
+  // nevratná a běžící CLI na všech zařízeních spadne na 401), druhé ji provede.
+  const [cliRevoke, setCliRevoke] = useState<'confirm' | 'pending' | 'error' | number | null>(null);
+  useEffect(() => {
+    if (!userMenuOpen) setCliRevoke(null);
+  }, [userMenuOpen]);
   const revokeCliTokens = async (): Promise<void> => {
+    if (cliRevoke !== 'confirm') {
+      setCliRevoke('confirm');
+      return;
+    }
     setCliRevoke('pending');
     try {
       const res = await apiFetch('/api/auth/cli/tokens', { method: 'DELETE' });
@@ -439,7 +447,7 @@ export function Sidebar({
               </Link>
               <button
                 onClick={() => void revokeCliTokens()}
-                disabled={cliRevoke === 'pending'}
+                disabled={cliRevoke === 'pending' || typeof cliRevoke === 'number'}
                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-60"
               >
                 <svg
@@ -458,9 +466,11 @@ export function Sidebar({
                 <span role="status">
                   {cliRevoke === null || cliRevoke === 'pending'
                     ? t('revokeCli')
-                    : cliRevoke === 'error'
-                      ? t('revokeCliError')
-                      : t('revokeCliDone', { count: cliRevoke })}
+                    : cliRevoke === 'confirm'
+                      ? t('revokeCliConfirm')
+                      : cliRevoke === 'error'
+                        ? t('revokeCliError')
+                        : t('revokeCliDone', { count: cliRevoke })}
                 </span>
               </button>
               <button

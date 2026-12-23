@@ -22,6 +22,9 @@ export interface LlmResponse {
   stopReason: string | null;
 }
 
+/** Po jak dlouhém tichu se stream textového volání ukončí (shodně s OCR). */
+export const TEXT_STREAM_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+
 export function isCliMode(): boolean {
   return process.env.LLM_PROVIDER === 'claude-cli';
 }
@@ -51,15 +54,44 @@ async function createMessageApi(params: {
   // Stream + finalMessage: limity výstupu jsou až 32 000 tokenů a nestreamovaný
   // požadavek takové délky SDK odmítá (hrozí timeout spojení). Bez `temperature`
   // – Sonnet 5.6 ji odmítá; hloubku uvažování řídí `effort`.
-  const response = await client.messages
-    .stream({
-      model: params.model,
-      max_tokens: params.maxTokens,
-      output_config: { effort: TEXT_EFFORT },
-      ...(params.system ? { system: params.system } : {}),
-      messages: params.messages,
-    })
-    .finalMessage();
+  const stream = client.messages.stream({
+    model: params.model,
+    max_tokens: params.maxTokens,
+    output_config: { effort: TEXT_EFFORT },
+    ...(params.system ? { system: params.system } : {}),
+    messages: params.messages,
+  });
+  // Idle timeout: timeout SDK hlídá u streamu jen příchod hlaviček. Spojení,
+  // které uprostřed generování tiše zamrzne, by jinak drželo job i jeho slot
+  // ve workeru až do restartu. Stejné pravidlo jako u OCR streamu.
+  let idleTimedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdleTimer = (): void => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      console.warn(
+        `[LLM] Stream bez události ${TEXT_STREAM_IDLE_TIMEOUT_MS / 1000} s – ukončuji spojení`,
+      );
+      stream.abort();
+    }, TEXT_STREAM_IDLE_TIMEOUT_MS);
+    idleTimer.unref?.();
+  };
+  stream.on('streamEvent', armIdleTimer);
+  armIdleTimer();
+  let response: Awaited<ReturnType<typeof stream.finalMessage>>;
+  try {
+    response = await stream.finalMessage();
+  } catch (err) {
+    if (idleTimedOut) {
+      throw new Error(`LLM stream idle timeout (${TEXT_STREAM_IDLE_TIMEOUT_MS / 1000} s)`, {
+        cause: err,
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(idleTimer);
+  }
 
   return {
     // Odpověď může začínat bloky `thinking` – text jen z bloků typu `text`
