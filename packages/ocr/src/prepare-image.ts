@@ -1,4 +1,5 @@
-import sharp, { type Metadata } from 'sharp';
+import type { Metadata } from 'sharp';
+import { sharpForUntrustedInput } from './image-limits';
 import type { ImageMediaType } from './types';
 
 // API limit is 5 MB for base64-encoded data. Base64 inflates size by ~4/3,
@@ -7,13 +8,6 @@ const MAX_BASE64_BYTES = 5 * 1024 * 1024;
 const MAX_RAW_BYTES = Math.floor((MAX_BASE64_BYTES * 3) / 4); // ~3.75 MB
 // Messages API odmítá obrázky nad 8000 px na stranu – a s nimi celou dávku.
 const MAX_API_DIMENSION = 8000;
-
-/**
- * Maximální počet pixelů vstupu pro sharp – ochrana proti dekompresní bombě
- * (malý PNG/TIFF, který se dekóduje do gigabajtů). 100 Mpx pokryje i sken A3
- * v 600 dpi (~7000 × 10000 px); výchozí limit sharp je ~268 Mpx.
- */
-export const MAX_INPUT_PIXELS = 100_000_000;
 
 /** Formáty (dle sharp), které Claude API přijímá beze změny. */
 const API_FORMATS: Partial<Record<string, ImageMediaType>> = {
@@ -36,17 +30,14 @@ export async function prepareImage(
   image: Buffer,
   options: { limitInputPixels?: number } = {},
 ): Promise<{ buffer: Buffer; mediaType: ImageMediaType }> {
-  // `failOn: 'error'` jako při uploadu (sharpForUntrustedInput ve webu): výchozí
-  // 'warning' by odmítl sken s pouhým varováním dekodéru, který upload přijal –
-  // stránka by šla nahrát, ale OCR by na ní vždy selhalo.
-  const sharpOptions = {
-    limitInputPixels: options.limitInputPixels ?? MAX_INPUT_PIXELS,
-    failOn: 'error' as const,
-  };
+  // Stejné limity a `failOn` jako při uploadu (image-limits.ts) – co upload
+  // přijal, musí jít i zpracovat.
+  const open = (): ReturnType<typeof sharpForUntrustedInput> =>
+    sharpForUntrustedInput(image, options.limitInputPixels);
 
   let metadata: Metadata;
   try {
-    metadata = await sharp(image, sharpOptions).metadata();
+    metadata = await open().metadata();
   } catch (err) {
     throw new Error(
       `Obrázek nelze načíst (${err instanceof Error ? err.message : 'neznámý formát'})`,
@@ -81,7 +72,7 @@ export async function prepareImage(
 
   let converted: Buffer | null = null;
   for (const { width, quality } of attempts) {
-    let pipeline = sharp(image, sharpOptions).rotate();
+    let pipeline = open().rotate();
     // Výška je omezená jen limitem API – u běžných poměrů stran rozhoduje šířka,
     // úzký a vysoký obrázek (svitek, sloupec) se zmenší i podle výšky.
     if (width) {
