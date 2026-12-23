@@ -125,6 +125,16 @@ Při sloučení je výstup celý v cílovém jazyce i tehdy, když je existujíc
 kontextu jiný než `cs`. Prompt metadat se neměnil (česky, v routě `extract-metadata` česky nebo
 anglicky).
 
+## Chat nad dokumentem
+
+`CHAT_SYSTEM_PROMPT` + blok s aktuálním stavem dokumentu (`buildChatContextText`) před první
+zprávou. Do bloku jde **překlad, který má uživatel zobrazený**: klient posílá
+`translationLanguage`, routa ho použije, jen když dokument překlad v tom jazyce má; jinak vezme
+překlad v jazyce rozhraní z požadavku a nakonec nejstarší překlad dokumentu
+(`apps/web/lib/chat-translation.ts`). Do téhož jazyka klient zapíše návrh
+`<update field="translation">`. Odhad vstupu pro rezervaci kreditu se počítá z téhož textu,
+který se posílá.
+
 ---
 
 ## Připravené prompty (pro případný ensemble – nepoužívají se)

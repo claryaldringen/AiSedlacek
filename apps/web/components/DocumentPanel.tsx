@@ -513,6 +513,7 @@ export function DocumentPanel({
                   <div className="border-t border-slate-200">
                     <DocumentChat
                       documentId={result.id}
+                      translationLanguage={result.translationLanguage}
                       currentFields={{
                         transcription: result.transcription,
                         translation: result.translation,

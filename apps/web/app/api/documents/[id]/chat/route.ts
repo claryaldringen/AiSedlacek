@@ -9,7 +9,8 @@ import { releaseCreditHold, reserveCredits, settleCreditHold } from '@/lib/infra
 import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
-import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { getApiTranslations, getLocaleFromRequest } from '@/lib/infrastructure/api-locale';
+import { chatTranslation } from '@/lib/chat-translation';
 import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
 import { withSharpLimit } from '@/lib/infrastructure/sharp-limit';
 import {
@@ -52,7 +53,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   if (!parsedBody.ok) return bodyErrorResponse(parsedBody.error, t);
   const body = parsedBody.value;
 
-  const { messages } = (body as { messages?: ChatMessage[] }) ?? {};
+  const { messages, translationLanguage } =
+    (body as { messages?: ChatMessage[]; translationLanguage?: unknown }) ?? {};
   if (!Array.isArray(messages) || messages.length === 0) {
     return Response.json({ error: t('missingMessages') }, { status: 400 });
   }
@@ -86,7 +88,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   const doc = await prisma.document.findUnique({
     where: { id },
     include: {
-      translations: true,
+      // Od nejstaršího – náhradní výběr překladu pro chat je tak vždy stejný
+      translations: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
       glossary: true,
       page: { select: { imageUrl: true, mimeType: true, userId: true, collectionId: true } },
     },
@@ -115,10 +118,17 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     // Image not available — continue without it
   }
 
-  // Build context message
+  // Build context message. Model dostane překlad, který má uživatel zobrazený –
+  // do téhož jazyka klient zapíše návrh `<update field="translation">`. Jazyk
+  // z klienta platí, jen když ho dokument má (do promptu jde jen jazyk z DB).
+  const translation = chatTranslation(
+    doc.translations,
+    translationLanguage,
+    getLocaleFromRequest(request),
+  );
   const contextText = buildChatContextText({
     transcription: doc.transcription,
-    translation: doc.translations[0],
+    translation,
     context: doc.context,
     glossary: doc.glossary,
   });

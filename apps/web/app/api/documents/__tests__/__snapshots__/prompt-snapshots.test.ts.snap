@@ -1,5 +1,22 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`POST /api/documents/[id]/chat – výběr překladu > jazyk zobrazeného překladu z klienta má přednost před jazykem rozhraní 1`] = `
+"=== AKTUÁLNÍ TRANSKRIPCE ===
+# Incipit
+
+Ich bekenne…
+
+=== AKTUÁLNÍ PŘEKLAD (en) ===
+I confess…
+
+=== KONTEXT ===
+Citát z **Žalmu 23**.
+
+=== GLOSÁŘ ===
+bekennen: vyznat, doznat
+groš: stříbrná mince"
+`;
+
 exports[`prompty POST /api/documents/[id]/chat – přesné znění > dokument bez překladu, kontextu a glosáře, obrázek nedostupný 1`] = `
 {
   "messages": [
