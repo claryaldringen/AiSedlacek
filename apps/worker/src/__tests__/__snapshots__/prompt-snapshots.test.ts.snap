@@ -282,6 +282,41 @@ Vrať POUZE nový kontext dokumentu v markdown, bez komentáře. Write it in Eng
 ]
 `;
 
+exports[`prompt opravy kontextů dokumentů – přesné znění > vlastní kontext překladu (en) vedle českého kontextu dokumentu – druhé volání 1`] = `
+{
+  "messages": [
+    {
+      "content": "Máš k dispozici kontext celého díla (svazku) a kontext jednoho konkrétního dokumentu (stránky) z tohoto díla. Kontext dokumentu byl vytvořen bez znalosti kontextu díla a může obsahovat obecné informace o díle, které patří spíše do kontextu svazku.
+
+Tvým úkolem je přepsat kontext dokumentu tak, aby:
+1. Neobsahoval informace, které už jsou v kontextu díla (neopakuj je)
+2. Obsahoval pouze informace specifické pro tuto konkrétní stránku/folium
+3. Pokud je to relevantní, zmínil co je na této stránce (typ obsahu, zajímavosti)
+4. Byl stručný a konkrétní
+
+Pokud dokument nemá žádné specifické informace navíc oproti kontextu díla, vrať krátkou větu popisující obsah stránky na základě transkripce.
+
+=== KONTEXT DÍLA (svazku) ===
+# Kronika
+
+Rukopis z 15. století.
+
+=== AKTUÁLNÍ KONTEXT DOKUMENTU ===
+Translated context, fol. 1r.
+
+=== TRANSKRIPCE DOKUMENTU (pro orientaci) ===
+# Incipit
+
+In nomine Domini amen.
+Anno **MCCCXLVIII**…
+
+Vrať POUZE nový kontext dokumentu v markdown, bez komentáře. Write it in English, the language of the current document context, whatever the language of these instructions and of the context of the work.",
+      "role": "user",
+    },
+  ],
+}
+`;
+
 exports[`prompty kontextu svazku – přesné znění > generování kontextu v jazyce rozhraní de – pokyn k jazyku výstupu, uloží se týž jazyk 1`] = `
 {
   "messages": [

@@ -72,7 +72,9 @@ beforeEach(() => {
     context: 'Kontext svazku',
     pages: [{ id: 'p1' }],
   });
-  mockQueryRaw.mockResolvedValue([{ count: 1 }]);
+  // Dva dotazy: kontexty dokumentů a vlastní kontexty překladů
+  mockQueryRaw.mockReset();
+  mockQueryRaw.mockResolvedValueOnce([{ count: 1 }]).mockResolvedValue([{ count: 0 }]);
   mockCheckBalance.mockResolvedValue({
     balance: 1_000_000,
     reserved: 0,
@@ -263,13 +265,15 @@ describe('fix-document-contexts – dokumenty bez kontextu', () => {
       context: 'Kontext svazku',
       pages: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }, { id: 'p4' }],
     });
-    // Dva ze čtyř dokumentů mají neprázdný kontext
-    mockQueryRaw.mockResolvedValue([{ count: 2 }]);
+    // Dva ze čtyř dokumentů mají neprázdný kontext, jeden překlad má vlastní
+    mockQueryRaw.mockReset();
+    mockQueryRaw.mockResolvedValueOnce([{ count: 2 }]).mockResolvedValueOnce([{ count: 1 }]);
 
     const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);
 
     expect(res.status).toBe(200);
-    expect(mockJobCreate.mock.calls[0]![0].data.totalPages).toBe(2);
+    // Průběh jobu = počet volání modelu (kontexty dokumentů + kontexty překladů)
+    expect(mockJobCreate.mock.calls[0]![0].data.totalPages).toBe(3);
   });
 
   it('žádný dokument nemá kontext: 422 bez kontroly kreditu a bez jobu', async () => {
@@ -279,6 +283,7 @@ describe('fix-document-contexts – dokumenty bez kontextu', () => {
       context: 'Kontext svazku',
       pages: [{ id: 'p1' }, { id: 'p2' }],
     });
+    mockQueryRaw.mockReset();
     mockQueryRaw.mockResolvedValue([{ count: 0 }]);
 
     const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);

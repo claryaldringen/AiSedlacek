@@ -59,7 +59,7 @@ describe('jobOutcomeMessageKey', () => {
 });
 
 describe('fixContextsCreditMessage – oprava kontextů zastavená kvůli kreditu', () => {
-  it('řekne, kolik je opraveno, a že nové spuštění opraví všechny dokumenty znovu', () => {
+  it('řekne, kolik je opraveno, a že nové spuštění opraví všechny kontexty znovu', () => {
     expect(
       fixContextsCreditMessage('error', 'insufficient_credit', { completed: 3, total: 10 }),
     ).toEqual({
@@ -76,19 +76,21 @@ describe('fixContextsCreditMessage – oprava kontextů zastavená kvůli kredit
         expect(messages.workspace[key]).toContain('{total}');
       }
     }
-    expect(cs.workspace.fixContextsCreditBusy).toMatch(/opraví znovu všechny dokumenty svazku/);
-    expect(en.workspace.fixContextsInsufficientCredit).toMatch(/fixes all documents/);
+    expect(cs.workspace.fixContextsCreditBusy).toMatch(
+      /opraví znovu všechny kontexty dokumentů svazku/,
+    );
+    expect(en.workspace.fixContextsInsufficientCredit).toMatch(/fixes all document contexts/);
   });
 
   // Po reclaimu: dokumenty zaplacené v přerušeném běhu se přeskočí – nejsou
   // opravené v tomto běhu (oprava se tehdy nemusela uložit), vykazují se zvlášť.
-  it('přeskočené dokumenty spočítá z poznámek v errors a nehlásí je jako opravené', () => {
+  it('přeskočené kontexty spočítá z poznámek v errors a nehlásí je jako opravené', () => {
     const errors = [
       'Přerušeno restartem workeru (obnova 1/2)',
       `Dokument doc-1: ${FIX_CONTEXT_SKIPPED_NOTE}`,
       `Dokument doc-2: ${FIX_CONTEXT_SKIPPED_NOTE}`,
       'Dokument doc-3: Model nevrátil kompletní kontext (refusal) – kontext zůstal beze změny',
-      'Nedostatečný kredit … – oprava kontextů zastavena, opraveno 1 z 5 dokumentů',
+      'Nedostatečný kredit … – oprava kontextů zastavena, opraveno 1 z 5 kontextů',
     ];
     const message = fixContextsCreditMessage(
       'error',
@@ -104,20 +106,20 @@ describe('fixContextsCreditMessage – oprava kontextů zastavená kvůli kredit
     const tCs = createTranslator({ locale: 'cs', messages: cs, namespace: 'workspace' });
     const tEn = createTranslator({ locale: 'en', messages: en, namespace: 'workspace' });
     expect(tCs(message!.key, message!.values)).toContain(
-      'Opraveno 1 z 5 dokumentů. 2 dokumenty přeskočeny – zpracoval je už přerušený běh',
+      'Opraveno 1 z 5 kontextů. 2 kontexty přeskočeny – zpracoval je už přerušený běh',
     );
     expect(tEn(message!.key, message!.values)).toContain(
-      '1 of 5 documents fixed. 2 documents skipped – an interrupted run already processed them',
+      '1 of 5 contexts fixed. 2 contexts skipped – an interrupted run already processed them',
     );
     // Bez přeskočených věta o přeskočení chybí; jednotné číslo
     expect(tCs('fixContextsCreditBusy', { fixed: 0, total: 4, skipped: 0 })).toContain(
-      'Opraveno 0 z 4 dokumentů. Nové spuštění',
+      'Opraveno 0 z 4 kontextů. Nové spuštění',
     );
     expect(tCs('fixContextsCreditBusy', { fixed: 0, total: 4, skipped: 1 })).toContain(
-      '1 dokument přeskočen',
+      '1 kontext přeskočen',
     );
     expect(tEn('fixContextsInsufficientCredit', { fixed: 2, total: 4, skipped: 0 })).toContain(
-      '2 of 4 documents fixed. Top up',
+      '2 of 4 contexts fixed. Top up',
     );
   });
 

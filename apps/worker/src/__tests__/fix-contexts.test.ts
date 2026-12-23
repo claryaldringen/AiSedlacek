@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     processingJob: { update: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
     collection: { findUnique: vi.fn() },
     document: { updateMany: vi.fn() },
+    translation: { updateMany: vi.fn() },
     documentVersion: { findFirst: vi.fn(), create: vi.fn() },
     $transaction: vi.fn(),
   },
@@ -22,6 +23,7 @@ import {
   FIX_CONTEXT_CHANGED_NOTE,
   FIX_CONTEXT_SKIPPED_NOTE,
   documentContextLanguage,
+  fixTargets,
   handleFixContexts,
 } from '../handlers/fix-contexts';
 import { BILLING_FAILED_MESSAGE } from '../lib/billed-message';
@@ -46,6 +48,7 @@ beforeEach(() => {
   mocks.prisma.processingJob.findUnique.mockResolvedValue({ status: 'running', errors: [] });
   mocks.prisma.processingJob.updateMany.mockResolvedValue({ count: 1 });
   mocks.prisma.document.updateMany.mockResolvedValue({ count: 1 });
+  mocks.prisma.translation.updateMany.mockResolvedValue({ count: 1 });
   mocks.prisma.documentVersion.findFirst.mockResolvedValue({ version: 3 });
   mocks.prisma.documentVersion.create.mockResolvedValue({});
   // Klientem transakce je přímo mock prismy
@@ -146,7 +149,7 @@ describe('fix-contexts – rezervace kreditu (BIL-1)', () => {
       // Nic neslibuje pokračování: kolik je opraveno a že nové spuštění opraví vše
       errors: [
         expect.stringMatching(
-          /opraveno 1 z 2 dokumentů; nové spuštění opraví všechny dokumenty svazku znovu$/,
+          /opraveno 1 z 2 kontextů; nové spuštění opraví všechny kontexty dokumentů svazku znovu$/,
         ),
       ],
       // Počet opravených dokumentů pro hlášku v UI
@@ -170,7 +173,7 @@ describe('fix-contexts – rezervace kreditu (BIL-1)', () => {
       completedPages: 0,
       errors: [
         expect.stringMatching(
-          /^Kredit je dočasně rezervovaný.*opraveno 0 z 2 dokumentů; nové spuštění opraví všechny dokumenty svazku znovu$/,
+          /^Kredit je dočasně rezervovaný.*opraveno 0 z 2 kontextů; nové spuštění opraví všechny kontexty dokumentů svazku znovu$/,
         ),
       ],
     });
@@ -246,7 +249,7 @@ describe('fix-contexts – opakovaný běh po reclaimu', () => {
       errors: [
         `Dokument doc-1: ${FIX_CONTEXT_SKIPPED_NOTE}`,
         expect.stringMatching(
-          /opraveno 1 z 3 dokumentů, přeskočeno \(zpracované už v přerušeném běhu.*\): 1; nové spuštění/,
+          /opraveno 1 z 3 kontextů, přeskočeno \(zpracované už v přerušeném běhu.*\): 1; nové spuštění/,
         ),
       ],
     });
@@ -481,6 +484,220 @@ describe('fix-contexts – dokumenty bez kontextu', () => {
       completedPages: 2,
       errors: [`Dokument doc-1: ${FIX_CONTEXT_SKIPPED_NOTE}`],
     });
+  });
+});
+
+// UI u překladu ukazuje `Translation.context || Document.context` – opravuje se
+// proto kontext dokumentu i vlastní kontexty překladů, každý vlastním voláním.
+describe('fix-contexts – vlastní kontexty překladů', () => {
+  function setDocument(
+    context: string | null,
+    translations: { id: string; language: string; context: string | null }[],
+  ): void {
+    mocks.prisma.collection.findUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      name: 'Svazek',
+      context: 'Kontext svazku',
+      pages: [{ document: { id: 'doc-1', context, transcription: 't1', translations } }],
+    });
+  }
+
+  const TRANSLATIONS = [
+    { id: 'tr-cs', language: 'cs', context: null },
+    { id: 'tr-en', language: 'en', context: 'old English context' },
+    { id: 'tr-de', language: 'de', context: 'alter deutscher Kontext' },
+    { id: 'tr-fr', language: 'fr', context: ' \n ' },
+  ];
+
+  it('překlady se načítají od nejstaršího (deterministické pořadí volání)', async () => {
+    setDocument('starý kontext', TRANSLATIONS);
+    mocks.createMessage.mockResolvedValue(response('Nový kontext', 'end_turn'));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    const query = mocks.prisma.collection.findUnique.mock.calls[0]![0];
+    expect(query.include.pages.include.document.select.translations).toEqual({
+      select: { id: true, language: true, context: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  });
+
+  it('opraví kontext dokumentu i každý neprázdný kontext překladu: volání, odečty, zápisy, verze', async () => {
+    setDocument('starý kontext', TRANSLATIONS);
+    mocks.createMessage
+      .mockResolvedValueOnce(response('Nový kontext', 'end_turn'))
+      .mockResolvedValueOnce(response('New English context', 'end_turn'))
+      .mockResolvedValueOnce(response('Neuer deutscher Kontext', 'end_turn'));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    // Tři volání (prázdný kontext fr se nepočítá), každé s vlastní rezervací a odečtem
+    expect(mocks.createMessage).toHaveBeenCalledTimes(3);
+    expect(billing.reserveCredits).toHaveBeenCalledTimes(3);
+    expect(charges().map((c) => c.referenceId)).toEqual([
+      // Kontext dokumentu drží původní tvar (idempotence rozpracovaných jobů)
+      'fix-context:job-f:doc-1',
+      'fix-context:job-f:doc-1:en',
+      'fix-context:job-f:doc-1:de',
+    ]);
+    expect(charges().map((c) => c.description)).toEqual([
+      'Oprava kontextu dokumentu doc-1 [Svazek]',
+      'Oprava kontextu překladu (en) dokumentu doc-1 [Svazek]',
+      'Oprava kontextu překladu (de) dokumentu doc-1 [Svazek]',
+    ]);
+
+    // Do modelu jde opravovaný kontext s pokynem k jeho jazyku
+    const prompts = mocks.createMessage.mock.calls.map(
+      ([params]) => (params as { messages: { content: string }[] }).messages[0]!.content,
+    );
+    expect(prompts[0]).toContain('starý kontext');
+    // Český kontext dokumentu: znění bez pokynu k jazyku (beze změny)
+    expect(prompts[0]).not.toContain('Write it in');
+    expect(prompts[1]).toContain('old English context');
+    expect(prompts[1]).not.toContain('starý kontext');
+    expect(prompts[1]).toContain('Write it in English');
+    expect(prompts[2]).toContain('alter deutscher Kontext');
+    expect(prompts[2]).toContain('Write it in German');
+
+    // Podmíněné zápisy tam, odkud se kontext zobrazuje
+    expect(mocks.prisma.document.updateMany.mock.calls).toEqual([
+      [{ where: { id: 'doc-1', context: 'starý kontext' }, data: { context: 'Nový kontext' } }],
+    ]);
+    expect(mocks.prisma.translation.updateMany.mock.calls).toEqual([
+      [
+        {
+          where: { id: 'tr-en', context: 'old English context' },
+          data: { context: 'New English context' },
+        },
+      ],
+      [
+        {
+          where: { id: 'tr-de', context: 'alter deutscher Kontext' },
+          data: { context: 'Neuer deutscher Kontext' },
+        },
+      ],
+    ]);
+    // Verze: kontext překladu pod polem context:<jazyk>
+    expect(
+      mocks.prisma.documentVersion.create.mock.calls.map(([arg]) => [
+        (arg as { data: { field: string; content: string } }).data.field,
+        (arg as { data: { field: string; content: string } }).data.content,
+      ]),
+    ).toEqual([
+      ['context', 'starý kontext'],
+      ['context:en', 'old English context'],
+      ['context:de', 'alter deutscher Kontext'],
+    ]);
+
+    // Průběh počítá kontexty (volání), ne dokumenty
+    const totals = mocks.prisma.processingJob.update.mock.calls
+      .map(([arg]) => (arg as { data: { totalPages?: number } }).data.totalPages)
+      .filter((n) => n !== undefined);
+    expect(totals).toEqual([3]);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({
+      status: 'completed',
+      completedPages: 3,
+      errors: [],
+    });
+  });
+
+  it('dokument s prázdným kontextem, ale s vlastním kontextem překladu: opraví jen ten', async () => {
+    setDocument('', [{ id: 'tr-en', language: 'en', context: 'old English context' }]);
+    mocks.createMessage.mockResolvedValue(response('New English context', 'end_turn'));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(charges().map((c) => c.referenceId)).toEqual(['fix-context:job-f:doc-1:en']);
+    expect(mocks.prisma.document.updateMany).not.toHaveBeenCalled();
+    expect(mocks.prisma.translation.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('opakovaný běh: zaplacený kontext překladu se přeskočí, nezaplacený opraví', async () => {
+    setDocument('starý kontext', TRANSLATIONS);
+    billing.chargedReferenceIds.mockResolvedValue(
+      new Set(['fix-context:job-f:doc-1', 'fix-context:job-f:doc-1:en']),
+    );
+    mocks.createMessage.mockResolvedValue(response('Neuer deutscher Kontext', 'end_turn'));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(charges().map((c) => c.referenceId)).toEqual(['fix-context:job-f:doc-1:de']);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data.errors).toEqual([
+      `Dokument doc-1: ${FIX_CONTEXT_SKIPPED_NOTE}`,
+      `Dokument doc-1 (kontext překladu en): ${FIX_CONTEXT_SKIPPED_NOTE}`,
+    ]);
+    expect(countFixContextSkipped(lastJobUpdate.data.errors)).toBe(2);
+    expect(lastJobUpdate.data).toMatchObject({ status: 'completed', completedPages: 3 });
+  });
+
+  it('kontext překladu mezitím ručně upravený: nepřepíše ho ani nezverzuje', async () => {
+    setDocument('', [{ id: 'tr-en', language: 'en', context: 'old English context' }]);
+    mocks.prisma.translation.updateMany.mockResolvedValue({ count: 0 });
+    mocks.createMessage.mockResolvedValue(response('New English context', 'end_turn'));
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.prisma.documentVersion.create).not.toHaveBeenCalled();
+    // Spotřeba vznikla – odečet zůstává
+    expect(charges()).toHaveLength(1);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({
+      status: 'completed',
+      errors: [`Dokument doc-1 (kontext překladu en): ${FIX_CONTEXT_CHANGED_NOTE}`],
+    });
+  });
+
+  it('kredit dojde mezi kontexty téhož dokumentu: zbylé kontexty se nevolají', async () => {
+    setDocument('starý kontext', TRANSLATIONS);
+    mocks.createMessage.mockResolvedValue(response('Nový kontext', 'end_turn'));
+    billing.reserveCredits
+      .mockImplementationOnce(
+        async (p: { userId: string; amount: number; referenceId: string }) => ({
+          ok: true,
+          hold: { id: 'h1', userId: p.userId, amount: p.amount, referenceId: p.referenceId },
+        }),
+      )
+      .mockResolvedValueOnce({ ok: false, required: 50_000, available: 100 });
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.translation.updateMany).not.toHaveBeenCalled();
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data).toMatchObject({
+      status: 'error',
+      errorCode: 'insufficient_credit',
+      completedPages: 1,
+      errors: [expect.stringMatching(/opraveno 1 z 3 kontextů; nové spuštění/)],
+    });
+  });
+
+  it('fixTargets: jazyk překladu mimo seznam → bez pokynu k jazyku, odečet podle kódu', () => {
+    expect(
+      fixTargets('job-f', [
+        {
+          id: 'doc-1',
+          context: null,
+          transcription: 't',
+          translations: [{ id: 'tr-pl', language: 'pl', context: 'kontekst' }],
+        },
+      ]),
+    ).toEqual([
+      {
+        documentId: 'doc-1',
+        translation: { id: 'tr-pl', language: 'pl' },
+        context: 'kontekst',
+        transcription: 't',
+        language: undefined,
+        referenceId: 'fix-context:job-f:doc-1:pl',
+        label: 'Dokument doc-1 (kontext překladu pl)',
+      },
+    ]);
   });
 });
 

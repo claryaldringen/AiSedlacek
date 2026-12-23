@@ -4,7 +4,7 @@
  *
  * Výsledek musí odpovídat filtru workeru (`handleFixContexts`): počítají se jen
  * zpracované stránky (`status = 'done'`) a kontext, který po `trim()` není
- * prázdný. Prisma neumí `trim` ve filtru, proto úzký raw dotaz; `btrim` dostává
+ * prázdný (NULL – překlad bez vlastního kontextu – se nepočítá). Prisma neumí `trim` ve filtru, proto úzký raw dotaz; `btrim` dostává
  * výslovně tutéž množinu znaků, kterou ořezává `String.prototype.trim`
  * (`\s` v Postgresu závisí na locale a např. pevnou mezeru nezná).
  */
@@ -19,7 +19,7 @@ export const JS_TRIM_CHARACTERS =
   '\u2028\u2029\u202f\u205f\u3000\ufeff';
 
 /** Počet dokumentů zpracovaných stránek svazku s neprázdným kontextem. */
-export async function countDocumentContextsToFix(collectionId: string): Promise<number> {
+async function countDocumentContexts(collectionId: string): Promise<number> {
   const rows = await prisma.$queryRaw<{ count: number }[]>`
     SELECT COUNT(*)::int AS count
     FROM "Document" d
@@ -29,4 +29,31 @@ export async function countDocumentContextsToFix(collectionId: string): Promise<
       AND btrim(d."context", ${JS_TRIM_CHARACTERS}) <> ''
   `;
   return Number(rows[0]?.count ?? 0);
+}
+
+/** Počet překladů s neprázdným vlastním kontextem u zpracovaných stránek svazku. */
+async function countTranslationContexts(collectionId: string): Promise<number> {
+  const rows = await prisma.$queryRaw<{ count: number }[]>`
+    SELECT COUNT(*)::int AS count
+    FROM "Translation" t
+    JOIN "Document" d ON d."id" = t."documentId"
+    JOIN "Page" p ON p."id" = d."pageId"
+    WHERE p."collectionId" = ${collectionId}
+      AND p."status" = 'done'
+      AND btrim(t."context", ${JS_TRIM_CHARACTERS}) <> ''
+  `;
+  return Number(rows[0]?.count ?? 0);
+}
+
+/**
+ * Počet kontextů, které job opraví = počet volání modelu: kontexty dokumentů
+ * a vlastní kontexty překladů (UI u překladu ukazuje vlastní kontext, jinak
+ * kontext dokumentu – worker opravuje oboje, viz `fixTargets`).
+ */
+export async function countContextsToFix(collectionId: string): Promise<number> {
+  const [documents, translations] = await Promise.all([
+    countDocumentContexts(collectionId),
+    countTranslationContexts(collectionId),
+  ]);
+  return documents + translations;
 }

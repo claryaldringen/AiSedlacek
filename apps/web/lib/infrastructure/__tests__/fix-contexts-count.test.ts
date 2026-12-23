@@ -6,7 +6,7 @@ vi.mock('@/lib/infrastructure/db', () => ({
   prisma: { $queryRaw: (...args: unknown[]) => mockQueryRaw(...args) },
 }));
 
-import { JS_TRIM_CHARACTERS, countDocumentContextsToFix } from '../fix-contexts-count';
+import { JS_TRIM_CHARACTERS, countContextsToFix } from '../fix-contexts-count';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -25,23 +25,37 @@ describe('JS_TRIM_CHARACTERS – stejná množina jako String.prototype.trim', (
   });
 });
 
-describe('countDocumentContextsToFix', () => {
-  it('ptá se jen na počet: zpracované stránky svazku, kontext neprázdný po ořezu', async () => {
-    mockQueryRaw.mockResolvedValue([{ count: 3 }]);
+describe('countContextsToFix', () => {
+  /** Dotaz tak, jak šel do DB: SQL s `?` místo parametrů a jeho parametry. */
+  function query(call: unknown[]): { sql: string; values: unknown[] } {
+    const [strings, ...values] = call as [TemplateStringsArray, ...unknown[]];
+    return { sql: strings.join('?').replace(/\s+/g, ' ').trim(), values };
+  }
 
-    expect(await countDocumentContextsToFix('col-1')).toBe(3);
+  it('sečte kontexty dokumentů a vlastní kontexty překladů – jen počty, bez textů', async () => {
+    mockQueryRaw.mockResolvedValueOnce([{ count: 3 }]).mockResolvedValueOnce([{ count: 2 }]);
 
-    const [strings, ...values] = mockQueryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
-    const sql = strings.join('?').replace(/\s+/g, ' ').trim();
-    expect(sql).toBe(
-      'SELECT COUNT(*)::int AS count FROM "Document" d JOIN "Page" p ON p."id" = d."pageId" ' +
-        'WHERE p."collectionId" = ? AND p."status" = \'done\' AND btrim(d."context", ?) <> \'\'',
-    );
-    expect(values).toEqual(['col-1', JS_TRIM_CHARACTERS]);
+    expect(await countContextsToFix('col-1')).toBe(5);
+
+    expect(mockQueryRaw.mock.calls.map(query)).toEqual([
+      {
+        sql:
+          'SELECT COUNT(*)::int AS count FROM "Document" d JOIN "Page" p ON p."id" = d."pageId" ' +
+          'WHERE p."collectionId" = ? AND p."status" = \'done\' AND btrim(d."context", ?) <> \'\'',
+        values: ['col-1', JS_TRIM_CHARACTERS],
+      },
+      {
+        sql:
+          'SELECT COUNT(*)::int AS count FROM "Translation" t ' +
+          'JOIN "Document" d ON d."id" = t."documentId" JOIN "Page" p ON p."id" = d."pageId" ' +
+          'WHERE p."collectionId" = ? AND p."status" = \'done\' AND btrim(t."context", ?) <> \'\'',
+        values: ['col-1', JS_TRIM_CHARACTERS],
+      },
+    ]);
   });
 
   it('prázdný výsledek = 0', async () => {
     mockQueryRaw.mockResolvedValue([]);
-    expect(await countDocumentContextsToFix('col-1')).toBe(0);
+    expect(await countContextsToFix('col-1')).toBe(0);
   });
 });

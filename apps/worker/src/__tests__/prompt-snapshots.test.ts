@@ -500,6 +500,21 @@ describe('prompt opravy kontextů dokumentů – přesné znění', () => {
     );
   });
 
+  it('vlastní kontext překladu (en) vedle českého kontextu dokumentu – druhé volání', async () => {
+    setFixDocument([
+      { language: 'cs', context: null },
+      { language: 'en', context: 'Translated context, fol. 1r.' },
+    ]);
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    // 1. kontext dokumentu (jazyk podle překladu bez vlastního kontextu = cs,
+    //    znění beze změny), 2. vlastní kontext anglického překladu
+    expect(sentPrompts()).toHaveLength(2);
+    expect(sentPrompts()[0]!.messages[0]!.content).toBe(promptWithoutLanguage());
+    expect(sentPrompts()[1]).toMatchSnapshot();
+  });
+
   it.each([
     ['český kontext (jediný překlad cs)', [{ language: 'cs', context: null }]],
     [

@@ -3,7 +3,7 @@ import { prisma } from '@/lib/infrastructure/db';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { requireCredit } from '@/lib/infrastructure/credit';
 import { runningJobConflict } from '@/lib/infrastructure/running-job';
-import { countDocumentContextsToFix } from '@/lib/infrastructure/fix-contexts-count';
+import { countContextsToFix } from '@/lib/infrastructure/fix-contexts-count';
 import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
@@ -51,11 +51,11 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     return NextResponse.json({ error: t('noProcessedDocuments') }, { status: 422 });
   }
 
-  // Opravují se jen dokumenty, které kontext mají – pro dokument bez kontextu
-  // worker model nevolá (stejná podmínka jako v handleFixContexts).
-  // Jen počet – texty kontextů se z databáze nepřenášejí.
-  const documentsToFix = await countDocumentContextsToFix(id);
-  if (documentsToFix === 0) {
+  // Opravují se jen neprázdné kontexty – kontext dokumentu i vlastní kontexty
+  // překladů (stejná podmínka jako ve workeru, `fixTargets`); každý je jedno
+  // volání modelu. Jen počet – texty se z databáze nepřenášejí.
+  const contextsToFix = await countContextsToFix(id);
+  if (contextsToFix === 0) {
     return NextResponse.json({ error: t('noDocumentContexts') }, { status: 422 });
   }
 
@@ -63,8 +63,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   const running = await runningJobConflict(t, userId, { type: 'fix-contexts', collectionId: id });
   if (running) return running;
 
-  // Předběžná kontrola volného kreditu na opravu aspoň prvního dokumentu (BIL-1);
-  // worker rezervuje před každým dokumentem a při nedostatku zbytek nezpracuje.
+  // Předběžná kontrola volného kreditu na opravu aspoň prvního kontextu (BIL-1);
+  // worker rezervuje před každým voláním a při nedostatku zbytek nezpracuje.
   const noCredit = await requireCredit(
     request,
     t,
@@ -87,7 +87,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         collectionId: id,
         userId,
       }),
-      totalPages: documentsToFix,
+      totalPages: contextsToFix,
       completedPages: 0,
       pageIds: [],
       collectionId: id,

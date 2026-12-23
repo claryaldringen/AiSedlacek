@@ -45,21 +45,30 @@ function isUniqueViolation(e: unknown): boolean {
  * (podmínku vyhodnotí Postgres po zamčení řádku) a verze s předchozím kontextem.
  * Kolize čísla verze (P2002) transakci vrátí a zopakuje.
  *
+ * Kontext dokumentu se zapisuje do `Document.context` s verzí pole `context`,
+ * vlastní kontext překladu do `Translation.context` s verzí `context:<jazyk>`
+ * (stejně jako ruční úprava v PATCH dokumentu).
+ *
  * @returns false, pokud se kontext mezitím změnil (nic se nezapsalo)
  */
 async function saveFixedContext(
-  documentId: string,
-  baseContext: string,
+  target: FixTarget,
   newContext: string,
   model: string,
 ): Promise<boolean> {
+  const { documentId, translation, context: baseContext } = target;
   for (let attempt = 1; ; attempt++) {
     try {
       return await prisma.$transaction(async (tx) => {
-        const { count } = await tx.document.updateMany({
-          where: { id: documentId, context: baseContext },
-          data: { context: newContext },
-        });
+        const { count } = translation
+          ? await tx.translation.updateMany({
+              where: { id: translation.id, context: baseContext },
+              data: { context: newContext },
+            })
+          : await tx.document.updateMany({
+              where: { id: documentId, context: baseContext },
+              data: { context: newContext },
+            });
         if (count === 0) return false;
 
         const last = await tx.documentVersion.findFirst({
@@ -71,7 +80,7 @@ async function saveFixedContext(
           data: {
             documentId,
             version: (last?.version ?? 0) + 1,
-            field: 'context',
+            field: translation ? `context:${translation.language}` : 'context',
             content: baseContext,
             source: 'ai_regenerate',
             model,
@@ -103,6 +112,79 @@ export function documentContextLanguage(
   return isTranslationLanguage(language) ? language : undefined;
 }
 
+/**
+ * Jeden opravovaný kontext = jedno volání modelu s vlastní rezervací a odečtem.
+ * UI ukazuje u překladu `Translation.context || Document.context`, proto se
+ * opravuje kontext dokumentu i vlastní kontexty jednotlivých překladů.
+ */
+interface FixTarget {
+  documentId: string;
+  /** null = kontext dokumentu; jinak vlastní kontext tohoto překladu */
+  translation: { id: string; language: string } | null;
+  /** Kontext na začátku jobu – z něj vychází prompt i podmíněný zápis */
+  context: string;
+  transcription: string;
+  /** Jazyk kontextu pro pokyn v promptu; undefined = bez pokynu */
+  language: TranslationLanguage | undefined;
+  /**
+   * Deterministické ID odečtu. Kontext dokumentu drží původní tvar
+   * `fix-context:<jobId>:<docId>` (idempotence jobů rozpracovaných před
+   * zavedením kontextů překladů), kontext překladu přidává jazyk.
+   */
+  referenceId: string;
+  /** Označení v poznámkách jobu (`errors`) a v popisu odečtu */
+  label: string;
+}
+
+interface FixableDocument {
+  id: string;
+  context: string | null;
+  transcription: string;
+  translations?: { id: string; language: string; context: string | null }[];
+}
+
+/** Kontext, který je co opravovat: neprázdný po ořezu bílých znaků. */
+function isFixable(context: string | null | undefined): context is string {
+  return (context ?? '').trim() !== '';
+}
+
+/**
+ * Kontexty k opravě v pořadí stránek: u každého dokumentu nejdřív kontext
+ * dokumentu, pak vlastní kontexty překladů od nejstaršího. Prázdné kontexty
+ * (i jen z bílých znaků) se vynechají – stejná podmínka jako počet v routě
+ * (`countContextsToFix`).
+ */
+export function fixTargets(jobId: string, documents: readonly FixableDocument[]): FixTarget[] {
+  const targets: FixTarget[] = [];
+  for (const doc of documents) {
+    if (isFixable(doc.context)) {
+      targets.push({
+        documentId: doc.id,
+        translation: null,
+        context: doc.context,
+        transcription: doc.transcription,
+        language: documentContextLanguage(doc.translations),
+        referenceId: `fix-context:${jobId}:${doc.id}`,
+        label: `Dokument ${doc.id}`,
+      });
+    }
+    for (const tr of doc.translations ?? []) {
+      if (!isFixable(tr.context)) continue;
+      targets.push({
+        documentId: doc.id,
+        translation: { id: tr.id, language: tr.language },
+        context: tr.context,
+        transcription: doc.transcription,
+        // Jazyk vlastního kontextu překladu je jazyk překladu
+        language: isTranslationLanguage(tr.language) ? tr.language : undefined,
+        referenceId: `fix-context:${jobId}:${doc.id}:${tr.language}`,
+        label: `Dokument ${doc.id} (kontext překladu ${tr.language})`,
+      });
+    }
+  }
+  return targets;
+}
+
 export interface FixContextsJobData {
   collectionId: string;
   userId: string;
@@ -127,8 +209,12 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
               id: true,
               context: true,
               transcription: true,
-              // Podle překladů se určí jazyk kontextu dokumentu (documentContextLanguage)
-              translations: { select: { language: true, context: true } },
+              // Vlastní kontexty překladů se opravují také; podle překladů se navíc
+              // určí jazyk kontextu dokumentu (documentContextLanguage)
+              translations: {
+                select: { id: true, language: true, context: true },
+                orderBy: { createdAt: 'asc' },
+              },
             },
           },
         },
@@ -151,11 +237,13 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
     throw new Error('Žádné zpracované dokumenty');
   }
 
-  // Dokument bez kontextu (prázdný, jen mezery) není co opravovat – model se pro
-  // něj nevolá, nic se nerezervuje ani neodečítá a do průběhu jobu se nepočítá.
-  // Když kontext nemá žádný dokument, job níže skončí jako hotový (0 z 0).
-  const documents = processed.filter((d) => (d.context ?? '').trim() !== '');
-  const withoutContext = processed.length - documents.length;
+  // Prázdný kontext (i jen z mezer) není co opravovat – model se pro něj nevolá,
+  // nic se nerezervuje ani neodečítá a do průběhu jobu se nepočítá. Když není
+  // co opravovat vůbec, job níže skončí jako hotový (0 z 0).
+  const targets = fixTargets(jobId, processed);
+  const withoutContext = processed.filter(
+    (d) => !targets.some((t) => t.documentId === d.id),
+  ).length;
   if (withoutContext > 0) {
     console.log(
       `[Worker:fix-contexts] Job ${jobId}: ${withoutContext} of ${processed.length} documents have no context – skipped without a model call`,
@@ -165,9 +253,9 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
   await prisma.processingJob.update({
     where: { id: jobId },
     data: {
-      totalPages: documents.length,
+      totalPages: targets.length,
       completedPages: 0,
-      currentStep: `Opravuji kontext (0/${documents.length})…`,
+      currentStep: `Opravuji kontext (0/${targets.length})…`,
     },
   });
 
@@ -176,7 +264,7 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
   // referenceId nic neodečetlo a nové volání by platil provozovatel.
   const paid = await chargedReferenceIds(userId, `fix-context:${jobId}:`);
 
-  let completed = 0; // průběh: zpracované dokumenty (i chybné a přeskočené)
+  let completed = 0; // průběh: zpracované kontexty (i chybné a přeskočené)
   let succeeded = 0; // opravené v tomto běhu
   let skipped = 0; // zaplacené už v přerušeném běhu
   let failed = 0;
@@ -187,20 +275,20 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
   let billingFailed = false;
   const errors: string[] = [];
 
-  for (const [docIndex, doc] of documents.entries()) {
-    const referenceId = `fix-context:${jobId}:${doc.id}`;
+  for (const [targetIndex, target] of targets.entries()) {
+    const { referenceId } = target;
 
     if (paid.has(referenceId)) {
       completed++;
       skipped++;
-      errors.push(`Dokument ${doc.id}: ${FIX_CONTEXT_SKIPPED_NOTE}`);
+      errors.push(`${target.label}: ${FIX_CONTEXT_SKIPPED_NOTE}`);
       continue;
     }
 
     await prisma.processingJob.update({
       where: { id: jobId },
       data: {
-        currentStep: `Opravuji kontext (${completed + 1}/${documents.length})…`,
+        currentStep: `Opravuji kontext (${completed + 1}/${targets.length})…`,
       },
     });
 
@@ -213,7 +301,9 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
           userId,
           jobId,
           referenceId,
-          description: `Oprava kontextu dokumentu ${doc.id} [${collection.name}]`,
+          description: target.translation
+            ? `Oprava kontextu překladu (${target.translation.language}) dokumentu ${target.documentId} [${collection.name}]`
+            : `Oprava kontextu dokumentu ${target.documentId} [${collection.name}]`,
           collectionId,
         },
         {
@@ -224,10 +314,10 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
               role: 'user',
               content: buildFixDocumentContextPrompt({
                 collectionContext: collection.context,
-                documentContext: doc.context,
-                transcription: doc.transcription,
-                // Oprava zůstane v jazyce kontextu dokumentu
-                language: documentContextLanguage(doc.translations),
+                documentContext: target.context,
+                transcription: target.transcription,
+                // Oprava zůstane v jazyce opravovaného kontextu
+                language: target.language,
               }),
             },
           ],
@@ -248,8 +338,8 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
       const newContext = response.text;
 
       let saved = true;
-      if (newContext && newContext !== doc.context) {
-        saved = await saveFixedContext(doc.id, doc.context, newContext, response.model);
+      if (newContext && newContext !== target.context) {
+        saved = await saveFixedContext(target, newContext, response.model);
       }
 
       completed++;
@@ -258,9 +348,11 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
       } else {
         // Ruční úprava během jobu má přednost – ani úspěch, ani chyba
         console.warn(
-          `[Worker:fix-contexts] Context of document ${doc.id} changed during the job – fix discarded`,
+          `[Worker:fix-contexts] Context of document ${target.documentId}${
+            target.translation ? ` (translation ${target.translation.language})` : ''
+          } changed during the job – fix discarded`,
         );
-        errors.push(`Dokument ${doc.id}: ${FIX_CONTEXT_CHANGED_NOTE}`);
+        errors.push(`${target.label}: ${FIX_CONTEXT_CHANGED_NOTE}`);
       }
     } catch (err) {
       const described = describeJobError(err);
@@ -273,18 +365,18 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
         creditStop = described.code;
         errors.push(
           `${described.message} – oprava kontextů zastavena, opraveno ${succeeded} ` +
-            `z ${documents.length} dokumentů` +
+            `z ${targets.length} kontextů` +
             (skipped > 0
               ? `, přeskočeno (zpracované už v přerušeném běhu, oprava se tehdy nemusela uložit): ${skipped}`
               : '') +
-            '; nové spuštění opraví všechny dokumenty svazku znovu',
+            '; nové spuštění opraví všechny kontexty dokumentů svazku znovu',
         );
         break;
       }
       completed++;
       failed++;
       const message = err instanceof Error ? err.message : 'Chyba';
-      errors.push(`Dokument ${doc.id}: ${message}`);
+      errors.push(`${target.label}: ${message}`);
     }
 
     if (billingFailed) {
@@ -296,7 +388,7 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
       where: { id: jobId },
       data: {
         completedPages: completed,
-        currentStep: `Opravuji kontext (${completed}/${documents.length})…`,
+        currentStep: `Opravuji kontext (${completed}/${targets.length})…`,
       },
     });
 
@@ -311,7 +403,7 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
 
     // Řízené ukončení workeru: zbylé dokumenty dodělá job po restartu (zaplacené
     // přeskočí podle ledgeru). Bez značky reclaimu – viz requeueForShutdown.
-    if (isShuttingDown() && docIndex < documents.length - 1) {
+    if (isShuttingDown() && targetIndex < targets.length - 1) {
       await requeueForShutdown(jobId);
       return;
     }
