@@ -13,29 +13,30 @@ vi.mock('../lib/anthropic', () => ({
   getAnthropicClient: () => ({ messages: { stream: mocks.stream } }),
 }));
 
-import { createMessage, TEXT_STREAM_IDLE_TIMEOUT_MS } from '../lib/llm';
+import { createMessage, LlmStreamInterruptedError, TEXT_STREAM_IDLE_TIMEOUT_MS } from '../lib/llm';
 
 interface FakeStream {
   on: ReturnType<typeof vi.fn>;
   abort: ReturnType<typeof vi.fn>;
   finalMessage: () => Promise<unknown>;
-  emit: () => void;
+  emit: (snapshot?: unknown) => void;
+  currentMessage?: unknown;
 }
 
 function fakeStream(final: Promise<unknown>): FakeStream {
-  const handlers: Array<() => void> = [];
+  const handlers: Array<(event: unknown, snapshot: unknown) => void> = [];
   let rejectFinal: (err: Error) => void = () => {};
   const aborted = new Promise<never>((_, reject) => {
     rejectFinal = reject;
   });
   aborted.catch(() => {});
   return {
-    on: vi.fn((event: string, handler: () => void) => {
+    on: vi.fn((event: string, handler: (event: unknown, snapshot: unknown) => void) => {
       if (event === 'streamEvent') handlers.push(handler);
     }),
     abort: vi.fn(() => rejectFinal(new Error('Request was aborted.'))),
     finalMessage: () => Promise.race([final, aborted]),
-    emit: () => handlers.forEach((h) => h()),
+    emit: (snapshot?: unknown) => handlers.forEach((h) => h({}, snapshot)),
   };
 }
 
@@ -100,7 +101,46 @@ describe('createMessage (API)', () => {
     await vi.advanceTimersByTimeAsync(TEXT_STREAM_IDLE_TIMEOUT_MS + 1);
 
     expect(stream.abort).toHaveBeenCalledTimes(1);
-    expect(((await result) as Error).message).toMatch(/idle timeout/);
+    // Před message_start žádná spotřeba nevznikla – propadne původní chyba
+    expect(((await result) as Error).message).toBe('Request was aborted.');
+  });
+
+  it('přerušení po message_start nese spotřebu ze snapshotu se stropem max_tokens', async () => {
+    vi.useFakeTimers();
+    const stream = fakeStream(new Promise(() => {}));
+    mocks.stream.mockReturnValue(stream);
+
+    const result = createMessage({ ...params, maxTokens: 50 }).catch((err: unknown) => err);
+    stream.emit({
+      model: 'claude-sonnet-5-6',
+      content: [
+        { type: 'thinking', thinking: '' },
+        { type: 'text', text: 'x'.repeat(90) },
+      ],
+      usage: { input_tokens: 900, output_tokens: 1 },
+    });
+    await vi.advanceTimersByTimeAsync(TEXT_STREAM_IDLE_TIMEOUT_MS + 1);
+
+    const err = await result;
+    expect(err).toBeInstanceOf(LlmStreamInterruptedError);
+    // 90 znaků / 3 = 30 tokenů
+    expect((err as LlmStreamInterruptedError).partial).toEqual({
+      model: 'claude-sonnet-5-6',
+      inputTokens: 900,
+      outputTokens: 30,
+    });
+
+    // Odhad nikdy nepřekročí limit volání
+    const second = fakeStream(new Promise(() => {}));
+    mocks.stream.mockReturnValue(second);
+    const capped = createMessage({ ...params, maxTokens: 50 }).catch((e: unknown) => e);
+    second.emit({
+      model: 'claude-sonnet-5-6',
+      content: [{ type: 'text', text: 'x'.repeat(3000) }],
+      usage: { input_tokens: 900, output_tokens: 1 },
+    });
+    await vi.advanceTimersByTimeAsync(TEXT_STREAM_IDLE_TIMEOUT_MS + 1);
+    expect(((await capped) as LlmStreamInterruptedError).partial.outputTokens).toBe(50);
   });
 
   it('každá událost streamu limit ticha obnoví', async () => {

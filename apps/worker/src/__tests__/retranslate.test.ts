@@ -198,6 +198,32 @@ describe('retranslate – neúplný výstup modelu', () => {
 });
 
 describe('retranslate – rezervace kreditu (BIL-1)', () => {
+  it('stream přerušený uprostřed generování vyúčtuje spotřebu ze snapshotu a job skončí chybou', async () => {
+    setup({ atStart: 'starý překlad', atSave: 'starý překlad' });
+    const interrupted = Object.assign(
+      new Error('Volání LLM přerušeno – stream bez události 600 s'),
+      {
+        name: 'LlmStreamInterruptedError',
+        partial: { model: 'claude-sonnet-5-6', inputTokens: 900, outputTokens: 30 },
+      },
+    );
+    mocks.createMessage.mockRejectedValue(interrupted);
+
+    await expect(handleRetranslate('job-r', JOB)).rejects.toThrow(/přerušeno/);
+
+    expect(billing.releaseCreditHold).not.toHaveBeenCalled();
+    expect(billing.settleCreditHold).toHaveBeenCalledTimes(1);
+    expect(billing.settleCreditHold.mock.calls[0]![1]).toEqual([
+      expect.objectContaining({
+        referenceId: 'retranslate:job-r:doc-1:cs',
+        model: 'claude-sonnet-5-6',
+        inputTokens: 900,
+        outputTokens: 30,
+      }),
+    ]);
+    expect(mocks.prisma.translation.updateMany).not.toHaveBeenCalled();
+  });
+
   it('rezervuje před voláním modelu s limitem max_tokens retranslace', async () => {
     setup({ atStart: 'starý překlad', atSave: 'starý překlad' });
 

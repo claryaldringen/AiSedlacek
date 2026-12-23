@@ -4,7 +4,7 @@
 
 import { runBilledCall, settledCredits, type BillingOutcome } from '@ai-sedlacek/db/billing';
 import { estimateInputTokens, reservationCredits } from '@ai-sedlacek/shared';
-import { createMessage, type LlmResponse } from './llm';
+import { createMessage, type LlmResponse, type LlmStreamInterruptedError } from './llm';
 
 export interface CallBilling {
   userId: string;
@@ -48,9 +48,29 @@ export async function createBilledMessage(
         collectionId: billing.collectionId ?? null,
       },
     ],
+    // Stream přerušený uprostřed generování už stál peníze – vyúčtuje se
+    // spotřeba ze snapshotu, zbytek rezervace se vrátí (stejně jako u OCR).
+    (err) =>
+      isStreamInterrupted(err)
+        ? [
+            {
+              referenceId: billing.referenceId,
+              description: `${billing.description} (přerušeno)`,
+              model: err.partial.model,
+              inputTokens: err.partial.inputTokens,
+              outputTokens: err.partial.outputTokens,
+              collectionId: billing.collectionId ?? null,
+            },
+          ]
+        : null,
   );
   if (!outcome.ok) logUnbilledCall(billing, result, outcome.error);
   return { response: result, billing: outcome };
+}
+
+/** Podle jména – testy modul `./llm` mockují, třída v nich není k dispozici. */
+function isStreamInterrupted(err: unknown): err is LlmStreamInterruptedError {
+  return err instanceof Error && err.name === 'LlmStreamInterruptedError';
 }
 
 /**

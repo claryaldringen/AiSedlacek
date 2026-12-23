@@ -25,6 +25,24 @@ export interface LlmResponse {
 /** Po jak dlouhém tichu se stream textového volání ukončí (shodně s OCR). */
 export const TEXT_STREAM_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** Odhad tokenů z vygenerovaných znaků přerušené odpovědi (tokenizer Sonnet 5.6). */
+const CHARS_PER_TOKEN = 3;
+
+/**
+ * Textové volání přerušené po `message_start` (chyba spojení, idle timeout):
+ * Anthropic spotřebu účtuje, proto ji chyba nese a volající ji vyúčtuje.
+ */
+export class LlmStreamInterruptedError extends Error {
+  constructor(
+    reason: string,
+    readonly partial: { model: string; inputTokens: number; outputTokens: number },
+    cause: unknown,
+  ) {
+    super(`Volání LLM přerušeno – ${reason}`, { cause });
+    this.name = 'LlmStreamInterruptedError';
+  }
+}
+
 export function isCliMode(): boolean {
   return process.env.LLM_PROVIDER === 'claude-cli';
 }
@@ -77,18 +95,41 @@ async function createMessageApi(params: {
     }, TEXT_STREAM_IDLE_TIMEOUT_MS);
     idleTimer.unref?.();
   };
-  stream.on('streamEvent', armIdleTimer);
+  // Poslední snapshot zprávy: při chybě uprostřed streamu z něj jde vyúčtovat
+  // spotřeba, která už vznikla (SDK `currentMessage` po konci requestu nuluje).
+  let lastSnapshot: typeof stream.currentMessage;
+  stream.on('streamEvent', (_event, snapshot) => {
+    lastSnapshot = snapshot;
+    armIdleTimer();
+  });
   armIdleTimer();
   let response: Awaited<ReturnType<typeof stream.finalMessage>>;
   try {
     response = await stream.finalMessage();
   } catch (err) {
-    if (idleTimedOut) {
-      throw new Error(`LLM stream idle timeout (${TEXT_STREAM_IDLE_TIMEOUT_MS / 1000} s)`, {
-        cause: err,
-      });
-    }
-    throw err;
+    const snapshot = stream.currentMessage ?? lastSnapshot;
+    // Bez snapshotu (chyba před message_start) žádná spotřeba nevznikla
+    if (!snapshot) throw err;
+    const textChars = snapshot.content.reduce(
+      (n, block) => n + (block.type === 'text' ? block.text.length : 0),
+      0,
+    );
+    throw new LlmStreamInterruptedError(
+      idleTimedOut
+        ? `stream bez události ${TEXT_STREAM_IDLE_TIMEOUT_MS / 1000} s`
+        : 'stream skončil chybou',
+      {
+        model: snapshot.model,
+        inputTokens: snapshot.usage.input_tokens,
+        // Počet výstupních tokenů přijde až v závěrečném message_delta – do té
+        // doby odhad z vygenerovaného textu, nejvýš limit volání.
+        outputTokens: Math.min(
+          params.maxTokens,
+          Math.max(snapshot.usage.output_tokens, Math.ceil(textChars / CHARS_PER_TOKEN)),
+        ),
+      },
+      err,
+    );
   } finally {
     clearTimeout(idleTimer);
   }

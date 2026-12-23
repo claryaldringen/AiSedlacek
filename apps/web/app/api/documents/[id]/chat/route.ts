@@ -23,7 +23,7 @@ import {
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-/** Odhad výstupních tokenů z textu přerušené odpovědi (stejně jako worker). */
+/** Odhad výstupních tokenů z textu přerušené odpovědi (stejně jako textová volání workeru). */
 const CHARS_PER_TOKEN = 3;
 
 interface ChatMessage {
@@ -315,9 +315,10 @@ ${glossaryText}`;
         // Částečná spotřeba, kterou se podařilo vyúčtovat – klient ji přičte k ceně
         let partialCharge: Record<string, unknown> = {};
         if (partial && !charged) {
-          const outputTokens = Math.max(
-            partial.usage.output_tokens,
-            Math.ceil(streamedChars / CHARS_PER_TOKEN),
+          // Nejvýš limit volání – víc model vygenerovat nemohl
+          const outputTokens = Math.min(
+            LLM_MAX_TOKENS.chat,
+            Math.max(partial.usage.output_tokens, Math.ceil(streamedChars / CHARS_PER_TOKEN)),
           );
           console.warn(
             `[Chat] Odpověď přerušena (${closed ? 'klient zavřel spojení' : 'chyba'}) – ` +
