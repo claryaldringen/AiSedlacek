@@ -98,15 +98,15 @@ User 1──N Collection 1──N Page 1──1 Document 1──N Translation
 PublicSlug (slug → collection | page)
 ```
 
-| Model | Poznámka |
-|-------|----------|
-| **Page** | `status`: pending, processing, done, error, blank, archived („smazaná" zpracovaná stránka). Klient smí nastavit jen pending/blank/archived. `hash` (SHA-256 obrázku), `thumbnailUrl`, `isPublic`, `slug`, `order` |
-| **Document** | unikátní je `pageId` (1:1 se stránkou), `hash` je jen index. `rawResponse` (u dávek výstup celé dávky – nevracet v API), `batchId`, tokeny, model, `chargedCredits` (skutečný odečet za aktuální výsledek; null = starší dokument, UI cenu odhadne) |
-| **Translation** | unikátní `[documentId, language]`, volitelně vlastní `context` a `glossaryJson` |
-| **DocumentVersion** | `version` auto-increment per dokument (retry na kolizi), `source`: ai_initial, ai_retranslate, ai_regenerate, manual_edit |
-| **ProcessingJob** | `type`: ocr, retranslate, generate-context, fix-contexts, translate-context; `jobData` (JSON) |
-| **TokenTransaction** | idempotence přes `@@unique([userId, referenceId])`; u spotřeby `model`, tokeny a `collectionId` – cena svazku = součet odečtů (+ odhad u dokumentů bez `chargedCredits`) |
-| **CreditHold** | `status`: active, settled, released. Volný kredit = zůstatek − aktivní rezervace. Osiřelé rezervace uvolňuje úklid přerušených jobů (`jobId`) a TTL (`expiresAt`) |
+| Model                | Poznámka                                                                                                                                                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Page**             | `status`: pending, processing, done, error, blank, archived („smazaná" zpracovaná stránka). Klient smí nastavit jen pending/blank/archived. `hash` (SHA-256 obrázku), `thumbnailUrl`, `isPublic`, `slug`, `order`                                   |
+| **Document**         | unikátní je `pageId` (1:1 se stránkou), `hash` je jen index. `rawResponse` (u dávek výstup celé dávky – nevracet v API), `batchId`, tokeny, model, `chargedCredits` (skutečný odečet za aktuální výsledek; null = starší dokument, UI cenu odhadne) |
+| **Translation**      | unikátní `[documentId, language]`, volitelně vlastní `context` a `glossaryJson`                                                                                                                                                                     |
+| **DocumentVersion**  | `version` auto-increment per dokument (retry na kolizi), `source`: ai_initial, ai_retranslate, ai_regenerate, manual_edit                                                                                                                           |
+| **ProcessingJob**    | `type`: ocr, retranslate, generate-context, fix-contexts, translate-context; `jobData` (JSON)                                                                                                                                                       |
+| **TokenTransaction** | idempotence přes `@@unique([userId, referenceId])`; u spotřeby `model`, tokeny a `collectionId` – cena svazku = součet odečtů (+ odhad u dokumentů bez `chargedCredits`)                                                                            |
+| **CreditHold**       | `status`: active, settled, released. Volný kredit = zůstatek − aktivní rezervace. Osiřelé rezervace uvolňuje úklid přerušených jobů (`jobId`) a TTL (`expiresAt`)                                                                                   |
 
 ---
 
@@ -116,14 +116,14 @@ Všechny routy v `apps/web/app/api/`. Autentizace přes session cookie; routy se
 přijímají i Bearer token z CLI. Vlastnictví se ověřuje v každé routě (`getOwnedCollection`
 v `lib/infrastructure/authz.ts`, u stránek/dokumentů přes `page.userId`).
 
-| Oblast | Routy |
-|--------|-------|
-| auth | `[...nextauth]`, `register`, `verify-email` (jen přesměruje starší odkazy na login), `send-verification`, `forgot-password`, `reset-password`, `cli/token` (starší CLI), `cli/code` + `cli/exchange` (`ais login` ≥ 0.3.0 – jednorázový kód s PKCE, token není v URL), `cli/me` |
-| pages | `GET/upload`, `upload-url` (CLI), `import-url`, `prefetch`, `discover-urls`, `detect-blank`, `search`, `[id]` (GET/PATCH/DELETE), `[id]/result` (agentní OCR), `process` (POST/GET), `process/status` (stav i zrušení jobu) |
-| documents | `[id]` (GET/PATCH – dokument se nikdy nemaže), `[id]/retranslate`, `[id]/reparse`, `[id]/versions`, `[id]/chat` (SSE) |
-| collections | `GET` (`?workspaceId=` povinné)/`POST`, `[id]`, `[id]/generate-context`, `[id]/fetch-context`, `[id]/translate-context`, `[id]/fix-document-contexts`, `[id]/extract-metadata` |
-| billing | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check` (Fio API, výpis sdílený 32 s) |
-| ostatní | `workspaces`, `workspaces/[id]`, `workspaces/[id]/items`, `workspaces/[id]/members/[userId]` (DELETE – odebrání člena / opuštění), `workspaces/[id]/invite-code` (POST – nový kód), `workspaces/join`, `user/locale`, `prompts`, `images/[...path]` (legacy URL) |
+| Oblast      | Routy                                                                                                                                                                                                                                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| auth        | `[...nextauth]`, `register`, `verify-email` (jen přesměruje starší odkazy na login), `send-verification`, `forgot-password`, `reset-password`, `cli/code` + `cli/exchange` (`ais login` – jednorázový kód s PKCE, token není v URL; CLI ≤ 0.2.0 se už nepřihlásí), `cli/token` (jen DELETE – `ais logout`), `cli/me` |
+| pages       | `GET/upload`, `upload-url` (CLI), `import-url`, `prefetch`, `discover-urls`, `detect-blank`, `search`, `[id]` (GET/PATCH/DELETE), `[id]/result` (agentní OCR), `process` (POST/GET), `process/status` (stav i zrušení jobu)                                                                                          |
+| documents   | `[id]` (GET/PATCH – dokument se nikdy nemaže), `[id]/retranslate`, `[id]/reparse`, `[id]/versions`, `[id]/chat` (SSE)                                                                                                                                                                                                |
+| collections | `GET` (`?workspaceId=` povinné)/`POST`, `[id]`, `[id]/generate-context`, `[id]/fetch-context`, `[id]/translate-context`, `[id]/fix-document-contexts`, `[id]/extract-metadata`                                                                                                                                       |
+| billing     | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check` (Fio API, výpis sdílený 32 s)                                                                                                                                                                                                                 |
+| ostatní     | `workspaces`, `workspaces/[id]`, `workspaces/[id]/items`, `workspaces/[id]/members/[userId]` (DELETE – odebrání člena / opuštění), `workspaces/[id]/invite-code` (POST – nový kód), `workspaces/join`, `user/locale`, `prompts`, `images/[...path]` (legacy URL)                                                     |
 
 Uploady servíruje v produkci přímo Caddy na `/uploads/*` (viz [docs/caddy-uploads.md](docs/caddy-uploads.md)).
 Server-side fetch uživatelských URL vždy přes `safeFetch` (`lib/infrastructure/safe-fetch.ts` – SSRF ochrana, spojení jen na

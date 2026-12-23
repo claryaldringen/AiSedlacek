@@ -12,9 +12,9 @@ function CliAuthContent(): React.ReactElement {
   const redirect = searchParams.get('redirect');
   // Jen http: na loopback s explicitním portem a cestou /callback (SEC-5).
   const redirectUrl = parseCliRedirect(redirect);
-  // CLI ≥ 0.3.0 posílá PKCE výzvu – na loopback pak jde jen jednorázový kód, token
-  // si CLI vyzvedne POSTem a v URL ani v historii prohlížeče nikdy není. Starší CLI
-  // (bez výzvy) dostane token postaru v URL, aby dál fungovalo.
+  // CLI posílá PKCE výzvu – na loopback jde jen jednorázový kód, token si CLI
+  // vyzvedne POSTem a v URL ani v historii prohlížeče nikdy není. Starší CLI
+  // (≤ 0.2.0, bez výzvy) se už nepřihlásí – stránka ho vyzve k aktualizaci.
   const pkce = parseCodeChallenge(
     searchParams.get('code_challenge'),
     searchParams.get('code_challenge_method'),
@@ -23,28 +23,19 @@ function CliAuthContent(): React.ReactElement {
 
   async function handleAuthorize(): Promise<void> {
     // Kód/token se vydává až po validaci – na neověřenou adresu se nikdy nepřesměruje.
-    if (!state || !redirectUrl || pkce.kind === 'invalid') return;
+    if (!state || !redirectUrl || pkce.kind !== 'pkce') return;
     setStatus('loading');
     try {
-      let target: string;
-      if (pkce.kind === 'pkce') {
-        const res = await fetch('/api/auth/cli/code', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ codeChallenge: pkce.challenge }),
-        });
-        if (!res.ok) throw new Error('Code creation failed');
-        const { code } = (await res.json()) as { code: string };
-        target = buildCliCallbackUrl(redirectUrl, { code }, state);
-      } else {
-        const res = await fetch('/api/auth/cli/token', { method: 'POST' });
-        if (!res.ok) throw new Error('Token creation failed');
-        const { token } = (await res.json()) as { token: string };
-        target = buildCliCallbackUrl(redirectUrl, { token }, state);
-      }
-      // U nového CLI je v adrese callbacku (a tedy i v historii prohlížeče) jen
-      // jednorázový, krátce platný kód, bez PKCE ověřovače z CLI nepoužitelný.
-      window.location.href = target;
+      const res = await fetch('/api/auth/cli/code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ codeChallenge: pkce.challenge }),
+      });
+      if (!res.ok) throw new Error('Code creation failed');
+      const { code } = (await res.json()) as { code: string };
+      // V adrese callbacku (a tedy i v historii prohlížeče) je jen jednorázový,
+      // krátce platný kód, bez PKCE ověřovače z CLI nepoužitelný.
+      window.location.href = buildCliCallbackUrl(redirectUrl, code, state);
       setStatus('done');
     } catch {
       setStatus('error');
@@ -57,6 +48,19 @@ function CliAuthContent(): React.ReactElement {
 
   if (!redirectUrl) {
     return <div className="p-8 text-center text-red-600">{t('invalidRedirect')}</div>;
+  }
+
+  if (pkce.kind === 'outdated') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50">
+        <div className="mx-4 w-full max-w-md rounded-lg bg-white p-8 shadow-md">
+          <h1 className="mb-4 text-xl font-bold">{t('outdatedTitle')}</h1>
+          <p className="text-gray-700" role="alert">
+            {t.rich('outdatedCli', { code: (chunks) => <code>{chunks}</code> })}
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -73,12 +77,6 @@ function CliAuthContent(): React.ReactElement {
             code: (chunks) => <code>{chunks}</code>,
           })}
         </p>
-
-        {pkce.kind === 'legacy' && (
-          <p className="mb-4 rounded bg-amber-50 p-2 text-sm text-amber-800">
-            {t.rich('legacyCli', { code: (chunks) => <code>{chunks}</code> })}
-          </p>
-        )}
 
         {status === 'error' && (
           <p className="mb-4 text-red-600" role="alert">
