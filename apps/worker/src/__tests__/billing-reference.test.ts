@@ -32,6 +32,7 @@ import { handleTranslateContext } from '../handlers/translate-context';
 import { handleGenerateContext } from '../handlers/generate-context';
 import { billing, charges, resetBillingMock } from './billing-mock';
 import { COLLECTION_CONTEXT_CHANGED_MESSAGE } from '../lib/collection-context';
+import { LLM_MAX_TOKENS } from '@ai-sedlacek/shared';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -207,7 +208,7 @@ describe('kontext svazku se nepřepíše neúplným výstupem modelu', () => {
 
     expect(mocks.prisma.collection.updateMany).not.toHaveBeenCalled();
     expect(billing.settleCreditHold).toHaveBeenCalledTimes(1);
-    expect(mocks.createMessage.mock.calls[0]![0].maxTokens).toBe(16_000);
+    expect(mocks.createMessage.mock.calls[0]![0].maxTokens).toBe(LLM_MAX_TOKENS.generateContext);
   });
 
   it('generate-context s prázdným výstupem nechá kontext beze změny', async () => {

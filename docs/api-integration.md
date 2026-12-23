@@ -8,14 +8,14 @@ Zpět na hlavní dokumentaci: [CLAUDE.md](../CLAUDE.md)
 
 ### Kde to je
 
-| Co | Soubor |
-|---|---|
-| Volání Claude pro OCR (jedna stránka i dávka), rezervace `max_tokens`, serverový fallback | `packages/ocr/src/process.ts` |
-| Příprava obrázku pro API (limity, převod na JPEG) | `packages/ocr/src/prepare-image.ts` |
-| Parsování výstupu (JSON / JSONL, detekce formátu obrázku) | `packages/ocr/src/parse.ts` |
-| Lokální režim bez placeného API (`LLM_PROVIDER=claude-cli`, jen vývoj) | `packages/ocr/src/process-cli.ts` |
-| Modely | `packages/shared/src/models.ts` |
-| Orchestrace OCR jobu (dávky, kredit, ukládání) | `apps/worker/src/handlers/process-pages.ts` |
+| Co                                                                                        | Soubor                                      |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Volání Claude pro OCR (jedna stránka i dávka), rezervace `max_tokens`, serverový fallback | `packages/ocr/src/process.ts`               |
+| Příprava obrázku pro API (limity, převod na JPEG)                                         | `packages/ocr/src/prepare-image.ts`         |
+| Parsování výstupu (JSON / JSONL, detekce formátu obrázku)                                 | `packages/ocr/src/parse.ts`                 |
+| Lokální režim bez placeného API (`LLM_PROVIDER=claude-cli`, jen vývoj)                    | `packages/ocr/src/process-cli.ts`           |
+| Modely                                                                                    | `packages/shared/src/models.ts`             |
+| Orchestrace OCR jobu (dávky, kredit, ukládání)                                            | `apps/worker/src/handlers/process-pages.ts` |
 
 OCR běží **jen ve workeru** – web zakládá `ProcessingJob` (`POST /api/pages/process`)
 a worker ho zpracuje. Web sám Claude volá jen pro chat a kontexty (viz níže).
@@ -64,16 +64,17 @@ process-pages.ts (worker)
 
 ## Claude – textové úlohy
 
-Model `TEXT_MODEL` z `packages/shared/src/models.ts` (aktuálně Sonnet 4.6). Limity výstupu
+Model `TEXT_MODEL` z `packages/shared/src/models.ts` (aktuálně Sonnet 5.6 s `effort: medium`, bez `temperature`;
+thinking je vždy zapnutý a počítá se do výstupu). Limity výstupu
 jsou na jednom místě v `packages/shared/src/llm-limits.ts` (`LLM_MAX_TOKENS`) – podle nich
 se počítá i rezervace kreditu.
 
-| Úloha | Kde běží | Soubor |
-|---|---|---|
-| Retranslace po editaci transkripce | worker (job `retranslate`) | `apps/worker/src/handlers/retranslate.ts` |
-| Kontext svazku, oprava kontextů stránek, překlad kontextu | worker | `apps/worker/src/handlers/generate-context.ts`, `fix-contexts.ts`, `translate-context.ts` |
-| Chat nad dokumentem (SSE) | web | `apps/web/app/api/documents/[id]/chat/route.ts` |
-| Kontext svazku z URL / textu, metadata svazku | web | `apps/web/app/api/collections/[id]/fetch-context/route.ts`, `extract-metadata/route.ts` |
+| Úloha                                                     | Kde běží                   | Soubor                                                                                    |
+| --------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
+| Retranslace po editaci transkripce                        | worker (job `retranslate`) | `apps/worker/src/handlers/retranslate.ts`                                                 |
+| Kontext svazku, oprava kontextů stránek, překlad kontextu | worker                     | `apps/worker/src/handlers/generate-context.ts`, `fix-contexts.ts`, `translate-context.ts` |
+| Chat nad dokumentem (SSE)                                 | web                        | `apps/web/app/api/documents/[id]/chat/route.ts`                                           |
+| Kontext svazku z URL / textu, metadata svazku             | web                        | `apps/web/app/api/collections/[id]/fetch-context/route.ts`, `extract-metadata/route.ts`   |
 
 ### Retranslace
 
@@ -116,12 +117,14 @@ Binarizace, zaostření ani jiné úpravy obrazu před OCR se nedělají – mod
 ### Transkribus API
 
 Autentizace:
+
 ```
 POST https://account.readcoop.eu/auth/realms/readcoop/protocol/openid-connect/token
 grant_type=password&username={email}&password={heslo}&client_id=processing-api-client
 ```
 
 Zpracování:
+
 ```
 POST https://transkribus.eu/processing/v1/processes
 Authorization: Bearer {token}
@@ -129,6 +132,7 @@ Authorization: Bearer {token}
 ```
 
 Doporučené modely:
+
 - **Stará čeština:** "Old Czech Handwriting (without spaces)" – bastarda, 14.–15. stol.
 - **Historická němčina:** Text Titan I nebo specializované frakturové modely
 - **Latina:** modely z CATMuS Medieval kolekce
@@ -138,10 +142,12 @@ Doporučené modely:
 ```typescript
 const worker = await createWorker('deu_frak+ces+lat', 1);
 await worker.setParameters({
-  tessedit_pageseg_mode: '3',     // Plně automatická segmentace
+  tessedit_pageseg_mode: '3', // Plně automatická segmentace
   preserve_interword_spaces: '1',
 });
-const { data: { text, confidence } } = await worker.recognize(imageBuffer);
+const {
+  data: { text, confidence },
+} = await worker.recognize(imageBuffer);
 ```
 
 Nápad: Tesseract.js poběží v prohlížeči jako Web Worker, výsledek se pošle na
@@ -150,6 +156,7 @@ server přes API. Modely (~30 MB) se cacheují v IndexedDB.
 ### Ollama (dev mode)
 
 Plánované modely:
+
 - `llama3.2-vision:11b` – vision úlohy (OCR)
 - `qwen2.5:14b` – textové úlohy (překlad)
 

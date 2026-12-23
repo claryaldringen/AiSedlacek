@@ -160,6 +160,11 @@ Ruční kroky a změny chování při nasazení této verze:
 - Minimální délka nového hesla je 8 znaků (stávající hesla platí dál).
 - **`RESEND_API_KEY` je v produkci povinný** – bez něj odeslání e-mailu skončí chybou
   (dřív se odkazy tiše vypisovaly do logu).
+- **Textový model je Sonnet 5.6** (dřív 4.6): sazba $2 / $10 za 1M tokenů místo $3 / $15, ale
+  stejný text má asi o 30 % víc tokenů a model vždy „uvažuje“ (účtuje se jako výstup). Limity
+  výstupu a tím i rezervace kreditu jsou zhruba dvojnásobné. Po nasazení zkontrolovat kvalitu
+  retranslace a kontextů a skutečnou cenu v `TokenTransaction`; návrat = `TEXT_MODEL` v
+  `packages/shared/src/models.ts` (Sonnet 4.6 přijme i volání bez `temperature`).
 - **CLI ≤ 0.2.0 se už nepřihlásí** (`ais login` skončí výzvou k aktualizaci na stránce
   `/auth/cli`); `POST /api/auth/cli/token` je odstraněný, `DELETE` (`ais logout`) zůstává.
 - Odebrané routy: `/api/auth/check-verification`, `/api/pages/process/cancel`,

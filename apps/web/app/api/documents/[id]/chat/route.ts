@@ -16,6 +16,7 @@ import {
   LLM_MAX_TOKENS,
   MAX_IMAGE_INPUT_TOKENS,
   TEXT_MODEL,
+  TEXT_EFFORT,
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
@@ -270,7 +271,7 @@ ${glossaryText}`;
           model: TEXT_MODEL,
           // Stejný limit, se kterým počítá rezervace (LLM_MAX_TOKENS.chat)
           max_tokens: LLM_MAX_TOKENS.chat,
-          temperature: 0.7,
+          output_config: { effort: TEXT_EFFORT },
           system: SYSTEM_PROMPT,
           messages: claudeMessages,
         });

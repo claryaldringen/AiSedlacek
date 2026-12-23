@@ -10,6 +10,7 @@ import { writeFile, unlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { randomUUID } from 'crypto';
+import { TEXT_EFFORT } from '@ai-sedlacek/shared';
 import { getAnthropicClient } from './anthropic';
 
 export interface LlmResponse {
@@ -33,7 +34,6 @@ export async function createMessage(params: {
   maxTokens: number;
   system?: string;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
-  temperature?: number;
 }): Promise<LlmResponse> {
   if (isCliMode()) {
     return createMessageCli(params);
@@ -46,18 +46,23 @@ async function createMessageApi(params: {
   maxTokens: number;
   system?: string;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
-  temperature?: number;
 }): Promise<LlmResponse> {
   const client = getAnthropicClient();
-  const response = await client.messages.create({
-    model: params.model,
-    max_tokens: params.maxTokens,
-    ...(params.system ? { system: params.system } : {}),
-    ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
-    messages: params.messages,
-  });
+  // Stream + finalMessage: limity výstupu jsou až 32 000 tokenů a nestreamovaný
+  // požadavek takové délky SDK odmítá (hrozí timeout spojení). Bez `temperature`
+  // – Sonnet 5.6 ji odmítá; hloubku uvažování řídí `effort`.
+  const response = await client.messages
+    .stream({
+      model: params.model,
+      max_tokens: params.maxTokens,
+      output_config: { effort: TEXT_EFFORT },
+      ...(params.system ? { system: params.system } : {}),
+      messages: params.messages,
+    })
+    .finalMessage();
 
   return {
+    // Odpověď může začínat bloky `thinking` – text jen z bloků typu `text`
     text: response.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join(''),
     model: response.model,
     inputTokens: response.usage.input_tokens,

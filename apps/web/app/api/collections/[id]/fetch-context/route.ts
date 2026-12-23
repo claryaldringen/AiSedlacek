@@ -11,6 +11,7 @@ import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
+  TEXT_EFFORT,
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
@@ -182,6 +183,7 @@ ${newContent}`;
             // Sloučení dlouhého kontextu s textem z URL se do 4096 tokenů nevešlo
             // a useknutý výsledek přepsal původní kontext.
             max_tokens: LLM_MAX_TOKENS.fetchContext,
+            output_config: { effort: TEXT_EFFORT },
             messages: [{ role: 'user', content: prompt }],
           }),
         (r) => [
@@ -288,6 +290,7 @@ ${context}`;
         client.messages.create({
           model: TEXT_MODEL,
           max_tokens: LLM_MAX_TOKENS.contextMetadata,
+          output_config: { effort: TEXT_EFFORT },
           messages: [{ role: 'user', content: prompt }],
         }),
       (r) => [
@@ -302,7 +305,10 @@ ${context}`;
       ],
     );
 
-    const text = metaResponse.content[0]?.type === 'text' ? metaResponse.content[0].text : '';
+    // Odpověď může začínat bloky `thinking` – text jen z bloků typu `text`
+    const text = metaResponse.content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join('');
     if (!text) return;
 
     // Strip optional ```json code fences before parsing (LLM sometimes adds them).

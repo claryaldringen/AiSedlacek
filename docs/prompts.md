@@ -9,19 +9,19 @@ Přehled LLM promptů používaných v pipeline. Zpět na hlavní dokumentaci: [
 
 ## Kde prompty jsou
 
-| Prompt | Soubor | Použití |
-|---|---|---|
-| `SYSTEM_PROMPT` | `packages/ocr/src/process.ts` | OCR + překlad + kontext + glosář (režim `transcribe+translate`) |
-| `TRANSLATE_ONLY_SYSTEM_PROMPT` | `packages/shared/src/prompts.ts` | Režim `translate` – čitelný text (např. tištěná edice), bez paleografického přepisu |
-| `BATCH_OCR_INSTRUCTION` | `packages/shared/src/prompts.ts` | Připojuje se k systémovému promptu u dávek – výstup JSONL s `imageIndex` |
-| uživatelský prompt OCR | `apps/worker/src/handlers/process-pages.ts` | Pokyn k přepisu + jazyk překladu; u svazku s kontextem se před něj vkládá kontext svazku |
-| `previousContextPrefix()` | `packages/ocr/src/process.ts` | Uvození kontextu z předchozích stránek svazku |
-| retranslace | `apps/worker/src/handlers/retranslate.ts` | Inkrementální a plný překlad (česká a anglická varianta promptu) |
-| kontexty svazku | `apps/worker/src/handlers/generate-context.ts`, `fix-contexts.ts`, `translate-context.ts` | Generování, oprava kontextů stránek, překlad kontextu |
-| chat, kontext z URL, metadata | `apps/web/app/api/documents/[id]/chat/route.ts`, `apps/web/app/api/collections/[id]/fetch-context/route.ts`, `extract-metadata/route.ts` | Textové úlohy volané z webu |
+| Prompt                         | Soubor                                                                                                                                   | Použití                                                                                  |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `SYSTEM_PROMPT`                | `packages/ocr/src/process.ts`                                                                                                            | OCR + překlad + kontext + glosář (režim `transcribe+translate`)                          |
+| `TRANSLATE_ONLY_SYSTEM_PROMPT` | `packages/shared/src/prompts.ts`                                                                                                         | Režim `translate` – čitelný text (např. tištěná edice), bez paleografického přepisu      |
+| `BATCH_OCR_INSTRUCTION`        | `packages/shared/src/prompts.ts`                                                                                                         | Připojuje se k systémovému promptu u dávek – výstup JSONL s `imageIndex`                 |
+| uživatelský prompt OCR         | `apps/worker/src/handlers/process-pages.ts`                                                                                              | Pokyn k přepisu + jazyk překladu; u svazku s kontextem se před něj vkládá kontext svazku |
+| `previousContextPrefix()`      | `packages/ocr/src/process.ts`                                                                                                            | Uvození kontextu z předchozích stránek svazku                                            |
+| retranslace                    | `apps/worker/src/handlers/retranslate.ts`                                                                                                | Inkrementální a plný překlad (česká a anglická varianta promptu)                         |
+| kontexty svazku                | `apps/worker/src/handlers/generate-context.ts`, `fix-contexts.ts`, `translate-context.ts`                                                | Generování, oprava kontextů stránek, překlad kontextu                                    |
+| chat, kontext z URL, metadata  | `apps/web/app/api/documents/[id]/chat/route.ts`, `apps/web/app/api/collections/[id]/fetch-context/route.ts`, `extract-metadata/route.ts` | Textové úlohy volané z webu                                                              |
 
 Modely: OCR používá `OCR_MODEL`, textové úlohy `TEXT_MODEL` – obojí v
-`packages/shared/src/models.ts` (aktuálně Opus 5.5 s `effort: medium` a Sonnet 4.6).
+`packages/shared/src/models.ts` (aktuálně Opus 5.5 a Sonnet 5.6, oba s `effort: medium`).
 
 ## OCR – hlavní pipeline
 
@@ -84,7 +84,7 @@ není implementován (viz [ocr-engines.md](ocr-engines.md)).
 ### Klasifikace dokumentu
 
 ```typescript
-CLASSIFY_LAYOUT_PROMPT
+CLASSIFY_LAYOUT_PROMPT;
 ```
 
 Analyzuje obrázek a vrací JSON s tier, scriptType, layoutComplexity, detectedFeatures.
@@ -93,7 +93,7 @@ Pro automatický výběr OCR strategie (tier1 vs tier2).
 ### Multimodální konsolidace OCR
 
 ```typescript
-buildConsolidationPrompt(ocrSection, targetLanguage, engineCount, engineNames)
+buildConsolidationPrompt(ocrSection, targetLanguage, engineCount, engineNames);
 ```
 
 Konsolidační krok je **multimodální** – Claude dostává obrázek + všechny OCR výstupy.
@@ -102,7 +102,7 @@ Výstup: konsolidovaný text + doslovný překlad + poznámky.
 ### Učesaný překlad
 
 ```typescript
-buildPolishPrompt(targetLanguage)
+buildPolishPrompt(targetLanguage);
 ```
 
 Přepisuje doslovný překlad do plynulé moderní verze.

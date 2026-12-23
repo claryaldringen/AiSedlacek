@@ -27,7 +27,8 @@ Jazyky překladu: `cs`, `en`, `de`, `fr`, `la` (`TRANSLATION_LANGUAGES` v `packa
   rozpracovanou dávku a zbytek jobu vrátí do fronty (`apps/worker/src/lib/shutdown.ts`, PM2 `kill_timeout` 300 s)
 - **Databáze:** PostgreSQL 16 + Prisma 6 (jediné schéma `packages/db/prisma/schema.prisma`)
 - **LLM:** Claude API – modely v `packages/shared/src/models.ts` (`OCR_MODEL` = Opus 5.5 s `effort: medium` a serverovým fallbackem při odmítnutí,
-  `TEXT_MODEL` = Sonnet 4.6 pro retranslaci, chat, kontexty, metadata)
+  `TEXT_MODEL` = Sonnet 5.6 s `effort: medium` pro retranslaci, chat, kontexty, metadata – thinking je vždy zapnutý,
+  počítá se do `max_tokens`; limity v `packages/shared/src/llm-limits.ts`)
 - **Obrázky:** Sharp (validace formátu z obsahu, náhledy, příprava pro API), soubory na lokálním disku (`UPLOAD_DIR`)
 - **Billing:** append-only ledger `TokenTransaction`, Stripe Checkout + webhook, Fio (převod s VS, česká QR Platba se kreslí v prohlížeči – `apps/web/lib/bank-transfer.ts`). Ceník v `packages/shared/src/pricing.ts` – účtuje se skutečný náklad API podle modelu (vstup/výstup zvlášť) × marže; UI počítá stejnou funkcí. Zůstatek nikdy nejde do minusu: před každým voláním LLM se atomicky rezervuje maximální cena (`CreditHold`), po volání se odečte skutečná spotřeba a zbytek se vrátí
 - **E-maily:** Resend (bez `RESEND_API_KEY` jen konzolový výpis při vývoji – v produkci odeslání e-mailu selže)
@@ -251,11 +252,10 @@ Známé výjimky (zatím neodstraněné):
 
 ## Plánovaný vývoj
 
-- **Upgrade textového modelu** – OCR už běží na Opus 5.5; `TEXT_MODEL` (Sonnet 4.6) je u Anthropicu
-  vedený jako legacy. Novější Sonnet odmítá `temperature`, odpověď začíná bloky `thinking` a potřebuje
-  rezervu `max_tokens` – před změnou upravit volání a doplnit řádek ceníku. Dále structured outputs,
-  Batch API a prompt caching (ceník zatím nezná cache tokeny). Předpoklad: zlatý vzorek stránek
-  pro měření kvality.
+- **Modely** – textové úlohy běží na Sonnet 5.6 (přepnuto 2026-12 bez měření kvality – po nasazení
+  porovnat překlady a skutečnou cenu). OCR je na Opus 5.5; aktuální je Opus 5.6 za stejnou cenu. Dále
+  structured outputs, Batch API a prompt caching (ceník zatím nezná cache tokeny). Předpoklad pro
+  další změny: zlatý vzorek stránek pro měření kvality.
 - **Ensemble OCR / Transkribus / Kraken** – zatím neimplementováno, viz [docs/ocr-engines.md](docs/ocr-engines.md).
 - **Export** – PDF/DOCX s paralelním zobrazením originálu a překladu.
 

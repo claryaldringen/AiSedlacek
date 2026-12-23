@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { LLM_MAX_TOKENS, TEXT_MODEL, reservationCredits } from '@ai-sedlacek/shared';
+import { LLM_MAX_TOKENS, TEXT_EFFORT, TEXT_MODEL, reservationCredits } from '@ai-sedlacek/shared';
 
 // Účtování POST /api/collections/[id]/extract-metadata (BIL-1/BIL-11): rezervace
 // před voláním modelu, vyúčtování skutečné spotřeby s modelem z odpovědi
@@ -118,6 +118,30 @@ describe('POST /api/collections/[id]/extract-metadata – účtování', () => {
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({ max_tokens: LLM_MAX_TOKENS.contextMetadata }),
     );
+  });
+
+  it('volá bez temperature s explicitním effort a čte text i za blokem thinking', async () => {
+    // Sonnet 5.6: thinking je vždy zapnutý, odpověď jím může začínat
+    mockCreate.mockResolvedValue({
+      model: 'claude-sonnet-5-6',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: '', signature: 'sig' },
+        { type: 'text', text: '{"title": "Kronika"}' },
+      ],
+      usage: { input_tokens: 700, output_tokens: 190 },
+    });
+
+    const res = await POST(request(), ctx);
+
+    expect(res.status).toBe(200);
+    const params = mockCreate.mock.calls[0]![0];
+    expect(params).not.toHaveProperty('temperature');
+    expect(params.output_config).toEqual({ effort: TEXT_EFFORT });
+    expect(mockCollectionUpdate).toHaveBeenCalledWith({
+      where: { id: 'col-1' },
+      data: expect.objectContaining({ title: 'Kronika' }),
+    });
   });
 
   it('vyúčtuje skutečnou spotřebu s modelem z odpovědi a svazkem', async () => {

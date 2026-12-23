@@ -136,7 +136,6 @@ Return ONLY the updated translation in markdown, nothing else.`;
     {
       model: TEXT_MODEL,
       maxTokens: LLM_MAX_TOKENS.retranslate,
-      temperature: 0.3,
       messages: [{ role: 'user', content: prompt }],
     },
   );

@@ -20,6 +20,7 @@ vi.mock('../lib/llm', () => ({ createMessage: mocks.createMessage, isCliMode: ()
 
 import { handleRetranslate, TRANSLATION_CHANGED_MESSAGE } from '../handlers/retranslate';
 import { billing, charges, refuseReservations, resetBillingMock } from './billing-mock';
+import { LLM_MAX_TOKENS } from '@ai-sedlacek/shared';
 
 const JOB = { documentId: 'doc-1', language: 'cs', userId: 'user-1' };
 
@@ -212,7 +213,7 @@ describe('retranslate – rezervace kreditu (BIL-1)', () => {
     const reserveOrder = billing.reserveCredits.mock.invocationCallOrder[0]!;
     const callOrder = mocks.createMessage.mock.invocationCallOrder[0]!;
     expect(reserveOrder).toBeLessThan(callOrder);
-    expect(mocks.createMessage.mock.calls[0]![0].maxTokens).toBe(8192);
+    expect(mocks.createMessage.mock.calls[0]![0].maxTokens).toBe(LLM_MAX_TOKENS.retranslate);
   });
 
   it('bez volného kreditu model nezavolá a překlad nechá beze změny', async () => {

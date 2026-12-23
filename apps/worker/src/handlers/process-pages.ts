@@ -1336,7 +1336,6 @@ Return ONLY the JSON object, no markdown fences, no extra text.`;
     {
       model: TEXT_MODEL,
       maxTokens: LLM_MAX_TOKENS.translateDocument,
-      temperature: 0.3,
       messages: [{ role: 'user', content: prompt }],
     },
   );
