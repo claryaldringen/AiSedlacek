@@ -33,11 +33,18 @@ export function oauthCredentials(
 ): OAuthCredentials | null {
   // Vedle našich názvů i ty, které si Auth.js doplňuje sám (AUTH_GOOGLE_ID…) –
   // instalace nastavená jen přes ně by jinak o přihlášení potichu přišla.
+  // Bere se vždy celá dvojice: id z jedné a secret z druhé k sobě nepatří.
   const prefix = ENV_PREFIX[provider];
-  const clientId = (env[`${prefix}_CLIENT_ID`]?.trim() || env[`AUTH_${prefix}_ID`]?.trim()) ?? '';
-  const clientSecret =
-    (env[`${prefix}_CLIENT_SECRET`]?.trim() || env[`AUTH_${prefix}_SECRET`]?.trim()) ?? '';
-  return clientId && clientSecret ? { clientId, clientSecret } : null;
+  const pairs: Array<[string, string]> = [
+    [`${prefix}_CLIENT_ID`, `${prefix}_CLIENT_SECRET`],
+    [`AUTH_${prefix}_ID`, `AUTH_${prefix}_SECRET`],
+  ];
+  for (const [idName, secretName] of pairs) {
+    const clientId = env[idName]?.trim();
+    const clientSecret = env[secretName]?.trim();
+    if (clientId && clientSecret) return { clientId, clientSecret };
+  }
+  return null;
 }
 
 /** Poskytovatelé, kteří mají oba klíče – jen ti se registrují a nabízejí v UI. */
@@ -45,17 +52,20 @@ export function enabledOAuthProviders(env: Env = process.env): OAuthProviderId[]
   return OAUTH_PROVIDER_IDS.filter((provider) => oauthCredentials(provider, env) !== null);
 }
 
+/** Poskytovatel přihlášení heslem – registruje se vždy. */
+const CREDENTIALS_PROVIDER_ID = 'credentials';
+
 /**
- * Míří cesta na přihlášení nebo callback poskytovatele, který není zapnutý?
- * Routa na takový požadavek odpoví 404 dřív, než ho dostane Auth.js – ten by
- * každý dotaz robota (`/api/auth/signin/github`) zapsal do logu jako chybu.
+ * Míří cesta na přihlášení nebo callback poskytovatele, kterého tahle
+ * instalace nemá? Routa na takový požadavek odpoví 404 dřív, než ho dostane
+ * Auth.js – ten by každý dotaz robota (`/api/auth/signin/github`,
+ * `/signin/facebook`) zapsal do logu jako chybu. Porovnává se přesně jako
+ * v Auth.js (velikost písmen rozhoduje).
  */
 export function isDisabledOAuthPath(pathname: string, env: Env = process.env): boolean {
   const match = /\/api\/auth\/(?:signin|callback)\/([^/]+)\/?$/.exec(pathname);
   if (!match) return false;
-  const provider = match[1]!.toLowerCase();
-  return (
-    (OAUTH_PROVIDER_IDS as readonly string[]).includes(provider) &&
-    oauthCredentials(provider as OAuthProviderId, env) === null
-  );
+  const provider = match[1]!;
+  if (provider === CREDENTIALS_PROVIDER_ID) return false;
+  return !(enabledOAuthProviders(env) as string[]).includes(provider);
 }

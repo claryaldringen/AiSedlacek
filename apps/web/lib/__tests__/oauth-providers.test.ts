@@ -51,16 +51,31 @@ describe('oauthCredentials / enabledOAuthProviders', () => {
       oauthCredentials('google', { ...GOOGLE, AUTH_GOOGLE_ID: 'a-id', AUTH_GOOGLE_SECRET: 'a-s' }),
     ).toEqual({ clientId: 'g-id', clientSecret: 'g-secret' });
     expect(oauthCredentials('github', { AUTH_GITHUB_ID: 'a-id' })).toBeNull();
+    // Neúplná dvojice se s druhou nemíchá.
+    expect(
+      oauthCredentials('google', {
+        GOOGLE_CLIENT_ID: 'stare-id',
+        AUTH_GOOGLE_ID: 'a-id',
+        AUTH_GOOGLE_SECRET: 'a-s',
+      }),
+    ).toEqual({ clientId: 'a-id', clientSecret: 'a-s' });
+    expect(
+      oauthCredentials('google', { GOOGLE_CLIENT_ID: 'g-id', AUTH_GOOGLE_SECRET: 'a-s' }),
+    ).toBeNull();
   });
 });
 
 describe('isDisabledOAuthPath', () => {
-  it.each(['/api/auth/signin/github', '/api/auth/callback/github', '/api/auth/signin/GitHub/'])(
-    'vypnutý poskytovatel: %s',
-    (path) => {
-      expect(isDisabledOAuthPath(path, GOOGLE)).toBe(true);
-    },
-  );
+  it.each([
+    '/api/auth/signin/github',
+    '/api/auth/callback/github',
+    '/api/auth/signin/GitHub/',
+    '/api/auth/signin/Google',
+    '/api/auth/signin/neznamy',
+    '/api/auth/callback/facebook',
+  ])('poskytovatel, kterého instalace nemá: %s', (path) => {
+    expect(isDisabledOAuthPath(path, GOOGLE)).toBe(true);
+  });
 
   it.each([
     '/api/auth/signin/google',
@@ -70,7 +85,6 @@ describe('isDisabledOAuthPath', () => {
     '/api/auth/session',
     '/api/auth/providers',
     '/api/auth/csrf',
-    '/api/auth/signin/neznamy',
   ])('ostatní cesty jdou do Auth.js: %s', (path) => {
     expect(isDisabledOAuthPath(path, GOOGLE)).toBe(false);
   });
