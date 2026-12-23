@@ -87,7 +87,8 @@ stránky po dávkách (`processWithClaudeBatch`).
 ```
 
 U dávky `BATCH_OCR_INSTRUCTION` mění výstup na JSONL – jeden objekt na řádek, navíc pole
-`imageIndex` (od 0, v pořadí obrázků).
+`imageIndex` (od 0, v pořadí obrázků). Vývojový režim `LLM_PROVIDER=claude-cli` posílá obrázky po
+jednom s JSON schématem jednoho objektu, proto dodatek pro dávky nedostává ani u „dávky“.
 
 **Uživatelský prompt** (`buildOcrUserPrompt`) se skládá podle jazyka překladu (`TRANSLATION_LANGUAGES`
 v `packages/shared`): česky „Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš
