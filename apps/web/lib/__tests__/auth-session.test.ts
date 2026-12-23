@@ -8,6 +8,7 @@ const mockUserFindUnique = vi.fn();
 const mockUserUpdate = vi.fn();
 const mockApiTokenDeleteMany = vi.fn();
 const mockCliCodeDeleteMany = vi.fn();
+const mockQueryRaw = vi.fn();
 const mockVerificationDeleteMany = vi.fn();
 const mockResetDeleteMany = vi.fn();
 vi.mock('@/lib/infrastructure/db', () => ({
@@ -22,7 +23,8 @@ vi.mock('@/lib/infrastructure/db', () => ({
       deleteMany: (...args: unknown[]) => mockVerificationDeleteMany(...args),
     },
     passwordResetToken: { deleteMany: (...args: unknown[]) => mockResetDeleteMany(...args) },
-    $transaction: (ops: unknown[]) => Promise.all(ops),
+    $transaction: (arg: unknown[] | ((tx: unknown) => unknown)) =>
+      typeof arg === 'function' ? arg({ $queryRaw: mockQueryRaw }) : Promise.all(arg),
   },
 }));
 vi.mock('bcryptjs', () => ({ default: { compare: vi.fn(), hashSync: () => 'dummy-hash' } }));
@@ -157,36 +159,42 @@ describe('events.linkAccount – OAuth propojený s neověřeným účtem', () =
   });
 });
 
-describe('requireFreshUserId – vydávání API tokenů ze session', () => {
-  async function load(session: unknown): Promise<() => Promise<string>> {
+describe('withFreshUser – vydávání API tokenů ze session', () => {
+  async function run(session: unknown, row: unknown): Promise<string> {
     const mod = (await import('@/lib/auth')) as unknown as {
       auth: ReturnType<typeof vi.fn>;
-      requireFreshUserId: () => Promise<string>;
+      withFreshUser: (fn: (tx: unknown, userId: string) => Promise<string>) => Promise<string>;
     };
     mod.auth.mockResolvedValue(session);
-    return mod.requireFreshUserId;
+    mockQueryRaw.mockResolvedValue(row ? [row] : []);
+    return mod.withFreshUser(async (_tx, userId) => {
+      issued();
+      return userId;
+    });
   }
+  const issued = vi.fn();
 
-  it('platná session projde', async () => {
-    const requireFreshUserId = await load({ user: { id: 'u1' }, authAt: 2000 });
-    mockUserFindUnique.mockResolvedValue({ passwordChangedAt: new Date(1000) });
+  it('platná session projde a řádek uživatele se zamkne', async () => {
+    await expect(
+      run({ user: { id: 'u1' }, authAt: 2000 }, { passwordChangedAt: new Date(1000) }),
+    ).resolves.toBe('u1');
 
-    await expect(requireFreshUserId()).resolves.toBe('u1');
+    expect(issued).toHaveBeenCalledTimes(1);
+    expect((mockQueryRaw.mock.calls[0]![0] as string[]).join('?')).toContain('FOR UPDATE');
   });
 
-  it('session starší než změna hesla neprojde, i když ji jwt cache ještě drží', async () => {
-    const requireFreshUserId = await load({ user: { id: 'u1' }, authAt: 1000 });
-    mockUserFindUnique.mockResolvedValue({ passwordChangedAt: new Date(2000) });
+  it('session starší než změna hesla nic nevydá, i když ji jwt cache ještě drží', async () => {
+    await expect(
+      run({ user: { id: 'u1' }, authAt: 1000 }, { passwordChangedAt: new Date(2000) }),
+    ).rejects.toThrow('UNAUTHORIZED');
 
-    await expect(requireFreshUserId()).rejects.toThrow('UNAUTHORIZED');
+    expect(issued).not.toHaveBeenCalled();
   });
 
-  it('bez session nebo bez uživatele neprojde', async () => {
-    const noSession = await load(null);
-    await expect(noSession()).rejects.toThrow('UNAUTHORIZED');
+  it('bez session nebo bez uživatele nic nevydá', async () => {
+    await expect(run(null, null)).rejects.toThrow('UNAUTHORIZED');
+    await expect(run({ user: { id: 'u1' }, authAt: 1000 }, null)).rejects.toThrow('UNAUTHORIZED');
 
-    const deleted = await load({ user: { id: 'u1' }, authAt: 1000 });
-    mockUserFindUnique.mockResolvedValue(null);
-    await expect(deleted()).rejects.toThrow('UNAUTHORIZED');
+    expect(issued).not.toHaveBeenCalled();
   });
 });

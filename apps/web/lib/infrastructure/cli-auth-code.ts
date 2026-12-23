@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 /**
  * Předání API tokenu pro `ais login` bez tokenu v URL (CLI ≥ 0.3.0).
  *
@@ -32,12 +33,16 @@ export function codeChallengeFor(verifier: string): string {
 }
 
 /** Vydá jednorázový kód pro přihlášeného uživatele (uloží se jen jeho hash). */
-export async function issueCliAuthCode(userId: string, codeChallenge: string): Promise<string> {
+export async function issueCliAuthCode(
+  userId: string,
+  codeChallenge: string,
+  db: Pick<Prisma.TransactionClient, 'cliAuthCode'> = prisma,
+): Promise<string> {
   const now = new Date();
   // Úklid prošlých kódů (tabulka jinak roste s každým přihlášením)
-  await prisma.cliAuthCode.deleteMany({ where: { expiresAt: { lt: now } } });
+  await db.cliAuthCode.deleteMany({ where: { expiresAt: { lt: now } } });
   const code = crypto.randomBytes(32).toString('hex');
-  await prisma.cliAuthCode.create({
+  await db.cliAuthCode.create({
     data: {
       codeHash: hashToken(code),
       userId,

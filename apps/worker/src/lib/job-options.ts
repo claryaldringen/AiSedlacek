@@ -19,14 +19,12 @@ export interface OcrJobResume {
   creditShort: boolean;
 }
 
-/** Nejvýš tolik chyb předchozího běhu se přenáší v `jobData`. */
-const MAX_RESUME_ERRORS = 500;
-
 /** `jobData` OCR jobu vráceného do fronty řízeným ukončením. */
 export function ocrJobDataForResume(regenerate: boolean, resume: OcrJobResume): string {
   return JSON.stringify({
     ...(regenerate ? { regenerate: true } : {}),
-    resume: { ...resume, errors: resume.errors.slice(-MAX_RESUME_ERRORS) },
+    // Chyby se neořezávají: závěrečný stav jobu se počítá z jejich počtu
+    resume,
   });
 }
 

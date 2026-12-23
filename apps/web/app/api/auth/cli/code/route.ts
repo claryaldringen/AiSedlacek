@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
+import { isUnauthorizedError, withFreshUser } from '@/lib/auth';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { isValidCodeChallenge, issueCliAuthCode } from '@/lib/infrastructure/cli-auth-code';
 
@@ -10,10 +10,6 @@ import { isValidCodeChallenge, issueCliAuthCode } from '@/lib/infrastructure/cli
  * Token se vydá až výměnou kódu v POST /api/auth/cli/exchange.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const auth = await getAuthenticatedUserId('en', { fresh: true });
-  if (auth.error) return auth.error;
-  const { userId } = auth;
-
   const t = await getApiTranslations(request, 'api');
 
   let body: unknown;
@@ -27,6 +23,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: t('invalidBody') }, { status: 400 });
   }
 
-  const code = await issueCliAuthCode(userId, codeChallenge);
-  return NextResponse.json({ code });
+  try {
+    // Kontrola session a zápis kódu v jedné transakci – viz withFreshUser
+    const code = await withFreshUser((tx, userId) => issueCliAuthCode(userId, codeChallenge, tx));
+    return NextResponse.json({ code });
+  } catch (err) {
+    if (isUnauthorizedError(err)) {
+      return NextResponse.json({ error: t('notLoggedIn') }, { status: 401 });
+    }
+    console.error('[cli/code] Vydání kódu selhalo:', err);
+    return NextResponse.json({ error: t('serverError') }, { status: 500 });
+  }
 }

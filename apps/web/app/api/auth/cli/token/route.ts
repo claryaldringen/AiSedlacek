@@ -2,29 +2,29 @@ import { NextRequest, NextResponse } from 'next/server';
 import * as crypto from 'node:crypto';
 import { prisma } from '@/lib/infrastructure/db';
 import { hashToken, pruneApiTokens, resolveUserFromToken } from '@/lib/infrastructure/api-auth';
-import { requireFreshUserId } from '@/lib/auth';
+import { isUnauthorizedError, withFreshUser } from '@/lib/auth';
 
 // POST: Exchange session auth for API token (called after OAuth consent)
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export async function POST(_request: NextRequest): Promise<NextResponse> {
   try {
-    const userId = await requireFreshUserId();
-
     const token = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashToken(token);
 
-    await prisma.apiToken.create({
-      data: {
-        userId,
-        tokenHash,
-        name: 'CLI',
-      },
+    // Kontrola session a zápis tokenu v jedné transakci – viz withFreshUser
+    const userId = await withFreshUser(async (tx, uid) => {
+      await tx.apiToken.create({ data: { userId: uid, tokenHash, name: 'CLI' } });
+      return uid;
     });
     await pruneApiTokens(userId).catch(() => undefined);
 
     return NextResponse.json({ token });
-  } catch {
-    return NextResponse.json({ error: 'Nepřihlášen' }, { status: 401 });
+  } catch (err) {
+    if (isUnauthorizedError(err)) {
+      return NextResponse.json({ error: 'Nepřihlášen' }, { status: 401 });
+    }
+    console.error('[cli/token] Vydání tokenu selhalo:', err);
+    return NextResponse.json({ error: 'Chyba serveru' }, { status: 500 });
   }
 }
 

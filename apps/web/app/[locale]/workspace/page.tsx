@@ -714,9 +714,9 @@ function WorkspaceContent(): React.JSX.Element {
     if (pendingPages.length === 0) return;
 
     setDetectingBlank(true);
+    const blankIds = new Set<string>();
     try {
       // Po dávkách – server bere nejvýš DETECT_BLANK_CHUNK stránek na požadavek
-      const blankIds = new Set<string>();
       for (let i = 0; i < pendingPages.length; i += DETECT_BLANK_CHUNK) {
         const chunk = pendingPages.slice(i, i + DETECT_BLANK_CHUNK);
         const res = await apiFetch('/api/pages/detect-blank', {
@@ -733,6 +733,11 @@ function WorkspaceContent(): React.JSX.Element {
         };
         for (const r of data.results) if (r.blank) blankIds.add(r.pageId);
       }
+    } catch (err) {
+      // Selhání nesmí vypadat jako „žádná prázdná stránka nenalezena“
+      setError(err instanceof Error && err.message ? err.message : t('blankDetectionFailed'));
+    } finally {
+      // I po chybě pozdější dávky: dřívější dávky server už uložil
       if (blankIds.size > 0) {
         // Jen stránky, které mezitím nezměnily stav (např. se nezačaly zpracovávat)
         setPages((prev) =>
@@ -741,10 +746,6 @@ function WorkspaceContent(): React.JSX.Element {
           ),
         );
       }
-    } catch (err) {
-      // Selhání nesmí vypadat jako „žádná prázdná stránka nenalezena“
-      setError(err instanceof Error && err.message ? err.message : t('blankDetectionFailed'));
-    } finally {
       setDetectingBlank(false);
     }
   }, [setError, t]);

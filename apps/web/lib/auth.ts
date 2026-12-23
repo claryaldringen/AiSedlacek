@@ -5,6 +5,7 @@ import Google from 'next-auth/providers/google';
 import GitHub from 'next-auth/providers/github';
 import Credentials from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/infrastructure/db';
 import {
   rateLimit,
@@ -269,7 +270,7 @@ const nextAuth = NextAuth({
       if (session.user && token.id) {
         session.user.id = token.id as string;
       }
-      // Čas přihlášení pro `requireFreshUserId` (vydávání API tokenů).
+      // Čas přihlášení pro `withFreshUser` (vydávání API tokenů).
       (session as { authAt?: number }).authAt =
         typeof token['authAt'] === 'number' ? token['authAt'] : 0;
       return session;
@@ -304,24 +305,36 @@ export async function requireUserId(): Promise<string> {
 }
 
 /**
- * Jako `requireUserId`, ale platnost session ověří čerstvým dotazem do DB
- * (bez minutové cache z jwt callbacku). Pro routy, které vydávají trvalé
- * přihlašovací údaje (API token, kód pro `ais login`): session zneplatněná
- * resetem hesla by si jinak v doznívající minutě vydala token, který reset
- * přežije.
+ * Spustí `fn` pro přihlášeného uživatele v transakci, ve které je řádek
+ * uživatele zamčený a platnost session ověřená přímo v DB (bez minutové cache
+ * z jwt callbacku). Pro routy, které vydávají trvalé přihlašovací údaje (API
+ * token, kód pro `ais login`): session zneplatněná resetem hesla by si jinak
+ * v doznívající minutě vydala token, který reset přežije. Zámek řadí vydání
+ * a reset za sebe – reset buď proběhne dřív (kontrola neprojde), nebo až po
+ * vydání (a právě vydaný token smaže).
+ *
+ * @throws Error('UNAUTHORIZED') bez platné session
  */
-export async function requireFreshUserId(): Promise<string> {
+export async function withFreshUser<T>(
+  fn: (tx: Prisma.TransactionClient, userId: string) => Promise<T>,
+): Promise<T> {
   const session = await auth();
   const userId: string | null = session?.user?.id ?? null;
   if (!userId) throw new Error('UNAUTHORIZED');
-  const row = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { passwordChangedAt: true },
-  });
-  if (!row) throw new Error('UNAUTHORIZED');
   const authAt = typeof session?.authAt === 'number' ? (session.authAt as number) : 0;
-  if (row.passwordChangedAt && row.passwordChangedAt.getTime() > authAt) {
-    throw new Error('UNAUTHORIZED');
-  }
-  return userId;
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ passwordChangedAt: Date | null }[]>`
+      SELECT "passwordChangedAt" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+    const row = rows[0];
+    if (!row) throw new Error('UNAUTHORIZED');
+    if (row.passwordChangedAt && row.passwordChangedAt.getTime() > authAt) {
+      throw new Error('UNAUTHORIZED');
+    }
+    return fn(tx, userId);
+  });
+}
+
+/** Chyba z `requireUserId` / `withFreshUser` – uživatel není (platně) přihlášen. */
+export function isUnauthorizedError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'UNAUTHORIZED';
 }

@@ -77,16 +77,15 @@ const prismaMock = vi.hoisted(() => {
 });
 
 vi.mock('@/lib/infrastructure/db', () => ({ prisma: prismaMock }));
-vi.mock('@/lib/infrastructure/auth-utils', async () => {
-  const { NextResponse } = await import('next/server');
-  return {
-    getAuthenticatedUserId: vi.fn(async () =>
-      db.sessionUser
-        ? { userId: db.sessionUser }
-        : { error: NextResponse.json({ error: 'Nepřihlášen' }, { status: 401 }) },
-    ),
-  };
-});
+// Session i zámek řádku uživatele řeší `withFreshUser` (testy v auth-session.test.ts);
+// routa nemá jinou cestu, jak se k userId dostat.
+vi.mock('@/lib/auth', () => ({
+  withFreshUser: vi.fn(async (fn: (tx: unknown, userId: string) => unknown) => {
+    if (!db.sessionUser) throw new Error('UNAUTHORIZED');
+    return fn(prismaMock, db.sessionUser);
+  }),
+  isUnauthorizedError: (err: unknown) => err instanceof Error && err.message === 'UNAUTHORIZED',
+}));
 
 import { POST as issueCode } from '@/app/api/auth/cli/code/route';
 import { POST as exchange } from '@/app/api/auth/cli/exchange/route';

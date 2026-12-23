@@ -1,4 +1,4 @@
-import { requireFreshUserId, requireUserId } from '@/lib/auth';
+import { requireUserId } from '@/lib/auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { getTranslations } from 'next-intl/server';
 import { resolveUserFromToken } from './api-auth';
@@ -16,13 +16,9 @@ type AuthResult = { userId: string; error?: never } | { userId?: never; error: N
  * const { userId } = auth;
  * ```
  */
-export async function getAuthenticatedUserId(
-  locale = 'en',
-  options: { fresh?: boolean } = {},
-): Promise<AuthResult> {
+export async function getAuthenticatedUserId(locale = 'en'): Promise<AuthResult> {
   try {
-    // `fresh` – routy vydávající přihlašovací údaje ověřují session proti DB
-    const userId = options.fresh ? await requireFreshUserId() : await requireUserId();
+    const userId = await requireUserId();
     return { userId };
   } catch {
     const t = await getTranslations({ locale, namespace: 'api' });
