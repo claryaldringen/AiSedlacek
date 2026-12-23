@@ -303,7 +303,7 @@
     "qrPayment": "QR platba",
     "accountNumber": "Číslo účtu",
     "variableSymbol": "Variabilní symbol",
-    "bankInstructions": "Naskenujte QR kód v bankovní aplikaci nebo zadejte údaje ručně – přesnou částku a variabilní symbol. Každý kód platí pro jednu platbu; pro další dobití vytvořte novou. Tokeny se připíšou samy, jakmile platba dorazí – převod z jiné banky může trvat do dalšího pracovního dne.",
+    "bankInstructions": "Naskenujte QR kód v bankovní aplikaci nebo zadejte údaje ručně – přesnou částku a variabilní symbol. Každý kód platí pro jednu platbu; pro další dobití vytvořte novou. Tokeny se připíšou samy, jakmile platba dorazí – převod z jiné banky může trvat do dalšího pracovního dne. Odeslanou platbu už nerušte, nepřipsala by se sama.",
     "verifyPayment": "Ověřit platbu",
     "verifying": "Ověřuji…",
     "paymentsCredited": "{credited, plural, one {Připsána 1 platba.} few {Připsány {credited} platby.} other {Připsáno {credited} plateb.}} Zůstatek: {balance} tokenů.",
@@ -338,7 +338,10 @@
     "transferExpired": "Vypršela",
     "transferCancelled": "Zrušena",
     "transferPaidMeanwhile": "Platba mezitím dorazila – tokeny byly připsány.",
-    "recentTransfers": "Poslední platby převodem"
+    "recentTransfers": "Poslední platby převodem",
+    "cancelTransferTitle": "Zrušit platbu {amount} Kč (VS {variableSymbol})?",
+    "cancelTransferWarning": "Pokud jste platbu už odeslali, nerušte ji – na zrušenou platbu by se peníze nepřipsaly samy a museli bychom je dohledat ručně.",
+    "keepTransfer": "Ponechat platbu"
   },
   "errors": {
     "notFound": "Stránka nenalezena",

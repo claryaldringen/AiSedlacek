@@ -6,6 +6,8 @@ import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { useDialogEscape } from '@/lib/use-dialog-escape';
+import { countNewlyPaid } from '@/lib/bank-payment-changes';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -107,6 +109,10 @@ function BillingContent(): React.JSX.Element {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [bankCreating, setBankCreating] = useState(false);
   const [bankCancelling, setBankCancelling] = useState(false);
+  /** Platba, jejíž zrušení čeká na potvrzení v dialogu. */
+  const [cancelTarget, setCancelTarget] = useState<BankPayment | null>(null);
+  // Poslední známý seznam – podle něj se pozná platba, která se mezitím zaplatila.
+  const bankPaymentsRef = useRef<BankPayment[]>([]);
   const [bankChecking, setBankChecking] = useState(false);
   const [bankResult, setBankResult] = useState<{ credited: number; balance: number } | null>(null);
 
@@ -222,6 +228,7 @@ function BillingContent(): React.JSX.Element {
       const res = await apiFetch('/api/billing/bank-payments');
       if (!res.ok) return;
       const data = (await res.json()) as { requests: BankPayment[] };
+      bankPaymentsRef.current = data.requests;
       setBankPayments(data.requests);
     } catch {
       // ignore
@@ -249,16 +256,24 @@ function BillingContent(): React.JSX.Element {
           return;
         }
 
+        // Kredit mohl připsat webhook dřív než tohle ověření – to pak samo nic
+        // „nepřipsalo“. Úspěch se proto pozná i podle přechodu čekající → zaplaceno.
+        const credited = Math.max(
+          data.credited,
+          countNewlyPaid(bankPaymentsRef.current, data.requests),
+        );
+
+        bankPaymentsRef.current = data.requests;
         setBankPayments(data.requests);
         setBalance(data.balance);
-        if (!silent || data.credited > 0) {
-          setBankResult({ credited: data.credited, balance: data.balance });
+        if (!silent || credited > 0) {
+          setBankResult({ credited, balance: data.balance });
         }
         if (!silent && data.incomplete) {
           setBanner({ type: 'cancelled', message: t('bankUnavailable') });
         }
         // Historie transakcí se mění jen s novou platbou.
-        if (data.credited > 0) void loadBalance();
+        if (credited > 0) void loadBalance();
       } catch {
         if (!silent) setBanner({ type: 'cancelled', message: t('serverError') });
       } finally {
@@ -304,7 +319,11 @@ function BillingContent(): React.JSX.Element {
         return;
       }
       const created = data.request;
-      setBankPayments((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      bankPaymentsRef.current = [
+        created,
+        ...bankPaymentsRef.current.filter((p) => p.id !== created.id),
+      ];
+      setBankPayments(bankPaymentsRef.current);
       setSelectedPaymentId(created.id);
     } catch {
       setBanner({ type: 'cancelled', message: t('serverError') });
@@ -326,7 +345,10 @@ function BillingContent(): React.JSX.Element {
         return;
       }
       const updated = data.request;
-      setBankPayments((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      bankPaymentsRef.current = bankPaymentsRef.current.map((p) =>
+        p.id === updated.id ? updated : p,
+      );
+      setBankPayments(bankPaymentsRef.current);
       if (updated.status === 'paid') {
         // Platba dorazila dřív než zrušení – kredit je připsaný.
         setBanner({ type: 'success', message: t('transferPaidMeanwhile') });
@@ -336,8 +358,12 @@ function BillingContent(): React.JSX.Element {
       setBanner({ type: 'cancelled', message: t('serverError') });
     } finally {
       setBankCancelling(false);
+      setCancelTarget(null);
     }
   };
+
+  // Potvrzení zrušení: Escape dialog zavře (ne během odesílání).
+  useDialogEscape(cancelTarget !== null && !bankCancelling, () => setCancelTarget(null));
 
   // ---------------------------------------------------------------------------
   // Helpers
@@ -794,11 +820,11 @@ function BillingContent(): React.JSX.Element {
                           {bankChecking ? t('verifying') : t('verifyPayment')}
                         </button>
                         <button
-                          onClick={() => void handleCancelBankPayment(activePayment.id)}
+                          onClick={() => setCancelTarget(activePayment)}
                           disabled={bankCancelling}
                           className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {bankCancelling ? t('cancellingTransfer') : t('cancelTransfer')}
+                          {t('cancelTransfer')}
                         </button>
                       </div>
                     </div>
@@ -951,6 +977,55 @@ function BillingContent(): React.JSX.Element {
           </div>
         </div>
       </div>
+
+      {/* Potvrzení zrušení platby převodem */}
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+          <div
+            className="absolute inset-0 bg-black/40"
+            onClick={() => {
+              if (!bankCancelling) setCancelTarget(null);
+            }}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cancel-transfer-dialog-title"
+            aria-describedby="cancel-transfer-dialog-text"
+            className="relative w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
+          >
+            <h2
+              id="cancel-transfer-dialog-title"
+              className="mb-2 text-lg font-semibold text-slate-800"
+            >
+              {t('cancelTransferTitle', {
+                amount: formatCzk(cancelTarget.amountCzk),
+                variableSymbol: cancelTarget.variableSymbol,
+              })}
+            </h2>
+            <p id="cancel-transfer-dialog-text" className="mb-5 text-sm text-slate-600">
+              {t('cancelTransferWarning')}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                autoFocus
+                onClick={() => setCancelTarget(null)}
+                disabled={bankCancelling}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {t('keepTransfer')}
+              </button>
+              <button
+                onClick={() => void handleCancelBankPayment(cancelTarget.id)}
+                disabled={bankCancelling}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {bankCancelling ? t('cancellingTransfer') : t('cancelTransfer')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

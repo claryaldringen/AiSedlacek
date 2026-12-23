@@ -184,10 +184,16 @@ export async function syncPaymentRequest(
       );
       return { outcome: 'already_credited', request: local };
     }
-    const request = await prisma.paymentRequest.update({
-      where: { id: local.id },
+    // Podmíněně: souběžný běh mohl platbu mezitím připsat (tento běh četl stav
+    // z Účtárny ještě před spárováním) – připsaný záznam se zpět nepřepisuje.
+    const updated = await prisma.paymentRequest.updateMany({
+      where: { id: local.id, creditedAt: null, status: { not: 'paid' } },
       data: { status: remote.status, lastCheckedAt: now },
     });
+    const request = (await prisma.paymentRequest.findUnique({ where: { id: local.id } })) ?? local;
+    if (updated.count === 0 && request.creditedAt) {
+      return { outcome: 'already_credited', request };
+    }
     return { outcome: 'unpaid', request };
   }
 
@@ -208,6 +214,14 @@ export async function syncPaymentRequest(
           `${formatHalere(local.paidAmountCzk ?? 0)} Kč, Účtárna teď hlásí ` +
           `${formatHalere(paid)} Kč – vyřešit ručně`,
       );
+    }
+    if (local.status !== 'paid') {
+      // Připsáno, ale stav zůstal jiný (starší souběh, zrušení) – dorovnat.
+      const request = await prisma.paymentRequest.update({
+        where: { id: local.id },
+        data: { status: 'paid', lastCheckedAt: now },
+      });
+      return { outcome: 'already_credited', request };
     }
     return { outcome: 'already_credited', request: local };
   }

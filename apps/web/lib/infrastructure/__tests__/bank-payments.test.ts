@@ -207,15 +207,19 @@ describe('syncPaymentRequest', () => {
     async (status) => {
       mockGetPaymentRequest.mockResolvedValue(remote({ status }));
 
+      mockFindUnique.mockResolvedValue(local({ status }));
+
       const result = await syncPaymentRequest(config, local());
 
       expect(result.outcome).toBe('unpaid');
       expect(result.request.status).toBe(status);
       expect(mockCreateTransaction).not.toHaveBeenCalled();
-      expect(mockUpdate).toHaveBeenCalledWith({
-        where: { id: 'pr-1' },
+      // Jen dosud nepřipsaný záznam – připsanou platbu zápis stavu nepřepíše.
+      expect(mockUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'pr-1', creditedAt: null, status: { not: 'paid' } },
         data: { status, lastCheckedAt: expect.any(Date) },
       });
+      expect(mockUpdate).not.toHaveBeenCalled();
     },
   );
 
@@ -249,6 +253,38 @@ describe('syncPaymentRequest', () => {
     const result = await syncPaymentRequest(config, local());
 
     expect(result.outcome).toBe('manual');
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+  });
+
+  it('souběh: běh se starým stavem „pending“ nepřepíše platbu připsanou mezitím', async () => {
+    // Tento běh četl Účtárnu před spárováním; webhook mezitím platbu připsal.
+    mockGetPaymentRequest.mockResolvedValue(remote({ status: 'pending' }));
+    mockUpdateMany.mockResolvedValue({ count: 0 });
+    const creditedRow = local({ status: 'paid', paidAmountCzk: 50_000, creditedAt: new Date() });
+    mockFindUnique.mockResolvedValue(creditedRow);
+
+    const result = await syncPaymentRequest(config, local());
+
+    expect(result.outcome).toBe('already_credited');
+    expect(result.request.status).toBe('paid');
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockCreateTransaction).not.toHaveBeenCalled();
+  });
+
+  it('připsaný záznam se stavem jiným než paid se dorovná na paid, nic se nepřipíše', async () => {
+    mockGetPaymentRequest.mockResolvedValue(paid());
+
+    const result = await syncPaymentRequest(
+      config,
+      local({ status: 'pending', paidAmountCzk: 50_000, creditedAt: new Date() }),
+    );
+
+    expect(result.outcome).toBe('already_credited');
+    expect(result.request.status).toBe('paid');
+    expect(mockUpdate).toHaveBeenCalledWith({
+      where: { id: 'pr-1' },
+      data: { status: 'paid', lastCheckedAt: expect.any(Date) },
+    });
     expect(mockCreateTransaction).not.toHaveBeenCalled();
   });
 

@@ -28,6 +28,12 @@ import {
 const CREATE_LIMIT = 5;
 const CREATE_WINDOW_MS = 10 * 60 * 1000;
 
+/** Třída advisory zámku pro zakládání plateb (billing v packages/db má 727_001). */
+const PAYMENT_CREATE_LOCK_CLASS = 727_002;
+
+/** Uživatel už má plný počet nezaplacených požadavků. */
+class TooManyOpenRequestsError extends Error {}
+
 /** Přehled platebních požadavků uživatele (bez dotazu do Účtárny). */
 export async function GET(): Promise<NextResponse> {
   const authResult = await getAuthenticatedUserId();
@@ -141,19 +147,28 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   try {
-    const created = await prisma.paymentRequest.create({
-      data: {
-        userId,
-        uctarnaId: remote.id,
-        reference,
-        amountCzk: amountHalere,
-        variableSymbol: remote.variableSymbol,
-        account: remote.payment.account,
-        iban: remote.payment.iban,
-        spayd: remote.payment.spayd,
-        status: 'pending',
-        expiresAt: remote.expiresAt ?? expiresAt,
-      },
+    // Strop se závazně počítá až tady, pod zámkem uživatele: předběžná kontrola
+    // výše by dvěma souběžným požadavkům (dvě záložky) dovolila strop překročit.
+    const created = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYMENT_CREATE_LOCK_CLASS}::int, hashtext(${userId}))`;
+      const stillOpen = await tx.paymentRequest.count({
+        where: { userId, status: 'pending', expiresAt: { gt: new Date() } },
+      });
+      if (stillOpen >= MAX_OPEN_REQUESTS) throw new TooManyOpenRequestsError();
+      return tx.paymentRequest.create({
+        data: {
+          userId,
+          uctarnaId: remote.id,
+          reference,
+          amountCzk: amountHalere,
+          variableSymbol: remote.variableSymbol,
+          account: remote.payment.account,
+          iban: remote.payment.iban,
+          spayd: remote.payment.spayd,
+          status: 'pending',
+          expiresAt: remote.expiresAt ?? expiresAt,
+        },
+      });
     });
     console.log(
       `[uctarna] Založen požadavek ${remote.id} (uživatel ${userId}, ${amountCzk} Kč, ` +
@@ -161,6 +176,14 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
     return NextResponse.json({ request: toView(created, now) }, { status: 201 });
   } catch (err) {
+    if (err instanceof TooManyOpenRequestsError) {
+      // Souběžné založení strop naplnilo dřív – požadavek navíc v Účtárně zrušit.
+      await cancelPaymentRequest(config, remote.id).catch(() => undefined);
+      return NextResponse.json(
+        { error: t('tooManyPendingPayments', { max: MAX_OPEN_REQUESTS }) },
+        { status: 409 },
+      );
+    }
     // Bez lokálního záznamu by se platba neměla komu připsat – uživatel VS
     // neuvidí a požadavek se v Účtárně zruší (při neúspěchu sám vyprší).
     console.error(`[uctarna] Uložení požadavku ${remote.id} selhalo:`, err);

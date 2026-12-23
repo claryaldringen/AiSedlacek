@@ -323,6 +323,24 @@ model TokenTransaction {
 // ledgeru se zapíše jen skutečná spotřeba s `referenceId` rezervace; zbytek
 // rezervace se tím vrací. Rezervace osiřelé po pádu workeru/webu se uvolní
 // (`released`) při úklidu přerušených jobů nebo po vypršení `expiresAt`.
+model CreditHold {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount      Int       // rezervované kredity (kladné)
+  referenceId String    // klíč operace = referenceId budoucího odečtu
+  description String
+  jobId       String?   // ProcessingJob, v rámci kterého rezervace vznikla
+  status      String    @default("active") // active | settled | released
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime
+  closedAt    DateTime?
+
+  @@index([userId, status])
+  @@index([status, expiresAt])
+  @@index([jobId])
+}
+
 // Platba převodem / QR kódem přes Účtárnu (platební jádro vlastníka, které jako
 // jediné čte účet v bance). Každé dobití = jeden požadavek s vlastním VS;
 // kredit se připisuje podle `paidAmountCzk` pod referenceId `uctarna-<uctarnaId>`.
@@ -348,24 +366,6 @@ model PaymentRequest {
 
   @@index([userId, status])
   @@index([userId, createdAt])
-}
-
-model CreditHold {
-  id          String    @id @default(cuid())
-  userId      String
-  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  amount      Int       // rezervované kredity (kladné)
-  referenceId String    // klíč operace = referenceId budoucího odečtu
-  description String
-  jobId       String?   // ProcessingJob, v rámci kterého rezervace vznikla
-  status      String    @default("active") // active | settled | released
-  createdAt   DateTime  @default(now())
-  expiresAt   DateTime
-  closedAt    DateTime?
-
-  @@index([userId, status])
-  @@index([status, expiresAt])
-  @@index([jobId])
 }
 
 // ---- Workspaces ----

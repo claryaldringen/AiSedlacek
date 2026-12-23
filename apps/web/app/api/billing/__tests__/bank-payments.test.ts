@@ -17,8 +17,18 @@ const mockFindFirst = vi.fn();
 const mockFindUnique = vi.fn();
 const mockFindMany = vi.fn();
 const mockUpdateMany = vi.fn();
+const mockExecuteRaw = vi.fn();
 vi.mock('@/lib/infrastructure/db', () => ({
   prisma: {
+    // Transakce založení: zámek uživatele, závazný přepočet stropu, zápis.
+    $transaction: (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({
+        $executeRaw: (...args: unknown[]) => mockExecuteRaw(...args),
+        paymentRequest: {
+          count: (...args: unknown[]) => mockCount(...args),
+          create: (...args: unknown[]) => mockCreate(...args),
+        },
+      }),
     paymentRequest: {
       count: (...args: unknown[]) => mockCount(...args),
       create: (...args: unknown[]) => mockCreate(...args),
@@ -234,6 +244,19 @@ describe('POST /api/billing/bank-payments', () => {
       status: 'pending',
     });
     expect(mockCreateRemote).not.toHaveBeenCalled();
+  });
+
+  it('souběh: strop se závazně počítá pod zámkem uživatele, požadavek navíc se zruší', async () => {
+    // Předběžná kontrola ještě projde, souběžné založení mezitím strop naplní.
+    mockCount.mockResolvedValueOnce(2).mockResolvedValueOnce(3);
+    mockCancelRemote.mockResolvedValue(remote({ status: 'cancelled' }));
+
+    const res = await POST(createRequest(JSON.stringify({ amountCzk: 500 })));
+
+    expect(res.status).toBe(409);
+    expect(mockExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockCancelRemote).toHaveBeenCalledWith(expect.anything(), ID);
   });
 
   it('šesté založení v okně → 429', async () => {
