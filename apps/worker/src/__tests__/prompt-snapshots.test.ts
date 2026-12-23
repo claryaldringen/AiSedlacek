@@ -31,6 +31,7 @@ import { handleGenerateContext } from '../handlers/generate-context';
 import { handleFixContexts } from '../handlers/fix-contexts';
 import { resetBillingMock } from './billing-mock';
 import { resetShutdownForTests } from '../lib/shutdown';
+import { buildGenerateContextPrompt } from '@ai-sedlacek/shared';
 
 interface SentMessage {
   system?: string;
@@ -184,6 +185,55 @@ describe('prompty kontextu svazku – přesné znění', () => {
 
     expect(sentPrompts()[0]).toMatchSnapshot();
   });
+
+  it.each(['en', 'de', 'fr', 'la'])(
+    'generování kontextu v jazyce rozhraní %s – pokyn k jazyku výstupu, uloží se týž jazyk',
+    async (language) => {
+      setCollection('');
+      mocks.prisma.page.findMany.mockResolvedValue([
+        { displayName: 'fol. 1r', filename: 'a.jpg', document: { transcription: TRANSCRIPTION } },
+        { displayName: '', filename: 'b.jpg', document: { transcription: 'Druhá strana.' } },
+      ]);
+
+      await handleGenerateContext('job-g', {
+        collectionId: 'col-1',
+        pageIds: ['p1', 'p2'],
+        userId: 'user-1',
+        language,
+      });
+
+      expect(sentPrompts()[0]).toMatchSnapshot();
+      expect(mocks.prisma.collection.updateMany.mock.calls[0]![0].data.contextLanguage).toBe(
+        language,
+      );
+    },
+  );
+
+  it.each([['cs'], ['pl'], [undefined]])(
+    'generování kontextu, jazyk v datech jobu %s → česky, znění jako dosud',
+    async (language) => {
+      setCollection('');
+      const pages = [
+        { displayName: null, filename: 'a.jpg', document: { transcription: TRANSCRIPTION } },
+      ];
+      mocks.prisma.page.findMany.mockResolvedValue(pages);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await handleGenerateContext('job-g', {
+        collectionId: 'col-1',
+        pageIds: ['p1'],
+        userId: 'user-1',
+        ...(language === undefined ? {} : { language }),
+      });
+
+      expect(sentPrompts()[0]!.messages[0]!.content).toBe(
+        buildGenerateContextPrompt([{ label: 'a.jpg', transcription: TRANSCRIPTION }]),
+      );
+      expect(sentPrompts()[0]!.messages[0]!.content).toContain('v českém jazyce');
+      expect(mocks.prisma.collection.updateMany.mock.calls[0]![0].data.contextLanguage).toBe('cs');
+      warn.mockRestore();
+    },
+  );
 
   it('generování kontextu z přepisů nad 100 000 znaků – zkrácení', async () => {
     setCollection('');

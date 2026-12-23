@@ -7,7 +7,7 @@ import { InsufficientCreditError, checkBalance, runBilledCall } from '@/lib/infr
 import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { safeFetch, readBodyWithLimit, UnsafeUrlError } from '@/lib/infrastructure/safe-fetch';
-import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { contextLanguageFromRequest, getApiTranslations } from '@/lib/infrastructure/api-locale';
 import {
   withCollectionVersionRetry,
   writeCollectionContext,
@@ -113,16 +113,27 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   const existingContext = collection.context || '';
 
+  // Kontext se píše v jazyce rozhraní uživatele a pod stejným jazykem se uloží
+  // (`contextLanguage`) – prompt ho říká výslovně, u sloučení i pro existující
+  // kontext v jiném jazyce.
+  const contextLanguage = contextLanguageFromRequest(request);
+
   // Use Claude to extract and merge context
   const client = new Anthropic();
   let response: Anthropic.Message;
   {
     const hasExisting = existingContext.trim().length > 0;
     const prompt = hasExisting
-      ? buildMergeContextPrompt({ existingContext, sourceLabel, newContent })
+      ? buildMergeContextPrompt({
+          existingContext,
+          sourceLabel,
+          newContent,
+          language: contextLanguage,
+          existingLanguage: collection.contextLanguage,
+        })
       : hasUrl
-        ? buildContextFromUrlPrompt(url!, newContent)
-        : buildContextFromTextPrompt(newContent);
+        ? buildContextFromUrlPrompt(url!, newContent, contextLanguage)
+        : buildContextFromTextPrompt(newContent, contextLanguage);
 
     // Rezervace maximální ceny před voláním, vyúčtování skutečné spotřeby hned
     // po něm (BIL-1) – i když se výsledek neuloží (useknutý výstup).
@@ -189,12 +200,6 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
       : [...collection.contextUrls, url!.trim()]
     : collection.contextUrls;
 
-  // Detect context language from request locale header
-  const locale =
-    request.headers.get('X-Locale') ||
-    request.headers.get('Accept-Language')?.split(',')[0]?.split('-')[0] ||
-    'cs';
-
   // Save to collection – předchozí kontext jde ve stejné transakci do historie verzí
   const { updated } = await withCollectionVersionRetry(() =>
     prisma.$transaction((tx) =>
@@ -203,7 +208,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         context,
         source: 'ai_import',
         model: response.model,
-        data: { contextLanguage: locale, contextUrls: updatedUrls },
+        data: { contextLanguage, contextUrls: updatedUrls },
       }),
     ),
   );

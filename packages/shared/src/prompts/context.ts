@@ -3,17 +3,31 @@
  * z URL nebo textu, extrakce metadat, překlad a oprava kontextů dokumentů.
  */
 
+import type { TranslationLanguage } from '../languages';
 import { LANGUAGE_NAMES } from './language-names';
+
+/**
+ * Výslovný pokyn k jazyku výstupu pro kontext svazku v jiném jazyce než česky.
+ * Prompty kontextu jsou česky a český výstup berou jako samozřejmost – pro
+ * češtinu se proto nepřidává nic (znění zůstává beze změny), pro ostatní
+ * jazyky anglická věta se jménem jazyka (stejně jako `ocrUserPrompt`).
+ */
+function contextOutputLanguageInstruction(language: TranslationLanguage): string {
+  if (language === 'cs') return '';
+  return ` Write the entire output in ${LANGUAGE_NAMES[language]}, including headings, list labels and table headers, whatever the language of these instructions and of the source material.`;
+}
 
 /** Od kolika znaků se spojené přepisy pro generování kontextu zkracují. */
 export const GENERATE_CONTEXT_MAX_CHARS = 100_000;
 
 /**
  * Prompt generování kontextu svazku z přepisů stránek (v pořadí stránek).
- * Přepisy se spojí s popisky stránek a nad limit zkrátí.
+ * Přepisy se spojí s popisky stránek a nad limit zkrátí. Výstup v jazyce
+ * `language` (jazyk rozhraní uživatele); pro češtinu je znění beze změny.
  */
 export function buildGenerateContextPrompt(
   pages: { label: string; transcription: string }[],
+  language: TranslationLanguage = 'cs',
 ): string {
   let concatenated = pages
     .map((page, idx) => {
@@ -25,7 +39,7 @@ export function buildGenerateContextPrompt(
     concatenated = concatenated.slice(0, GENERATE_CONTEXT_MAX_CHARS) + '\n\n[... text zkrácen ...]';
   }
 
-  return `Jsi expert na historické rukopisy. Z následujících přepisů stránek starého textu vytvoř podrobný kontext díla v českém jazyce.
+  return `Jsi expert na historické rukopisy. Z následujících přepisů stránek starého textu vytvoř podrobný kontext díla${language === 'cs' ? ' v českém jazyce' : ''}.
 
 Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
 - Název díla
@@ -38,7 +52,7 @@ Extrahuj a strukturuj tyto informace (pokud jsou dostupné):
 - Historický kontext
 - Provenience (dějiny vlastnictví)
 
-Výstup formátuj jako přehledný markdown s nadpisy a tabulkami.
+Výstup formátuj jako přehledný markdown s nadpisy a tabulkami.${contextOutputLanguageInstruction(language)}
 
 Přepisy stránek:
 ${concatenated}`;
@@ -131,14 +145,27 @@ export function fetchContextSourceLabel(url?: string): string {
   return url !== undefined ? `z URL ${url}` : 'zadané uživatelem';
 }
 
-/** Prompt sloučení existujícího kontextu svazku s novými informacemi. */
+/**
+ * Prompt sloučení existujícího kontextu svazku s novými informacemi. Výstup
+ * v jazyce `language` (jazyk rozhraní uživatele). Pro češtinu je znění beze
+ * změny; jen když je existující kontext podle `existingLanguage` v jiném
+ * jazyce, přibude pokyn napsat vše česky.
+ */
 export function buildMergeContextPrompt(params: {
   existingContext: string;
   sourceLabel: string;
   newContent: string;
+  language?: TranslationLanguage;
+  existingLanguage?: string | null;
 }): string {
-  const { existingContext, sourceLabel, newContent } = params;
-  return `Máš existující kontext historického rukopisu/díla a nové informace ${sourceLabel}. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+  const { existingContext, sourceLabel, newContent, language = 'cs', existingLanguage } = params;
+  const languageInstruction =
+    language === 'cs'
+      ? existingLanguage != null && existingLanguage !== 'cs'
+        ? ' Celý výstup napiš česky – i informace z existujícího kontextu, který je v jiném jazyce.'
+        : ''
+      : contextOutputLanguageInstruction(language);
+  return `Máš existující kontext historického rukopisu/díla a nové informace ${sourceLabel}. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.${languageInstruction}
 
 Existující kontext:
 ${existingContext}
@@ -149,8 +176,12 @@ Nové informace ${sourceLabel}:
 ${newContent}`;
 }
 
-/** Prompt extrakce kontextu svazku z textu webové stránky. */
-export function buildContextFromUrlPrompt(url: string, newContent: string): string {
+/** Prompt extrakce kontextu svazku z textu webové stránky (výstup v jazyce `language`). */
+export function buildContextFromUrlPrompt(
+  url: string,
+  newContent: string,
+  language: TranslationLanguage = 'cs',
+): string {
   return `Z následujícího textu webové stránky extrahuj informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
 
 - Název díla
@@ -164,7 +195,7 @@ export function buildContextFromUrlPrompt(url: string, newContent: string): stri
 - Historický kontext
 - Provenance (dějiny vlastnictví)
 
-Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
+Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.${contextOutputLanguageInstruction(language)}
 
 URL: ${url}
 
@@ -172,8 +203,11 @@ Text stránky:
 ${newContent}`;
 }
 
-/** Prompt extrakce kontextu svazku z textu zadaného uživatelem. */
-export function buildContextFromTextPrompt(newContent: string): string {
+/** Prompt extrakce kontextu svazku z textu zadaného uživatelem (výstup v jazyce `language`). */
+export function buildContextFromTextPrompt(
+  newContent: string,
+  language: TranslationLanguage = 'cs',
+): string {
   return `Z následujícího textu extrahuj a uspořádej informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
 
 - Název díla
@@ -187,7 +221,7 @@ export function buildContextFromTextPrompt(newContent: string): string {
 - Historický kontext
 - Provenance (dějiny vlastnictví)
 
-Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je.
+Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je.${contextOutputLanguageInstruction(language)}
 
 Text:
 ${newContent}`;

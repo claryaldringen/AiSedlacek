@@ -4,7 +4,7 @@ import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { requireCredit } from '@/lib/infrastructure/credit';
 import { runningJobConflict } from '@/lib/infrastructure/running-job';
 import { LLM_MAX_TOKENS, TEXT_MODEL, reservationCredits } from '@ai-sedlacek/shared';
-import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { contextLanguageFromRequest, getApiTranslations } from '@/lib/infrastructure/api-locale';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -70,6 +70,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         collectionId: id,
         pageIds,
         userId,
+        // Kontext se vygeneruje v jazyce rozhraní uživatele (a uloží se s ním)
+        language: contextLanguageFromRequest(request),
       }),
       totalPages: 2, // context generation + metadata extraction
       completedPages: 0,

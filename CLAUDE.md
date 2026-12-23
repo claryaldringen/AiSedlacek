@@ -77,7 +77,7 @@ worker odmítne start) a agentní tok CLI `ais prompt` → `ais submit` (`POST /
 
 - **Workspaces** – domácí, sdílené (invite kód) a veřejný; kolekce (svazky) se do nich zařazují. Vlastník sdíleného workspace vidí a mění pozvánkový kód a odebírá členy (s rotací kódu), člen může workspace opustit; svazky a stránky odebraného člena z workspace zmizí (data zůstanou jemu)
 - **Správa svazků** – drag & drop, grid/list, klávesové zkratky, hromadné OCR s průběhem
-- **Kontext svazku** – generování AI, import z URL, oprava kontextů stránek, překlad
+- **Kontext svazku** – generování AI, import z URL, oprava kontextů stránek, překlad; generovaný a importovaný kontext se píše v jazyce rozhraní uživatele (`contextLanguage`)
 - **Inline editace** – markdown editor; chyby uložení se zobrazí a editor zůstane otevřený
 - **Verzování** – každá změna ukládá předchozí stav (pole `transcription`, `context`, `translation:<lang>`); stejně tak kontext svazku (ruční úprava, generování, import, překlad) – „Historie“ v dialogu kontextu, obnovení verze uloží současný stav
 - **Veřejné sdílení** – `/view/<slug>` pro svazek i stránku; archivované stránky se nezobrazují

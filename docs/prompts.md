@@ -106,6 +106,25 @@ Worker (`apps/worker/src/handlers/retranslate.ts`), model `TEXT_MODEL`, limit
 
 Oba prompty mají českou (cílový jazyk `cs`) a anglickou variantu.
 
+## Kontext svazku
+
+Kontext svazku se píše v **jazyce rozhraní uživatele** a pod tímtéž jazykem se ukládá
+(`Collection.contextLanguage`):
+
+- routa `fetch-context` (z URL, z vloženého textu, sloučení s existujícím kontextem) bere jazyk
+  z požadavku – hlavička `X-Locale`, jinak první jazyk z `Accept-Language`
+  (`contextLanguageFromRequest` v `apps/web/lib/infrastructure/api-locale.ts`);
+- routa `generate-context` ho stejně zjistí při zakládání jobu a předá workeru v `jobData.language`
+  (job bez něj – založený před zavedením – píše česky).
+
+Jazyk musí být z `TRANSLATION_LANGUAGES`, cokoli jiného znamená češtinu. Prompty jsou česky;
+pro češtinu je jejich znění beze změny, pro ostatní jazyky přibývá výslovný pokyn
+„Write the entire output in <Language> …“ (a z promptu generování vypadne „v českém jazyce“).
+Při sloučení je výstup celý v cílovém jazyce i tehdy, když je existující kontext v jiném – pro
+češtinu se pokyn „Celý výstup napiš česky…“ přidá jen tehdy, je-li uložený jazyk existujícího
+kontextu jiný než `cs`. Prompt metadat se neměnil (česky, v routě `extract-metadata` česky nebo
+anglicky).
+
 ---
 
 ## Připravené prompty (pro případný ensemble – nepoužívají se)

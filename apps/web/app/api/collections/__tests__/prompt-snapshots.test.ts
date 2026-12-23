@@ -7,6 +7,7 @@ import { NextRequest } from 'next/server';
 // aktualizuje jen při vědomé změně promptu, nikdy kvůli refaktoru.
 
 const mockCollectionFindUnique = vi.fn();
+const mockCollectionUpdateMany = vi.fn();
 const mockCreate = vi.fn();
 const mockSafeFetch = vi.fn();
 
@@ -15,7 +16,7 @@ vi.mock('@/lib/infrastructure/db', () => {
     collection: {
       findUnique: (...args: unknown[]) => mockCollectionFindUnique(...args),
       update: vi.fn().mockResolvedValue({}),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      updateMany: (...args: unknown[]) => mockCollectionUpdateMany(...args),
     },
     collectionVersion: {
       findFirst: vi.fn().mockResolvedValue(null),
@@ -74,15 +75,22 @@ function sentPrompts(): unknown[] {
   });
 }
 
-function setCollection(context: string): void {
+function setCollection(context: string, contextLanguage: string | null = 'cs'): void {
   mockCollectionFindUnique.mockResolvedValue({
     id: 'col-1',
     userId: 'user-1',
     name: 'Kronika',
     context,
-    contextLanguage: 'cs',
+    contextLanguage,
     contextUrls: [],
   });
+}
+
+/** Jazyk, pod kterým se kontext uložil (`Collection.contextLanguage`). */
+function savedContextLanguage(): unknown {
+  expect(mockCollectionUpdateMany).toHaveBeenCalledTimes(1);
+  const [{ data }] = mockCollectionUpdateMany.mock.calls[0] as [{ data: Record<string, unknown> }];
+  return data.contextLanguage;
 }
 
 const GENERATED_CONTEXT = '# Kronika města\n\n| Pole | Hodnota |\n| --- | --- |\n| Datace | 1348 |';
@@ -96,6 +104,7 @@ const CATALOG_HTML = `<html><head><title>Katalog</title><style>body { color: red
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockCollectionUpdateMany.mockResolvedValue({ count: 1 });
   // První volání = kontext, druhé = metadata z uloženého kontextu (na pozadí)
   mockCreate.mockResolvedValue({
     model: 'claude-test',
@@ -107,17 +116,20 @@ beforeEach(() => {
 });
 
 describe('prompty POST /api/collections/[id]/fetch-context – přesné znění', () => {
-  function request(body: unknown): NextRequest {
+  function request(body: unknown, headers: Record<string, string>): NextRequest {
     return new NextRequest('http://localhost/api/collections/col-1/fetch-context', {
       method: 'POST',
       body: JSON.stringify(body),
-      headers: { 'Content-Type': 'application/json', 'x-locale': 'cs' },
+      headers: { 'Content-Type': 'application/json', ...headers },
     });
   }
 
   /** Počká i na extrakci metadat spuštěnou na pozadí (druhé volání modelu). */
-  async function run(body: unknown): Promise<unknown[]> {
-    const res = await fetchContext(request(body), ctx);
+  async function run(
+    body: unknown,
+    headers: Record<string, string> = { 'x-locale': 'cs' },
+  ): Promise<unknown[]> {
+    const res = await fetchContext(request(body, headers), ctx);
     expect(res.status).toBe(200);
     await vi.waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(2));
     return sentPrompts();
@@ -161,6 +173,73 @@ describe('prompty POST /api/collections/[id]/fetch-context – přesné znění'
       head: content.slice(0, 700),
       tail: content.slice(-40),
     }).toMatchSnapshot();
+  });
+
+  // Kontext v jazyce rozhraní uživatele: pro češtinu výše je znění beze změny,
+  // pro ostatní jazyky přibývá výslovný pokyn k jazyku výstupu a tentýž jazyk
+  // se uloží jako contextLanguage.
+  describe('jazyk rozhraní jiný než čeština', () => {
+    it('text od uživatele, svazek bez kontextu, X-Locale en', async () => {
+      setCollection('');
+      expect(
+        (await run({ text: 'Town chronicle, 15th-century manuscript.' }, { 'x-locale': 'en' }))[0],
+      ).toMatchSnapshot();
+      expect(savedContextLanguage()).toBe('en');
+    });
+
+    it('URL, svazek bez kontextu, Accept-Language de-DE (bez X-Locale)', async () => {
+      setCollection('');
+      expect(
+        (
+          await run(
+            { url: 'https://katalog.example.org/rukopis/42' },
+            { 'accept-language': 'de-DE,de;q=0.9' },
+          )
+        )[0],
+      ).toMatchSnapshot();
+      expect(savedContextLanguage()).toBe('de');
+    });
+
+    it('sloučení: český kontext, X-Locale en → výstup anglicky', async () => {
+      setCollection('# Původní kontext\n\nSepsáno ručně.', 'cs');
+      expect(
+        (
+          await run({ text: 'Newly found provenance: Zlatá Koruna abbey.' }, { 'x-locale': 'en' })
+        )[0],
+      ).toMatchSnapshot();
+      expect(savedContextLanguage()).toBe('en');
+    });
+
+    it('sloučení: anglický kontext, X-Locale cs → výstup česky', async () => {
+      setCollection('# Original context\n\nWritten by hand.', 'en');
+      expect(
+        (await run({ text: 'Nově zjištěná provenience: klášter Zlatá Koruna.' }))[0],
+      ).toMatchSnapshot();
+      expect(savedContextLanguage()).toBe('cs');
+    });
+
+    it('sloučení: kontext bez určeného jazyka, X-Locale cs → znění jako dosud', async () => {
+      setCollection('# Původní kontext\n\nSepsáno ručně.', null);
+      const [first] = await run({ text: 'Nově zjištěná provenience: klášter Zlatá Koruna.' });
+      setCollection('# Původní kontext\n\nSepsáno ručně.', 'cs');
+      mockCreate.mockClear();
+      mockCollectionUpdateMany.mockClear();
+      const [second] = await run({ text: 'Nově zjištěná provenience: klášter Zlatá Koruna.' });
+      expect(first).toEqual(second);
+    });
+
+    it.each([
+      ['X-Locale pl (mimo seznam)', { 'x-locale': 'pl' }],
+      ['bez hlaviček', {} as Record<string, string>],
+    ])('%s → česky, znění jako pro cs', async (_name, headers) => {
+      setCollection('');
+      const [other] = await run({ text: 'Kronika města, rukopis z 15. století.' }, headers);
+      expect(savedContextLanguage()).toBe('cs');
+      mockCreate.mockClear();
+      mockCollectionUpdateMany.mockClear();
+      const [czech] = await run({ text: 'Kronika města, rukopis z 15. století.' });
+      expect(other).toEqual(czech);
+    });
   });
 });
 

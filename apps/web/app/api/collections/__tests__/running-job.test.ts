@@ -142,6 +142,31 @@ describe('kontext svazku – běžící job s jinými parametry', () => {
     expect(mockJobCreate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['cs', 'cs'],
+    ['en', 'en'],
+    ['pl', 'cs'],
+  ])('generování: jazyk rozhraní %s jde do dat jobu jako %s', async (locale, expected) => {
+    mockJobFindFirst.mockResolvedValue(null);
+    const res = await generateContext(
+      new NextRequest('http://localhost/api/collections/col-1/generate-context', {
+        method: 'POST',
+        body: JSON.stringify({ pageIds: ['p1'] }),
+        headers: { 'Content-Type': 'application/json', 'x-locale': locale },
+      }),
+      ctx,
+    );
+
+    expect(res.status).toBe(200);
+    const [{ data }] = mockJobCreate.mock.calls[0] as [{ data: { jobData: string } }];
+    expect(JSON.parse(data.jobData)).toEqual({
+      collectionId: 'col-1',
+      pageIds: ['p1'],
+      userId: 'user-1',
+      language: expected,
+    });
+  });
+
   it('generování ze stejných stránek v jiném pořadí: sleduje běžící job', async () => {
     running({ collectionId: 'col-1', pageIds: ['p2', 'p1'], userId: 'user-1' });
 
