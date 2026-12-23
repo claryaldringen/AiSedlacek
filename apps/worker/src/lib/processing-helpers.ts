@@ -13,9 +13,14 @@ import { truncateContext } from './batch-utils';
 
 // ── getPreviousPageContext ────────────────────────────────────
 
+/**
+ * Přepisy předchozích stránek svazku jako kontext pro OCR. `language` je cílový
+ * jazyk jobu – podle něj se píší popisky stránek (česky jen pro češtinu).
+ */
 export async function getPreviousPageContext(
   collectionId: string | null,
   currentPageId: string,
+  language?: string,
   limit: number = 3,
 ): Promise<string | undefined> {
   if (!collectionId) return undefined;
@@ -45,6 +50,7 @@ export async function getPreviousPageContext(
     previousPages
       .reverse()
       .map((p: { document?: { transcription: string } | null }) => p.document?.transcription ?? ''),
+    language,
   );
   return truncateContext(text, 500);
 }
@@ -175,7 +181,8 @@ function isUniqueViolation(e: unknown): boolean {
  *    a nastaví `batchId = jobId` (značka, že tento job stránku už přegeneroval),
  *  - nahradí glosář,
  *  - upsertne překlad v jazyce výsledku; jeho per-jazykový `context`/`glossaryJson`
- *    vynuluje, aby se zobrazil nový kontext a glosář dokumentu.
+ *    vynuluje, aby se zobrazil nový kontext a glosář dokumentu (neprázdný vlastní
+ *    kontext překladu předtím uloží jako verzi `context:<jazyk>`).
  * Překlady v ostatních jazycích zůstávají beze změny.
  *
  * Číslo verze se alokuje uvnitř transakce; při kolizi se souběžným zápisem verze
@@ -196,7 +203,7 @@ export async function regenerateDocumentResult(
       return await prisma.$transaction(async (tx) => {
         const current = await tx.document.findUniqueOrThrow({
           where: { id: documentId },
-          include: { translations: { select: { language: true, text: true } } },
+          include: { translations: { select: { language: true, text: true, context: true } } },
         });
 
         const previous: { field: string; content: string }[] = [];
@@ -209,6 +216,11 @@ export async function regenerateDocumentResult(
         const currentTranslation = current.translations.find((t) => t.language === language);
         if (currentTranslation && currentTranslation.text !== result.translation) {
           previous.push({ field: `translation:${language}`, content: currentTranslation.text });
+        }
+        // Vlastní kontext překladu se níže nuluje (zobrazí se nový kontext dokumentu).
+        // Může nést ruční úpravu nebo placenou opravu (fix-contexts) – jde do historie.
+        if (currentTranslation?.context) {
+          previous.push({ field: `context:${language}`, content: currentTranslation.context });
         }
 
         if (previous.length > 0) {
@@ -333,7 +345,8 @@ export async function findDedupSourceDocument(
       outputTokens: { gt: 0 },
     },
     orderBy: { createdAt: 'desc' },
-    include: { translations: true, glossary: true },
+    // Překlady od nejstaršího – z nich se vybírá zdroj pro překlad do dalšího jazyka
+    include: { translations: { orderBy: { createdAt: 'asc' } }, glossary: true },
   });
 }
 

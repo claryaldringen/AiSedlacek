@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { languagesOutranking, visibleTranslation } from '../visible-translation';
+import {
+  languagesOutranking,
+  visibleTranslation,
+  hasOwnContext,
+  visibleContext,
+  visibleGlossary,
+} from '../visible-translation';
 
 describe('languagesOutranking – kdy se překlad u cizího dokumentu zobrazí (filtr v DB)', () => {
   it('jazyk UI nic nepřebije', () => {
@@ -65,4 +71,39 @@ describe('visibleTranslation – překlad zobrazený v panelu (a prohledávaný)
   it('dokument bez překladů nemá co zobrazit', () => {
     expect(visibleTranslation([], 'cs', false)).toBeUndefined();
   });
+});
+
+describe('visibleContext / visibleGlossary – co se u překladu zobrazuje', () => {
+  const DOC_GLOSSARY = [{ term: 'groš', definition: 'stříbrná mince' }];
+
+  it('vlastní kontext překladu má přednost před kontextem dokumentu', () => {
+    expect(visibleContext({ context: 'Own' }, 'Dokument')).toBe('Own');
+    expect(hasOwnContext({ context: 'Own' })).toBe(true);
+  });
+
+  it.each([[null], [undefined], ['']])('vlastní kontext %j → kontext dokumentu', (context) => {
+    expect(visibleContext({ context }, 'Dokument')).toBe('Dokument');
+    expect(hasOwnContext({ context })).toBe(false);
+  });
+
+  it('bez překladu → kontext dokumentu (i null)', () => {
+    expect(visibleContext(undefined, 'Dokument')).toBe('Dokument');
+    expect(visibleContext(null, null)).toBeNull();
+  });
+
+  it('vlastní glosář překladu má přednost', () => {
+    expect(
+      visibleGlossary(
+        { glossaryJson: '[{"term":"groš","definition":"a silver coin"}]' },
+        DOC_GLOSSARY,
+      ),
+    ).toEqual([{ term: 'groš', definition: 'a silver coin' }]);
+  });
+
+  it.each([[null], [undefined], [''], ['[{"term":'], ['{"term":"a"}']])(
+    'glossaryJson %j → glosář dokumentu',
+    (glossaryJson) => {
+      expect(visibleGlossary({ glossaryJson }, DOC_GLOSSARY)).toBe(DOC_GLOSSARY);
+    },
+  );
 });

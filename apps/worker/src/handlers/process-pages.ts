@@ -6,10 +6,11 @@
  */
 
 import crypto from 'crypto';
-import { LANGUAGE_NAMES } from '../lib/languages';
+import { LANGUAGE_NAMES, requireTranslationLanguage } from '../lib/languages';
 import { isCliMode } from '../lib/llm';
 import { chargedCreditsOf, createBilledMessage, logUnbilledCharges } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
+import { createVersion } from '@ai-sedlacek/db/versioning';
 import {
   consumeCredits,
   getCreditState,
@@ -59,7 +60,9 @@ import {
   buildOcrUserPrompt,
   buildTranslateDocumentPrompt,
   isRefusalBilled,
+  isTranslationLanguage,
   ocrUserPrompt,
+  type TranslationLanguage,
 } from '@ai-sedlacek/shared';
 
 /**
@@ -192,11 +195,15 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     userId,
     pageIds: rawPageIds,
     collectionId,
-    language,
     mode,
     regenerate = false,
     resume,
   } = data;
+  // Jazyk jde do promptů (OCR i překlad existujících dokumentů) – ověřit hned,
+  // než se sáhne na stránky, cokoli rezervuje nebo zavolá model. Routa jiný
+  // jazyk než ze seznamu nepřijme; tohle chrání před staršími a ručně
+  // založenými joby (job skončí chybou, stránky se vrátí do výchozího stavu).
+  const language = requireTranslationLanguage(data.language, 'Cílový jazyk zpracování');
 
   // Load collection name for transaction descriptions
   let collectionName: string | null = null;
@@ -360,7 +367,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
         page.document.translations.length > 0
           ? await loadTranslationSource(page.document.id)
           : null;
-      const sourceTranslation = source?.translations[0];
+      const sourceTranslation = source ? pickTranslationSource(source.translations) : undefined;
       if (source && sourceTranslation) {
         // Placený krok – zrušený job ani ukončovaný worker ho už nespouští
         const stop = await jobInterruption(jobId);
@@ -498,9 +505,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
       // jazyka se poznamená u stránky i v jobu.
       let translationError: string | null = null;
       if (!hasTargetTranslation) {
-        const sourceTranslation = existingByHash.translations[0] as
-          | { language: string; text: string }
-          | undefined;
+        const sourceTranslation = pickTranslationSource(existingByHash.translations);
         if (sourceTranslation) {
           try {
             await translateExistingDocument(
@@ -667,11 +672,16 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
 
     // Get previous context from the first page's collection
     const firstPage = batch[0]!;
-    const previousContext = await getPreviousPageContext(firstPage.collectionId, firstPage.pageId);
+    const previousContext = await getPreviousPageContext(
+      firstPage.collectionId,
+      firstPage.pageId,
+      language,
+    );
 
     // Build user prompt — localized so Claude responds in the target language
-    // (česky jen pro češtinu; cílový jazyk je v promptu výslovně, viz ocrUserPrompt)
-    const userPrompt = buildOcrUserPrompt(language, firstPage.collectionContext);
+    // (česky jen pro češtinu; cílový jazyk je v promptu výslovně, viz ocrUserPrompt).
+    // V režimu `translate` žádá překlad, ne přepis.
+    const userPrompt = buildOcrUserPrompt(language, firstPage.collectionContext, mode);
     const promptText = `${previousContext ?? ''}\n${userPrompt}`;
     const holdFor = (pageCount: number): number =>
       ocrBatchReservationCredits(pageCount, promptText, mode);
@@ -1197,9 +1207,22 @@ function declinedAttemptCharges(
 }
 
 /**
+ * Překlad, ze kterého se dokument překládá do dalšího jazyka: nejstarší překlad
+ * v jazyce ze seznamu jazyků překladu (typicky ten z OCR). Překlad pod historickým
+ * kódem mimo seznam se přeskočí, pokud má dokument vedle něj platný; když platný
+ * není žádný, vrátí se nejstarší a `translateExistingDocument` na něm skončí
+ * chybou stránky (bez rezervace a volání). `oldestFirst` = seřazeno od nejstaršího.
+ */
+export function pickTranslationSource<T extends { language: string }>(
+  oldestFirst: readonly T[],
+): T | undefined {
+  return oldestFirst.find((tr) => isTranslationLanguage(tr.language)) ?? oldestFirst[0];
+}
+
+/**
  * Zdroj pro překlad existujícího dokumentu do dalšího jazyka: kontext, glosář
- * a nejstarší překlad (ten z OCR). Načítá se až pro stránku, která se opravdu
- * překládá – ne pro každou stránku jobu.
+ * a překlady od nejstaršího (zdroj z nich vybere `pickTranslationSource`).
+ * Načítá se až pro stránku, která se opravdu překládá – ne pro každou stránku jobu.
  */
 async function loadTranslationSource(documentId: string): Promise<{
   id: string;
@@ -1216,7 +1239,6 @@ async function loadTranslationSource(documentId: string): Promise<{
       translations: {
         select: { language: true, text: true },
         orderBy: { createdAt: 'asc' },
-        take: 1,
       },
     },
   });
@@ -1266,11 +1288,17 @@ async function translateExistingDocument(
   userId: string,
   doc: { id: string; context: string; glossary: { term: string; definition: string }[] },
   sourceTranslation: { language: string; text: string },
-  targetLanguage: string,
+  targetLanguage: TranslationLanguage,
   collectionLabel: string,
   collectionId: string | null,
 ): Promise<void> {
-  const targetLang = LANGUAGE_NAMES[targetLanguage] ?? targetLanguage;
+  const targetLang = LANGUAGE_NAMES[targetLanguage];
+  // Zdrojový jazyk je z DB – překlad uložený pod kódem mimo seznam (starší data)
+  // se do promptu nedostane; stránka skončí chybou bez rezervace a bez volání.
+  const sourceLanguage = requireTranslationLanguage(
+    sourceTranslation.language,
+    'Jazyk uloženého překladu dokumentu',
+  );
 
   await prisma.processingJob.update({
     where: { id: jobId },
@@ -1279,7 +1307,7 @@ async function translateExistingDocument(
 
   // Jeden prompt přeloží překlad, kontext i glosář
   const prompt = buildTranslateDocumentPrompt({
-    sourceLanguage: sourceTranslation.language,
+    sourceLanguage,
     targetLanguage,
     translation: sourceTranslation.text,
     context: doc.context,
@@ -1325,6 +1353,23 @@ async function translateExistingDocument(
         `(${response.text.length} chars, ${response.model}) – not saved`,
     );
     throw new JobError('unknown', TRANSLATION_UNPARSEABLE_MESSAGE);
+  }
+
+  // Překlad v cílovém jazyce tu běžně ještě není (stránka se jinak přeskočí). Kdyby
+  // mezitím vznikl (souběžný job, ruční úprava) a měl vlastní kontext, upsert by
+  // ho přepsal – předchozí neprázdný kontext proto jde do historie.
+  const overwritten = await prisma.translation.findUnique({
+    where: { documentId_language: { documentId: doc.id, language: targetLanguage } },
+    select: { context: true },
+  });
+  if (overwritten?.context && overwritten.context !== (parsed.context || null)) {
+    await createVersion(
+      doc.id,
+      `context:${targetLanguage}`,
+      overwritten.context,
+      'ai_regenerate',
+      response.model,
+    );
   }
 
   // Save the translated content

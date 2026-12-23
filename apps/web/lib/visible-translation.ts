@@ -1,4 +1,5 @@
 import { TRANSLATION_LANGUAGES } from '@ai-sedlacek/shared';
+import { parseGlossaryJson } from './page-actions';
 
 function languageRank(language: string): number {
   const index = (TRANSLATION_LANGUAGES as readonly string[]).indexOf(language);
@@ -37,4 +38,37 @@ export function languagesOutranking(language: string, locale: string): string[] 
   if (language === locale) return [];
   const rank = languageRank(language);
   return [locale, ...TRANSLATION_LANGUAGES.filter((l) => l !== locale && languageRank(l) < rank)];
+}
+
+/**
+ * Má překlad vlastní kontext? Vzniká překladem dokumentu do dalšího jazyka;
+ * překlad z OCR ho nemá a zobrazuje kontext dokumentu. Prázdný text = žádný.
+ */
+export function hasOwnContext(
+  translation: { context?: string | null } | null | undefined,
+): translation is { context: string } {
+  return Boolean(translation?.context);
+}
+
+/**
+ * Kontext, který se u překladu zobrazuje: vlastní kontext překladu, jinak
+ * kontext dokumentu. Jediné místo s tímto pravidlem – podle něj se kontext
+ * ukazuje (panel, veřejné zobrazení), posílá do chatu i ukládá (PATCH dokumentu).
+ */
+export function visibleContext<C extends string | null>(
+  translation: { context?: string | null } | null | undefined,
+  documentContext: C,
+): string | C {
+  return hasOwnContext(translation) ? translation.context : documentContext;
+}
+
+/**
+ * Glosář, který se u překladu zobrazuje: vlastní glosář překladu (`glossaryJson`),
+ * jinak – i při poškozeném JSON – glosář dokumentu.
+ */
+export function visibleGlossary(
+  translation: { glossaryJson?: string | null } | null | undefined,
+  documentGlossary: { term: string; definition: string }[],
+): { term: string; definition: string }[] {
+  return parseGlossaryJson(translation?.glossaryJson, documentGlossary);
 }

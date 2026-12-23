@@ -12,12 +12,7 @@ import { writeFile, unlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { randomUUID } from 'crypto';
-import {
-  buildCliImagePrompt,
-  buildCliOcrUserPrompt,
-  ocrBatchSystemPrompt,
-  ocrSystemPrompt,
-} from '@ai-sedlacek/shared';
+import { buildCliImagePrompt, buildCliOcrUserPrompt, ocrSystemPrompt } from '@ai-sedlacek/shared';
 import { parseOcrJson } from './parse';
 import type { OcrAttemptUsage } from './process';
 import type { ProcessingMode, StructuredOcrResult } from './types';
@@ -269,9 +264,11 @@ export async function processWithClaudeBatchCli(
       options?.language,
     );
 
-    // Same system prompt as batch API version (includes BATCH_OCR_INSTRUCTION
-    // for consistency, though with single image it's not strictly needed)
-    const systemPrompt = ocrBatchSystemPrompt(options?.mode);
+    // Systémový prompt jedné stránky – CLI dostává obrázky po jednom a výstup
+    // vynucuje JSON schéma jednoho objektu (`--json-schema`). Dodatek pro dávky
+    // (výstup JSONL s `imageIndex` pro víc obrázků) tomu odporoval a parser na
+    // něm nezávisí: index stránky určuje tato smyčka, ne model.
+    const systemPrompt = ocrSystemPrompt(options?.mode);
 
     const tmpPath = await saveTempImage(img.buffer);
     try {

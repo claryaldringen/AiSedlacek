@@ -9,9 +9,12 @@ const mockCollectionFindUnique = vi.fn();
 const mockJobFindFirst = vi.fn();
 const mockJobCreate = vi.fn();
 const mockCheckBalance = vi.fn();
+// Počet kontextů k opravě (countDocumentContextsToFix – úzký raw dotaz bez textů)
+const mockQueryRaw = vi.fn();
 
 vi.mock('@/lib/infrastructure/db', () => ({
   prisma: {
+    $queryRaw: (...args: unknown[]) => mockQueryRaw(...args),
     collection: { findUnique: (...args: unknown[]) => mockCollectionFindUnique(...args) },
     processingJob: {
       findFirst: (...args: unknown[]) => mockJobFindFirst(...args),
@@ -69,6 +72,8 @@ beforeEach(() => {
     context: 'Kontext svazku',
     pages: [{ id: 'p1' }],
   });
+  mockQueryRaw.mockReset();
+  mockQueryRaw.mockResolvedValue([{ count: 1 }]);
   mockCheckBalance.mockResolvedValue({
     balance: 1_000_000,
     reserved: 0,
@@ -142,6 +147,31 @@ describe('kontext svazku – běžící job s jinými parametry', () => {
     expect(mockJobCreate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['cs', 'cs'],
+    ['en', 'en'],
+    ['pl', 'cs'],
+  ])('generování: jazyk rozhraní %s jde do dat jobu jako %s', async (locale, expected) => {
+    mockJobFindFirst.mockResolvedValue(null);
+    const res = await generateContext(
+      new NextRequest('http://localhost/api/collections/col-1/generate-context', {
+        method: 'POST',
+        body: JSON.stringify({ pageIds: ['p1'] }),
+        headers: { 'Content-Type': 'application/json', 'x-locale': locale },
+      }),
+      ctx,
+    );
+
+    expect(res.status).toBe(200);
+    const [{ data }] = mockJobCreate.mock.calls[0] as [{ data: { jobData: string } }];
+    expect(JSON.parse(data.jobData)).toEqual({
+      collectionId: 'col-1',
+      pageIds: ['p1'],
+      userId: 'user-1',
+      language: expected,
+    });
+  });
+
   it('generování ze stejných stránek v jiném pořadí: sleduje běžící job', async () => {
     running({ collectionId: 'col-1', pageIds: ['p2', 'p1'], userId: 'user-1' });
 
@@ -153,6 +183,53 @@ describe('kontext svazku – běžící job s jinými parametry', () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ code: 'job_running', jobId: 'job-running' });
   });
+
+  it.each([
+    ['běžící job v en, požadavek v cs', { language: 'en' }, 'cs'],
+    ['běžící job v cs, požadavek v en', { language: 'cs' }, 'en'],
+    ['starý job bez jazyka (= cs), požadavek v en', {}, 'en'],
+  ])(
+    'generování ze stejných stránek v jiném jazyce (%s): 409 bez jobId',
+    async (_n, extra, locale) => {
+      running({ collectionId: 'col-1', pageIds: ['p1'], userId: 'user-1', ...extra });
+
+      const res = await generateContext(
+        new NextRequest('http://localhost/api/collections/col-1/generate-context', {
+          method: 'POST',
+          body: JSON.stringify({ pageIds: ['p1'] }),
+          headers: { 'Content-Type': 'application/json', 'x-locale': locale },
+        }),
+        ctx,
+      );
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'job_running_other' });
+      expect(mockJobCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['starý job bez jazyka (= cs), požadavek v cs', {}, 'cs'],
+    ['jazyk mimo seznam v datech jobu (= cs), požadavek v cs', { language: 'pl' }, 'cs'],
+    ['běžící job v en, požadavek v en', { language: 'en' }, 'en'],
+  ])(
+    'generování ze stejných stránek ve stejném jazyce (%s): sleduje běžící job',
+    async (_n, extra, locale) => {
+      running({ collectionId: 'col-1', pageIds: ['p1'], userId: 'user-1', ...extra });
+
+      const res = await generateContext(
+        new NextRequest('http://localhost/api/collections/col-1/generate-context', {
+          method: 'POST',
+          body: JSON.stringify({ pageIds: ['p1'] }),
+          headers: { 'Content-Type': 'application/json', 'x-locale': locale },
+        }),
+        ctx,
+      );
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'job_running', jobId: 'job-running' });
+    },
+  );
 
   it('překlad kontextu do jiného jazyka: 409 bez jobId', async () => {
     running({ collectionId: 'col-1', targetLanguage: 'de', userId: 'user-1' });
@@ -175,4 +252,91 @@ describe('kontext svazku – běžící job s jinými parametry', () => {
       expect(await res.json()).toEqual(OTHER_PARAMS);
     },
   );
+});
+
+// Oprava kontextů: dokument bez kontextu se neopravuje (worker pro něj model
+// nevolá), proto se nepočítá do průběhu a svazek bez jediného kontextu job nezaloží.
+describe('fix-document-contexts – dokumenty bez kontextu', () => {
+  it('do průběhu jobu jdou jen dokumenty s kontextem', async () => {
+    mockCollectionFindUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      context: 'Kontext svazku',
+      pages: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }, { id: 'p4' }],
+    });
+    // Dva ze čtyř dokumentů mají neprázdný kontext, jeden překlad má vlastní (jiný)
+    mockQueryRaw.mockReset();
+    mockQueryRaw.mockResolvedValue([{ count: 3 }]);
+
+    const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);
+
+    expect(res.status).toBe(200);
+    // Průběh jobu = počet volání modelu (různé texty kontextu na dokument)
+    expect(mockJobCreate.mock.calls[0]![0].data.totalPages).toBe(3);
+  });
+
+  it('žádný dokument nemá kontext: 422 bez kontroly kreditu a bez jobu', async () => {
+    mockCollectionFindUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      context: 'Kontext svazku',
+      pages: [{ id: 'p1' }, { id: 'p2' }],
+    });
+    mockQueryRaw.mockReset();
+    mockQueryRaw.mockResolvedValue([{ count: 0 }]);
+
+    const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({
+      error: 'Žádný dokument svazku nemá kontext, který by šlo opravit',
+    });
+    expect(mockCheckBalance).not.toHaveBeenCalled();
+    expect(mockJobCreate).not.toHaveBeenCalled();
+  });
+});
+
+// Překlad kontextu do jazyka, ve kterém už je, je placené volání bez užitku.
+describe('translate-context – kontext už je v cílovém jazyce', () => {
+  function setContextLanguage(contextLanguage: string | null): void {
+    mockCollectionFindUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      context: 'Kontext svazku',
+      contextLanguage,
+      pages: [],
+    });
+  }
+
+  it.each([
+    ['en', 'en'],
+    ['cs', 'cs'],
+    // Neurčený jazyk kontextu = čeština (stejně jako v UI a v promptu)
+    [null, 'cs'],
+  ])('kontext %s → %s: 400 bez kontroly kreditu a bez jobu', async (from, to) => {
+    setContextLanguage(from);
+
+    const res = await translateContext(post('translate-context', { targetLanguage: to }), ctx);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'Kontext svazku už je v tomto jazyce – překlad není potřeba',
+    });
+    expect(mockJobFindFirst).not.toHaveBeenCalled();
+    expect(mockCheckBalance).not.toHaveBeenCalled();
+    expect(mockJobCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cs', 'en'],
+    [null, 'en'],
+    ['en', 'cs'],
+  ])('kontext %s → %s: job se založí', async (from, to) => {
+    setContextLanguage(from);
+
+    const res = await translateContext(post('translate-context', { targetLanguage: to }), ctx);
+
+    expect(res.status).toBe(200);
+    expect(mockJobCreate).toHaveBeenCalledTimes(1);
+  });
 });

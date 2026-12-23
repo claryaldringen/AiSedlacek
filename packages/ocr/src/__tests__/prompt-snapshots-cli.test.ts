@@ -50,9 +50,12 @@ import { processWithClaudeCli, processWithClaudeBatchCli } from '../process-cli.
 const JPEG = Buffer.from([0xff, 0xd8, 0xff]);
 const USER_CS =
   'Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky (translationLanguage: "cs").';
-const USER_DE =
-  'Transcribe the text from this manuscript. Write the translation, the context and the glossary in German (translationLanguage: "de").';
+// Režim `translate`: pokyn k překladu, ne k přepisu (ocrUserPrompt(…, 'translate'))
+const USER_TRANSLATE_DE =
+  'Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").';
 const PREVIOUS = '[Stránka 1]\nIn nomine Domini';
+// Pro jiný cílový jazyk než češtinu worker popisuje stránky anglicky (buildPreviousPagesContext)
+const PREVIOUS_EN = '[Page 1]\nIn nomine Domini';
 
 /** Textové soubory předané CLI (systémový prompt a zadání), v pořadí zápisu. */
 function sentToCli(): { path: string; content: string }[] {
@@ -71,7 +74,15 @@ describe('prompty OCR přes claude CLI – přesné znění', () => {
   });
 
   it('jedna stránka, režim translate, kontext předchozích stránek, němčina', async () => {
-    await processWithClaudeCli(JPEG, USER_DE, undefined, undefined, PREVIOUS, 'translate', 'de');
+    await processWithClaudeCli(
+      JPEG,
+      USER_TRANSLATE_DE,
+      undefined,
+      undefined,
+      PREVIOUS_EN,
+      'translate',
+      'de',
+    );
     expect(sentToCli()).toMatchSnapshot();
   });
 
@@ -88,7 +99,7 @@ describe('prompty OCR přes claude CLI – přesné znění', () => {
   });
 
   it('dávka 1 stránky, režim translate, bez kontextu', async () => {
-    await processWithClaudeBatchCli([{ buffer: JPEG, pageId: 'p0', index: 0 }], USER_DE, {
+    await processWithClaudeBatchCli([{ buffer: JPEG, pageId: 'p0', index: 0 }], USER_TRANSLATE_DE, {
       mode: 'translate',
     });
     expect(sentToCli()).toMatchSnapshot();

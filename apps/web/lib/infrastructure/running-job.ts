@@ -4,14 +4,18 @@
  * zpracovala (a zaplatila) dvakrát a druhý běh by přepsal výsledek prvního.
  */
 import { NextResponse } from 'next/server';
+import { isTranslationLanguage } from '@ai-sedlacek/shared';
 import { prisma } from './db';
 
 type Translator = (key: string, values?: Record<string, string | number>) => string;
 
 type TextJobTarget =
   | { type: 'fix-contexts'; collectionId: string }
-  /** Generování kontextu z vybraných stránek – běžící job sledovat jen se stejnými stránkami. */
-  | { type: 'generate-context'; collectionId: string; pageIds: string[] }
+  /**
+   * Generování kontextu z vybraných stránek – běžící job sledovat jen se stejnými
+   * stránkami a stejným jazykem kontextu (jazyk rozhraní, `jobData.language`).
+   */
+  | { type: 'generate-context'; collectionId: string; pageIds: string[]; language: string }
   /** Překlad kontextu – běžící job sledovat jen se stejným cílovým jazykem. */
   | { type: 'translate-context'; collectionId: string; targetLanguage: string }
   | { type: 'retranslate'; documentId: string; language: string };
@@ -25,12 +29,12 @@ function sameIdSet(a: unknown[], b: string[]): boolean {
 
 /**
  * Má běžící job stejné parametry jako požadovaná akce? Generování kontextu
- * z jiných stránek nebo překlad do jiného jazyka by po sledování ukázal výsledek,
+ * z jiných stránek či v jiném jazyce nebo překlad do jiného jazyka by po sledování ukázal výsledek,
  * který uživatel nechtěl. Nečitelný `jobData` se bere jako jiné parametry.
  */
 function sameParameters(target: TextJobTarget, jobData: string | null): boolean {
   if (target.type !== 'generate-context' && target.type !== 'translate-context') return true;
-  let data: { pageIds?: unknown; targetLanguage?: unknown } | null;
+  let data: { pageIds?: unknown; targetLanguage?: unknown; language?: unknown } | null;
   try {
     data = JSON.parse(jobData ?? '') as typeof data;
   } catch {
@@ -38,7 +42,14 @@ function sameParameters(target: TextJobTarget, jobData: string | null): boolean 
   }
   if (typeof data !== 'object' || data === null) return false;
   if (target.type === 'translate-context') return data.targetLanguage === target.targetLanguage;
-  return Array.isArray(data.pageIds) && sameIdSet(data.pageIds, target.pageIds);
+  // Jazyk běžícího jobu tak, jak ho vezme worker (generateContextLanguage):
+  // chybí (job založený před zavedením) nebo je mimo seznam → čeština
+  const runningLanguage = isTranslationLanguage(data.language) ? data.language : 'cs';
+  return (
+    Array.isArray(data.pageIds) &&
+    sameIdSet(data.pageIds, target.pageIds) &&
+    runningLanguage === target.language
+  );
 }
 
 /**

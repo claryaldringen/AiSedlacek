@@ -4,6 +4,7 @@
 
 import { chargedCreditsOf, createBilledMessage } from '../lib/billed-message';
 import { JobError } from '../lib/job-error';
+import { requireTranslationLanguage } from '../lib/languages';
 import { prisma } from '@ai-sedlacek/db';
 import { LLM_MAX_TOKENS, TEXT_MODEL, buildRetranslatePrompt } from '@ai-sedlacek/shared';
 import { finishRunningJob } from '../lib/job-status';
@@ -53,7 +54,10 @@ export interface RetranslateJobData {
 
 export async function handleRetranslate(jobId: string, data: RetranslateJobData): Promise<void> {
   const { documentId, language, userId, previousTranslation } = data;
-  const targetLang = language || 'cs';
+  // Jazyk jde do promptu – ověřit dřív, než se cokoli rezervuje (neurčený = čeština)
+  const targetLang = language
+    ? requireTranslationLanguage(language, 'Cílový jazyk retranslace')
+    : 'cs';
   const s = getSteps(targetLang);
 
   await prisma.processingJob.update({

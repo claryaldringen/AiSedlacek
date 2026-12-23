@@ -27,6 +27,11 @@ interface ProposedUpdate {
 
 interface DocumentChatProps {
   documentId: string;
+  /**
+   * Jazyk zobrazeného překladu – chat dostane právě tento překlad a návrh
+   * opravy překladu se do něj i zapíše (`onApplyUpdate` v rodiči).
+   */
+  translationLanguage: string;
   currentFields: { transcription: string; translation: string; context: string };
   onApplyUpdate: (field: string, content: string) => void;
   onTokenUsage?: (usage: ChatTokenUsage) => void;
@@ -156,6 +161,7 @@ function computeLineDiff(oldText: string, newText: string): DiffSegment[] {
 
 export function DocumentChat({
   documentId,
+  translationLanguage,
   currentFields,
   onApplyUpdate,
   onTokenUsage,
@@ -195,11 +201,13 @@ export function DocumentChat({
     scrollToBottom();
   }, [messages, scrollToBottom]);
 
+  // Nový dokument nebo jiný zobrazený překlad = nová konverzace: návrhy z té
+  // staré vznikly nad jiným textem a zapsaly by se do jiného překladu.
   useEffect(() => {
     setMessages([]);
     setInput('');
     setAppliedUpdates(new Set());
-  }, [documentId]);
+  }, [documentId, translationLanguage]);
 
   const handleSend = useCallback(async (): Promise<void> => {
     const text = input.trim();
@@ -229,7 +237,7 @@ export function DocumentChat({
       const res = await apiFetch(`/api/documents/${documentId}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: allMessages }),
+        body: JSON.stringify({ messages: allMessages, translationLanguage }),
         signal: abortController.signal,
       });
 
@@ -291,7 +299,7 @@ export function DocumentChat({
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [input, messages, documentId, streaming, t]);
+  }, [input, messages, documentId, translationLanguage, streaming, t]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {

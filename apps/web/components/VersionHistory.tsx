@@ -102,6 +102,10 @@ export function VersionHistory({
       const lang = field.split(':')[1] ?? '';
       return t('fieldTranslation', { lang });
     }
+    if (field.startsWith('context:')) {
+      // Vlastní kontext překladu v daném jazyce
+      return t('fieldTranslationContext', { lang: field.split(':')[1] ?? '' });
+    }
     const map: Record<string, string> = {
       transcription: t('fieldTranscription'),
       context: t('fieldContext'),

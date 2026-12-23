@@ -7,7 +7,7 @@ import { InsufficientCreditError, checkBalance, runBilledCall } from '@/lib/infr
 import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { safeFetch, readBodyWithLimit, UnsafeUrlError } from '@/lib/infrastructure/safe-fetch';
-import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { contextLanguageFromRequest, getApiTranslations } from '@/lib/infrastructure/api-locale';
 import {
   withCollectionVersionRetry,
   writeCollectionContext,
@@ -23,6 +23,7 @@ import {
   estimateInputTokens,
   fetchContextSourceLabel,
   reservationCredits,
+  type TranslationLanguage,
 } from '@ai-sedlacek/shared';
 
 const MAX_FETCH_BYTES = 5 * 1024 * 1024; // 5 MB of HTML is plenty for context
@@ -50,7 +51,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   }
 
   const { url, text } = (body as { url?: string; text?: string }) ?? {};
-  const hasUrl = typeof url === 'string' && url.trim() !== '';
+  // Ořezaná URL – tatáž hodnota se stahuje, vkládá do promptu, do popisu odečtu
+  // i do seznamu zdrojů svazku
+  const sourceUrl = typeof url === 'string' ? url.trim() : '';
+  const hasUrl = sourceUrl !== '';
   const hasText = typeof text === 'string' && text.trim() !== '';
   if (!hasUrl && !hasText) {
     return NextResponse.json({ error: t('missingUrl') }, { status: 400 });
@@ -73,7 +77,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   if (hasUrl) {
     try {
-      const res = await safeFetch(url!.trim(), {
+      const res = await safeFetch(sourceUrl, {
         headers: { 'User-Agent': 'AiSedlacek/1.0 (manuscript OCR tool)' },
         signal: AbortSignal.timeout(30000),
       });
@@ -105,7 +109,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     if (newContent.length < 50) {
       return NextResponse.json({ error: 'Stránka neobsahuje dostatek textu' }, { status: 422 });
     }
-    sourceLabel = fetchContextSourceLabel(url);
+    sourceLabel = fetchContextSourceLabel(sourceUrl);
   } else {
     newContent = text!.trim();
     sourceLabel = fetchContextSourceLabel();
@@ -113,16 +117,27 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   const existingContext = collection.context || '';
 
+  // Kontext se píše v jazyce rozhraní uživatele a pod stejným jazykem se uloží
+  // (`contextLanguage`) – prompt ho říká výslovně, u sloučení i pro existující
+  // kontext v jiném jazyce.
+  const contextLanguage = contextLanguageFromRequest(request);
+
   // Use Claude to extract and merge context
   const client = new Anthropic();
   let response: Anthropic.Message;
   {
     const hasExisting = existingContext.trim().length > 0;
     const prompt = hasExisting
-      ? buildMergeContextPrompt({ existingContext, sourceLabel, newContent })
+      ? buildMergeContextPrompt({
+          existingContext,
+          sourceLabel,
+          newContent,
+          language: contextLanguage,
+          existingLanguage: collection.contextLanguage,
+        })
       : hasUrl
-        ? buildContextFromUrlPrompt(url!, newContent)
-        : buildContextFromTextPrompt(newContent);
+        ? buildContextFromUrlPrompt(sourceUrl, newContent, contextLanguage)
+        : buildContextFromTextPrompt(newContent, contextLanguage);
 
     // Rezervace maximální ceny před voláním, vyúčtování skutečné spotřeby hned
     // po něm (BIL-1) – i když se výsledek neuloží (useknutý výstup).
@@ -184,16 +199,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   // Update URLs list only when a URL was provided
   const updatedUrls = hasUrl
-    ? collection.contextUrls.includes(url!.trim())
+    ? collection.contextUrls.includes(sourceUrl)
       ? collection.contextUrls
-      : [...collection.contextUrls, url!.trim()]
+      : [...collection.contextUrls, sourceUrl]
     : collection.contextUrls;
-
-  // Detect context language from request locale header
-  const locale =
-    request.headers.get('X-Locale') ||
-    request.headers.get('Accept-Language')?.split(',')[0]?.split('-')[0] ||
-    'cs';
 
   // Save to collection – předchozí kontext jde ve stejné transakci do historie verzí
   const { updated } = await withCollectionVersionRetry(() =>
@@ -203,7 +212,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         context,
         source: 'ai_import',
         model: response.model,
-        data: { contextLanguage: locale, contextUrls: updatedUrls },
+        data: { contextLanguage, contextUrls: updatedUrls },
       }),
     ),
   );
@@ -213,11 +222,13 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   }
 
   // Extract structured metadata from context (fire-and-forget)
-  void extractMetadata(client, context, id, userId);
+  void extractMetadata(client, context, contextLanguage, id, userId);
 
   return NextResponse.json({
     context,
     contextUrls: updatedUrls,
+    // Jazyk, ve kterém je kontext napsaný a uložený – klient podle něj nabízí překlad
+    contextLanguage,
     inputTokens: response.usage.input_tokens,
     outputTokens: response.usage.output_tokens,
   });
@@ -226,11 +237,13 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 async function extractMetadata(
   client: Anthropic,
   context: string,
+  contextLanguage: TranslationLanguage,
   collectionId: string,
   userId: string,
 ): Promise<void> {
   try {
-    const prompt = buildContextMetadataPrompt(context);
+    // Zadání v jazyce kontextu: česky pro český, jinak anglická varianta
+    const prompt = buildContextMetadataPrompt(context, contextLanguage === 'cs' ? 'cs' : 'en');
 
     // I toto volání se platí (dřív bylo zadarmo) – s rezervací předem (BIL-1).
     // Bez volného kreditu se metadata přeskočí (best-effort), kontext už je uložený.

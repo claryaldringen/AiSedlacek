@@ -6,6 +6,7 @@
  * ho snapshot testy `prompt-snapshots*.test.ts` na hranici volání API.
  */
 
+import type { TranslationLanguage } from '../languages';
 import { LANGUAGE_NAMES } from './language-names';
 
 /** Režim zpracování stránky (shodný s `ProcessingMode` v `packages/ocr`). */
@@ -76,15 +77,31 @@ export function ocrImageIndexLabel(i: number): string {
  * Uživatelský prompt OCR s výslovně uvedeným cílovým jazykem. Systémový prompt
  * říká „přelož do jazyka, kterým píše uživatel“ – samotná česká věta tak pro
  * `de`/`fr`/`la` vedla k českému překladu za plnou cenu.
+ *
+ * V režimu `translate` žádá překlad, ne přepis – systémový prompt tohoto režimu
+ * přepis zakazuje a pokyn „Přepiš text…“ mu odporoval.
  */
-export function ocrUserPrompt(language: string): string {
+export function ocrUserPrompt(language: TranslationLanguage, mode?: OcrPromptMode): string {
+  if (mode === 'translate') {
+    if (language === 'cs') {
+      return (
+        'Přelož text z tohoto obrázku. Překlad, kontext a glosář napiš česky ' +
+        '(translationLanguage: "cs").'
+      );
+    }
+    const name = LANGUAGE_NAMES[language];
+    return (
+      `Translate the text in this image. Write the translation, the context and the glossary in ${name} ` +
+      `(translationLanguage: "${language}").`
+    );
+  }
   if (language === 'cs') {
     return (
       'Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky ' +
       '(translationLanguage: "cs").'
     );
   }
-  const name = LANGUAGE_NAMES[language] ?? language;
+  const name = LANGUAGE_NAMES[language];
   return (
     `Transcribe the text from this manuscript. Write the translation, the context and the glossary in ${name} ` +
     `(translationLanguage: "${language}").`
@@ -93,10 +110,15 @@ export function ocrUserPrompt(language: string): string {
 
 /**
  * Celý uživatelský prompt OCR: u svazku s kontextem se před pokyn k přepisu
- * vkládá kontext svazku (uvozený česky jen pro češtinu).
+ * (v režimu `translate` k překladu) vkládá kontext svazku (uvozený česky jen
+ * pro češtinu).
  */
-export function buildOcrUserPrompt(language: string, collectionContext: string | null): string {
-  const transcribePrompt = ocrUserPrompt(language);
+export function buildOcrUserPrompt(
+  language: TranslationLanguage,
+  collectionContext: string | null,
+  mode?: OcrPromptMode,
+): string {
+  const transcribePrompt = ocrUserPrompt(language, mode);
   const contextPrefix =
     language === 'cs'
       ? 'Kontext díla (použij pro lepší porozumění dokumentu):'
@@ -128,11 +150,14 @@ export function buildPreviousContextBlock(
 
 /**
  * Kontext z předchozích stránek svazku – jejich přepisy v pořadí stránek.
- * Zkrácení na limit tokenů dělá volající.
+ * Popisek stránky je ve stejném jazyce jako uvozovací věta
+ * (`previousContextPrefix`): česky pro český a neurčený cílový jazyk, jinak
+ * anglicky. Zkrácení na limit tokenů dělá volající.
  */
-export function buildPreviousPagesContext(transcriptions: string[]): string {
+export function buildPreviousPagesContext(transcriptions: string[], language?: string): string {
+  const pageLabel = language === undefined || language === 'cs' ? 'Stránka' : 'Page';
   return transcriptions
-    .map((transcription, i) => `[Stránka ${i + 1}]\n${transcription}`)
+    .map((transcription, i) => `[${pageLabel} ${i + 1}]\n${transcription}`)
     .join('\n\n---\n\n');
 }
 

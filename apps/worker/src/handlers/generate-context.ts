@@ -9,6 +9,8 @@ import {
   TEXT_MODEL,
   buildContextMetadataPrompt,
   buildGenerateContextPrompt,
+  isTranslationLanguage,
+  type TranslationLanguage,
 } from '@ai-sedlacek/shared';
 import { saveCollectionContext, type CollectionMetadata } from '../lib/collection-context';
 import { finishRunningJob } from '../lib/job-status';
@@ -17,6 +19,22 @@ export interface GenerateContextJobData {
   collectionId: string;
   pageIds: string[];
   userId: string;
+  /**
+   * Jazyk kontextu = jazyk rozhraní uživatele v době zadání (routa ho bere
+   * z požadavku). Chybí u jobů založených před zavedením → čeština.
+   */
+  language?: string;
+}
+
+/** Jazyk kontextu z dat jobu – jen z jazyků překladu, jinak čeština (dřívější chování). */
+export function generateContextLanguage(data: { language?: unknown }): TranslationLanguage {
+  if (isTranslationLanguage(data.language)) return data.language;
+  if (data.language !== undefined) {
+    console.warn(
+      `[Worker:generate-context] Unsupported context language ${JSON.stringify(data.language)} – using "cs"`,
+    );
+  }
+  return 'cs';
 }
 
 export async function handleGenerateContext(
@@ -24,6 +42,7 @@ export async function handleGenerateContext(
   data: GenerateContextJobData,
 ): Promise<void> {
   const { collectionId, pageIds, userId } = data;
+  const language = generateContextLanguage(data);
 
   await prisma.processingJob.update({
     where: { id: jobId },
@@ -77,6 +96,7 @@ export async function handleGenerateContext(
       label: page.displayName || page.filename,
       transcription: page.document?.transcription ?? '',
     })),
+    language,
   );
 
   // Call Claude Sonnet – s rezervací maximální ceny a vyúčtováním hned po volání
@@ -142,7 +162,8 @@ export async function handleGenerateContext(
         messages: [
           {
             role: 'user',
-            content: buildContextMetadataPrompt(context),
+            // Zadání v jazyce kontextu: česky pro český, jinak anglická varianta
+            content: buildContextMetadataPrompt(context, language === 'cs' ? 'cs' : 'en'),
           },
         ],
       },
@@ -181,13 +202,13 @@ export async function handleGenerateContext(
 
   // Save context and metadata to collection – podmíněně (ruční úprava kontextu
   // během jobu má přednost) a metadata jen do prázdných polí.
-  // Worker prompt is in Czech, so generated context is always in Czech
+  // Jazyk kontextu = jazyk, který si prompt výslovně vyžádal (jazyk rozhraní uživatele)
   await saveCollectionContext({
     jobId,
     collectionId,
     baseContext,
     context,
-    contextLanguage: 'cs',
+    contextLanguage: language,
     source: 'ai_generate',
     model: response.model,
     metadata,

@@ -154,7 +154,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 {
   "messages": [
     {
-      "content": "Máš existující kontext historického rukopisu/díla a nové informace z URL   https://katalog.example.org/rukopis/42 . Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace z URL https://katalog.example.org/rukopis/42. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
 
 Existující kontext:
 # Původní kontext
@@ -163,7 +163,7 @@ Sepsáno ručně.
 
 ---
 
-Nové informace z URL   https://katalog.example.org/rukopis/42 :
+Nové informace z URL https://katalog.example.org/rukopis/42:
 Katalog Domů | Sbírky Kronika města Rukopis z 15. století , signatura XVII A 1.",
       "role": "user",
     },
@@ -184,15 +184,15 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
 
 URL: https://katalog.example.org/dlouhy
 
 Text stránky:
-slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo ",
-  "length": 30539,
+slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo slovo",
+  "length": 30540,
   "tail": "vo slovo slovo slovo slovo slovo slovo …",
 }
 `;
@@ -212,7 +212,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je.
 
@@ -220,6 +220,132 @@ URL: https://katalog.example.org/rukopis/42
 
 Text stránky:
 Katalog Domů | Sbírky Kronika města Rukopis z 15. století , signatura XVII A 1.",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > jazyk rozhraní jiný než čeština > URL, svazek bez kontextu, Accept-Language de-DE (bez X-Locale) 1`] = `
+{
+  "messages": [
+    {
+      "content": "Z následujícího textu webové stránky extrahuj informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
+
+- Název díla
+- Autor / původ
+- Datace
+- Jazyk
+- Knihovna / úložiště
+- Signatura
+- Fyzický popis (materiál, rozměry, počet folií)
+- Obsah / popis díla
+- Historický kontext
+- Provenience (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown. Ignoruj navigaci, reklamy a nepodstatné části stránky. Pokud některé informace nejsou dostupné, nevymýšlej je. Write the entire output in German, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
+
+URL: https://katalog.example.org/rukopis/42
+
+Text stránky:
+Katalog Domů | Sbírky Kronika města Rukopis z 15. století , signatura XVII A 1.",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > jazyk rozhraní jiný než čeština > sloučení: anglický kontext, X-Locale cs → výstup česky 1`] = `
+{
+  "messages": [
+    {
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa. Celý výstup napiš česky – i informace z existujícího kontextu, který je v jiném jazyce.
+
+Existující kontext:
+# Original context
+
+Written by hand.
+
+---
+
+Nové informace zadané uživatelem:
+Nově zjištěná provenience: klášter Zlatá Koruna.",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > jazyk rozhraní jiný než čeština > sloučení: český kontext, X-Locale en → výstup anglicky 1`] = `
+{
+  "messages": [
+    {
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa. Write the entire output in English, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
+
+Existující kontext:
+# Původní kontext
+
+Sepsáno ručně.
+
+---
+
+Nové informace zadané uživatelem:
+Newly found provenance: Zlatá Koruna abbey.",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > jazyk rozhraní jiný než čeština > text od uživatele, svazek bez kontextu, X-Locale en > metadata 1`] = `
+{
+  "messages": [
+    {
+      "content": "Extract structured metadata from the following historical manuscript context. Return ONLY a valid JSON object without markdown backticks, without any other text. Write all values in English.
+
+Format:
+{
+  "title": "work title or null",
+  "author": "author or null",
+  "yearFrom": number or null,
+  "yearTo": number or null,
+  "librarySignature": "library signature or null",
+  "abstract": "brief description up to 200 characters or null"
+}
+
+Context:
+# Kronika města
+
+| Pole | Hodnota |
+| --- | --- |
+| Datace | 1348 |",
+      "role": "user",
+    },
+  ],
+}
+`;
+
+exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění > jazyk rozhraní jiný než čeština > text od uživatele, svazek bez kontextu, X-Locale en 1`] = `
+{
+  "messages": [
+    {
+      "content": "Z následujícího textu extrahuj a uspořádej informace relevantní pro popis historického rukopisu nebo díla. Zaměř se na:
+
+- Název díla
+- Autor / původ
+- Datace
+- Jazyk
+- Knihovna / úložiště
+- Signatura
+- Fyzický popis (materiál, rozměry, počet folií)
+- Obsah / popis díla
+- Historický kontext
+- Provenience (dějiny vlastnictví)
+
+Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je. Write the entire output in English, including headings, list labels and table headers, whatever the language of these instructions and of the source material.
+
+Text:
+Town chronicle, 15th-century manuscript.",
       "role": "user",
     },
   ],
@@ -242,7 +368,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 - Fyzický popis (materiál, rozměry, počet folií)
 - Obsah / popis díla
 - Historický kontext
-- Provenance (dějiny vlastnictví)
+- Provenience (dějiny vlastnictví)
 
 Výstup formátuj jako přehledný markdown. Pokud některé informace nejsou dostupné, nevymýšlej je.
 
@@ -285,7 +411,7 @@ exports[`prompty POST /api/collections/[id]/fetch-context – přesné znění >
 {
   "messages": [
     {
-      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplicuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
+      "content": "Máš existující kontext historického rukopisu/díla a nové informace zadané uživatelem. Slouč je do jednoho koherentního textu v markdown formátu. Neduplikuj informace — pokud se nové informace překrývají s existujícími, ponech přesnější nebo úplnější verzi. Nové informace doplň na vhodná místa.
 
 Existující kontext:
 # Původní kontext

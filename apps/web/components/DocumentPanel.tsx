@@ -182,6 +182,9 @@ export function DocumentPanel({
               ...(field === 'translation'
                 ? { translationLanguage: result.translationLanguage }
                 : {}),
+              // Kontext se zapíše tam, odkud se zobrazuje (vlastní kontext
+              // zobrazeného překladu, jinak kontext dokumentu) – rozhodne server
+              ...(field === 'context' ? { contextLanguage: result.translationLanguage } : {}),
             }),
           });
           if (!res.ok) rollback();
@@ -513,6 +516,7 @@ export function DocumentPanel({
                   <div className="border-t border-slate-200">
                     <DocumentChat
                       documentId={result.id}
+                      translationLanguage={result.translationLanguage}
                       currentFields={{
                         transcription: result.transcription,
                         translation: result.translation,

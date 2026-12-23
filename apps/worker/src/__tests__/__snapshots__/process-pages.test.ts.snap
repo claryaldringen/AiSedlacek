@@ -5,13 +5,13 @@ exports[`processPages – přesné znění promptů (charakterizace) > kontext p
   {
     "language": "en",
     "mode": "transcribe+translate",
-    "previousContext": "[Stránka 1]
+    "previousContext": "[Page 1]
 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 ---
 
-[Stránka 2]
-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb…",
+[Page 2]
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb…",
     "userPrompt": "Context of the work (use for better understanding of the document):
 Kontext svazku
 
@@ -76,37 +76,6 @@ Return ONLY the JSON object, no markdown fences, no extra text.",
 ]
 `;
 
-exports[`processPages – přesné znění promptů (charakterizace) > překlad existujícího dokumentu do dalšího jazyka > jazyky mimo seznam (kód místo názvu), pl → it 1`] = `
-[
-  {
-    "messages": [
-      {
-        "content": "Translate the following historical manuscript data from pl to it. Keep all markdown formatting intact. Translate naturally — this is scholarly/academic text.
-
-Return your response as valid JSON with this exact structure:
-{
-  "translation": "the translated text in markdown",
-  "context": "the translated context in markdown",
-  "glossary": [{"term": "translated term", "definition": "translated definition"}]
-}
-
-=== TRANSLATION ===
-Polski przekład.
-
-=== CONTEXT ===
-kontekst
-
-=== GLOSSARY ===
-- **grosz**: moneta
-
-Return ONLY the JSON object, no markdown fences, no extra text.",
-        "role": "user",
-      },
-    ],
-  },
-]
-`;
-
 exports[`processPages – přesné znění promptů (charakterizace) > překlad existujícího dokumentu do dalšího jazyka > s kontextem a glosářem, en → cs 1`] = `
 [
   {
@@ -141,6 +110,61 @@ Return ONLY the JSON object, no markdown fences, no extra text.",
 ]
 `;
 
+exports[`processPages – přesné znění promptů (charakterizace) > režim translate bez kontextu svazku, jazyk cs – pokyn k překladu, ne k přepisu 1`] = `
+[
+  {
+    "language": "cs",
+    "mode": "translate",
+    "previousContext": undefined,
+    "userPrompt": "Přelož text z tohoto obrázku. Překlad, kontext a glosář napiš česky (translationLanguage: "cs").",
+  },
+]
+`;
+
+exports[`processPages – přesné znění promptů (charakterizace) > režim translate bez kontextu svazku, jazyk de – pokyn k překladu, ne k přepisu 1`] = `
+[
+  {
+    "language": "de",
+    "mode": "translate",
+    "previousContext": undefined,
+    "userPrompt": "Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").",
+  },
+]
+`;
+
+exports[`processPages – přesné znění promptů (charakterizace) > režim translate bez kontextu svazku, jazyk en – pokyn k překladu, ne k přepisu 1`] = `
+[
+  {
+    "language": "en",
+    "mode": "translate",
+    "previousContext": undefined,
+    "userPrompt": "Translate the text in this image. Write the translation, the context and the glossary in English (translationLanguage: "en").",
+  },
+]
+`;
+
+exports[`processPages – přesné znění promptů (charakterizace) > režim translate bez kontextu svazku, jazyk fr – pokyn k překladu, ne k přepisu 1`] = `
+[
+  {
+    "language": "fr",
+    "mode": "translate",
+    "previousContext": undefined,
+    "userPrompt": "Translate the text in this image. Write the translation, the context and the glossary in French (translationLanguage: "fr").",
+  },
+]
+`;
+
+exports[`processPages – přesné znění promptů (charakterizace) > režim translate bez kontextu svazku, jazyk la – pokyn k překladu, ne k přepisu 1`] = `
+[
+  {
+    "language": "la",
+    "mode": "translate",
+    "previousContext": undefined,
+    "userPrompt": "Translate the text in this image. Write the translation, the context and the glossary in Latin (translationLanguage: "la").",
+  },
+]
+`;
+
 exports[`processPages – přesné znění promptů (charakterizace) > režim translate s kontextem svazku 1`] = `
 [
   {
@@ -152,7 +176,7 @@ Tištěná edice z 19. století.
 
 ---
 
-Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš česky (translationLanguage: "cs").",
+Přelož text z tohoto obrázku. Překlad, kontext a glosář napiš česky (translationLanguage: "cs").",
   },
 ]
 `;
@@ -208,17 +232,6 @@ exports[`processPages – přesné znění promptů (charakterizace) > uživatel
     "mode": "transcribe+translate",
     "previousContext": undefined,
     "userPrompt": "Transcribe the text from this manuscript. Write the translation, the context and the glossary in Latin (translationLanguage: "la").",
-  },
-]
-`;
-
-exports[`processPages – přesné znění promptů (charakterizace) > uživatelský prompt OCR bez kontextu svazku, jazyk pl 1`] = `
-[
-  {
-    "language": "pl",
-    "mode": "transcribe+translate",
-    "previousContext": undefined,
-    "userPrompt": "Transcribe the text from this manuscript. Write the translation, the context and the glossary in pl (translationLanguage: "pl").",
   },
 ]
 `;

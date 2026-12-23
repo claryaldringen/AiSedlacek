@@ -3,6 +3,7 @@
  * dokumentu do dalšího jazyka.
  */
 
+import type { TranslationLanguage } from '../languages';
 import { LANGUAGE_NAMES, LANGUAGE_NAMES_CS_GENITIVE } from './language-names';
 
 /**
@@ -10,7 +11,7 @@ import { LANGUAGE_NAMES, LANGUAGE_NAMES_CS_GENITIVE } from './language-names';
  * která se změnila), bez něj plný překlad. Česká varianta pro `cs`, jinak anglická.
  */
 export function buildRetranslatePrompt(params: {
-  targetLang: string;
+  targetLang: TranslationLanguage;
   transcription: string;
   existingTranslation?: string;
 }): string {
@@ -36,8 +37,8 @@ ${existingTranslation}
 
 Return ONLY the updated translation in markdown, nothing else.`;
   }
-  const langName = LANGUAGE_NAMES[targetLang] ?? targetLang;
-  const langNameCs = LANGUAGE_NAMES_CS_GENITIVE[targetLang] ?? targetLang;
+  const langName = LANGUAGE_NAMES[targetLang];
+  const langNameCs = LANGUAGE_NAMES_CS_GENITIVE[targetLang];
   return targetLang === 'cs'
     ? `Přelož tento historický přepis do moderní ${langNameCs}. Zachovej strukturu, všechny reference a citace. Hranaté závorky použij pro vysvětlení archaických pojmů. Formátuj jako markdown.\n\n${transcription}`
     : `Translate this historical transcription into modern ${langName}. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.\n\n${transcription}`;
@@ -48,15 +49,15 @@ Return ONLY the updated translation in markdown, nothing else.`;
  * jazyka do druhého – jedno volání, výstup JSON.
  */
 export function buildTranslateDocumentPrompt(params: {
-  sourceLanguage: string;
-  targetLanguage: string;
+  sourceLanguage: TranslationLanguage;
+  targetLanguage: TranslationLanguage;
   translation: string;
   context: string;
   glossary: { term: string; definition: string }[];
 }): string {
   const { sourceLanguage, targetLanguage, translation, context, glossary } = params;
-  const sourceLang = LANGUAGE_NAMES[sourceLanguage] ?? sourceLanguage;
-  const targetLang = LANGUAGE_NAMES[targetLanguage] ?? targetLanguage;
+  const sourceLang = LANGUAGE_NAMES[sourceLanguage];
+  const targetLang = LANGUAGE_NAMES[targetLanguage];
   const glossaryText =
     glossary.length > 0 ? glossary.map((g) => `- **${g.term}**: ${g.definition}`).join('\n') : '';
 

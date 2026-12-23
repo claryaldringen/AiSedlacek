@@ -86,7 +86,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
           select: {
             transcription: true,
             context: true,
-            translations: { where: { language: lang }, select: { text: true } },
+            translations: { where: { language: lang }, select: { text: true, context: true } },
           },
         });
 
@@ -101,6 +101,11 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         const currentTranslation = current.translations[0];
         if (currentTranslation && currentTranslation.text !== parsed.translation) {
           previous.push({ field: `translation:${lang}`, content: currentTranslation.text });
+        }
+        // Vlastní kontext překladu se níže nuluje – může nést ruční úpravu nebo
+        // placenou opravu (fix-contexts), proto jde do historie.
+        if (currentTranslation?.context) {
+          previous.push({ field: `context:${lang}`, content: currentTranslation.context });
         }
 
         if (previous.length > 0) {

@@ -6,6 +6,7 @@ import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { isTranslationLanguage } from '@ai-sedlacek/shared';
 import { canReadPage } from '@/lib/infrastructure/authz';
 import { hideChargesFromReader } from '@/lib/infrastructure/charges';
+import { hasOwnContext } from '@/lib/visible-translation';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -61,16 +62,38 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
     return NextResponse.json({ error: t('invalidBody') }, { status: 400 });
   }
 
-  const { transcription, translation, translationLanguage, context } = body as {
+  // `contextLanguage` = jazyk překladu, u kterého klient kontext zobrazuje (web).
+  // Kontext se pak zapíše tam, odkud se zobrazuje: do vlastního kontextu překladu,
+  // pokud ho překlad má, jinak do kontextu dokumentu. Bez něj (CLI – `ais pull`
+  // stahuje kontext dokumentu) vždy do kontextu dokumentu.
+  // `contextTarget: 'translation'` = výslovný cíl (obnova verze `context:<jazyk>`):
+  // vždy vlastní kontext překladu v `contextLanguage`, i když je teď prázdný.
+  const {
+    transcription,
+    translation,
+    translationLanguage,
+    context,
+    contextLanguage,
+    contextTarget,
+  } = body as {
     transcription?: string;
     translation?: string;
     translationLanguage?: string;
     context?: string;
+    contextLanguage?: string;
+    contextTarget?: string;
   };
 
   // Validujeme před jakýmkoli zápisem, aby 400 znamenalo „nic se neuložilo". Pole jiného
   // typu než string by se jinak tiše ignorovala a klient by dostal 200.
-  const fields = { transcription, translation, translationLanguage, context };
+  const fields = {
+    transcription,
+    translation,
+    translationLanguage,
+    context,
+    contextLanguage,
+    contextTarget,
+  };
   const invalidField = Object.entries(fields).find(
     ([, value]) => value !== undefined && typeof value !== 'string',
   );
@@ -79,6 +102,16 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
       { error: `${t('invalidBody')}: ${invalidField[0]} must be a string` },
       { status: 400 },
     );
+  }
+
+  // Výslovný cíl kontextu: jen 'translation' a jen s kontextem a jazykem překladu.
+  if (
+    contextTarget !== undefined &&
+    (contextTarget !== 'translation' ||
+      typeof context !== 'string' ||
+      typeof contextLanguage !== 'string')
+  ) {
+    return NextResponse.json({ error: `${t('invalidBody')}: contextTarget` }, { status: 400 });
   }
 
   // Překlad se ukládá per jazyk – bez jazyka ho nelze uložit. Dříve se v tom případě
@@ -126,15 +159,51 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
     return NextResponse.json({ error: t('unsupportedLanguage') }, { status: 400 });
   }
 
+  // Překlad s vlastním kontextem (vzniká překladem dokumentu do dalšího jazyka):
+  // UI u něj ukazuje `Translation.context`, ne kontext dokumentu – úprava patří tam.
+  // Výslovný cíl (`contextTarget`) na vlastním kontextu netrvá – obnova verze ho
+  // vrací i překladu, který o něj mezitím přišel (vyprázdnění, regenerace).
+  const contextOwner =
+    typeof context === 'string' && typeof contextLanguage === 'string'
+      ? current.translations.find(
+          (tr) =>
+            tr.language === contextLanguage &&
+            (contextTarget === 'translation' || hasOwnContext(tr)),
+        )
+      : undefined;
+  // Překlad výslovného cíle neexistuje – nezapisovat jinam (do kontextu dokumentu)
+  if (contextTarget === 'translation' && !contextOwner) {
+    return NextResponse.json({ error: t('contextTranslationNotFound') }, { status: 409 });
+  }
+
   const data: Record<string, string | Date> = {};
 
   if (typeof transcription === 'string' && transcription !== current.transcription) {
     await createVersion(id, 'transcription', current.transcription, 'manual_edit');
     data.transcription = transcription;
   }
-  if (typeof context === 'string' && context !== current.context) {
-    await createVersion(id, 'context', current.context, 'manual_edit');
-    data.context = context;
+  let translationContext: { language: string; context: string } | undefined;
+  if (typeof context === 'string') {
+    if (contextOwner) {
+      if (context !== (contextOwner.context ?? '')) {
+        // Verze nese jazyk v názvu pole – stejně jako `translation:<jazyk>`.
+        // Prázdný předchozí kontext (překlad bez vlastního) se neverzuje.
+        if (contextOwner.context) {
+          await createVersion(
+            id,
+            `context:${contextOwner.language}`,
+            contextOwner.context,
+            'manual_edit',
+          );
+        }
+        // Document.updatedAt se neposouvá: `ais push` podle něj hlídá konflikt
+        // souborů, které stahuje, a vlastní kontext překladu mezi ně nepatří.
+        translationContext = { language: contextOwner.language, context };
+      }
+    } else if (context !== current.context) {
+      await createVersion(id, 'context', current.context, 'manual_edit');
+      data.context = context;
+    }
   }
 
   // Změna překladu musí posunout Document.updatedAt – podle něj `ais push`
@@ -153,6 +222,14 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
 
   if (Object.keys(data).length > 0) {
     await prisma.document.update({ where: { id }, data, select: { id: true } });
+  }
+
+  if (translationContext) {
+    await prisma.translation.update({
+      where: { documentId_language: { documentId: id, language: translationContext.language } },
+      data: { context: translationContext.context },
+      select: { id: true },
+    });
   }
 
   // Update translation if provided

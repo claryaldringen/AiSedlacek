@@ -17,10 +17,27 @@ interface CollectionContextDialogProps {
   initialContext: string;
   initialContextUrls: string[];
   /**
-   * `contextLanguage` jen když se změnil spolu s textem (obnovení verze);
+   * `contextLanguage` jen když se změnil spolu s textem (obnovení verze,
+   * import z URL nebo textu – ten kontext píše v jazyce rozhraní);
    * `undefined` = jazyk zůstává.
    */
   onSaved: (context: string, contextUrls: string[], contextLanguage?: string | null) => void;
+}
+
+interface FetchContextResponse {
+  context?: string;
+  contextUrls?: string[];
+  contextLanguage?: unknown;
+  error?: string;
+}
+
+/**
+ * Jazyk importovaného kontextu z odpovědi `fetch-context` – rodič podle něj
+ * pozná, jestli kontext ukázat a jestli nabízet (placený) překlad. Starší
+ * server jazyk nevrací → `undefined` (jazyk zůstává).
+ */
+function importedContextLanguage(data: FetchContextResponse): string | undefined {
+  return typeof data.contextLanguage === 'string' ? data.contextLanguage : undefined;
 }
 
 export function CollectionContextDialog({
@@ -119,9 +136,9 @@ export function CollectionContextDialog({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: trimmed }),
       });
-      let data: { context?: string; contextUrls?: string[]; error?: string };
+      let data: FetchContextResponse;
       try {
-        data = (await res.json()) as { context?: string; contextUrls?: string[]; error?: string };
+        data = (await res.json()) as FetchContextResponse;
       } catch {
         throw new Error(t('serverReturnedStatus', { status: res.status }));
       }
@@ -132,7 +149,7 @@ export function CollectionContextDialog({
       setContextUrls(newUrls);
       setUrlInput('');
       setEditing(false);
-      onSaved(newContext, newUrls);
+      onSaved(newContext, newUrls, importedContextLanguage(data));
     } catch (err) {
       setError(err instanceof Error ? err.message : tc('error'));
     } finally {
@@ -151,9 +168,9 @@ export function CollectionContextDialog({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: trimmed }),
       });
-      let data: { context?: string; contextUrls?: string[]; error?: string };
+      let data: FetchContextResponse;
       try {
-        data = (await res.json()) as { context?: string; contextUrls?: string[]; error?: string };
+        data = (await res.json()) as FetchContextResponse;
       } catch {
         throw new Error(t('serverReturnedStatus', { status: res.status }));
       }
@@ -164,7 +181,7 @@ export function CollectionContextDialog({
       setContextUrls(newUrls);
       setTextInput('');
       setEditing(false);
-      onSaved(newContext, newUrls);
+      onSaved(newContext, newUrls, importedContextLanguage(data));
     } catch (err) {
       setError(err instanceof Error ? err.message : tc('error'));
     } finally {

@@ -131,6 +131,32 @@ describe('POST /api/documents/[id]/reparse', () => {
     });
   });
 
+  // Vlastní kontext překladu (ruční úprava, placená oprava fix-contexts) reparse
+  // nuluje – bez verze by se ztratil.
+  it('versions the own context of the translation before clearing it', async () => {
+    mockTxDocFind.mockResolvedValue({
+      transcription: 'Starý přepis',
+      context: 'Ručně upravený kontext',
+      translations: [{ text: 'Starý překlad', context: 'Vlastní kontext překladu' }],
+    });
+
+    await POST(makeRequest(), routeContext);
+
+    expect(mockTxDocFind.mock.calls[0]![0].select.translations).toEqual({
+      where: { language: 'cs' },
+      select: { text: true, context: true },
+    });
+    const { data } = opArgs('documentVersion.createMany') as {
+      data: { field: string; content: string; source: string }[];
+    };
+    expect(data.map((v) => [v.field, v.content, v.source])).toEqual([
+      ['transcription', 'Starý přepis', 'ai_regenerate'],
+      ['context', 'Ručně upravený kontext', 'ai_regenerate'],
+      ['translation:cs', 'Starý překlad', 'ai_regenerate'],
+      ['context:cs', 'Vlastní kontext překladu', 'ai_regenerate'],
+    ]);
+  });
+
   it('clears the per-language context and glossary of the translation, like the worker', async () => {
     await POST(makeRequest(), routeContext);
 
