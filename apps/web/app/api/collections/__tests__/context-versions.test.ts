@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 
 // Historie verzí kontextu svazku na úrovni rout: ruční úprava (PATCH), seznam,
 // náhled a obnovení verze – se skutečným `writeCollectionContext` (packages/db)
-// a skutečnými pravidly čtení (authz.ts) nad malým modelem dat v paměti.
+// nad malým modelem dat v paměti.
 
 // ── Data ─────────────────────────────────────────────────
 
@@ -34,8 +34,8 @@ let collections: Record<string, CollectionRow>;
 let versions: VersionRow[];
 let currentUser = 'owner';
 
-// Veřejný workspace v praxi členy nemá – „člen“ je tu schválně, aby se ověřilo,
-// že historii neotevře ani on.
+// Členství ve workspacech historii neotevírá (čte ji jen vlastník) – data tu
+// jsou, aby se ověřilo, že ji nedostane člen sdíleného ani „člen“ veřejného workspace.
 const WORKSPACES = [
   { type: 'shared', members: ['owner', 'member'], collectionIds: ['col-1'] },
   { type: 'public', members: ['public-member'], collectionIds: ['col-public'] },
@@ -356,6 +356,26 @@ describe('PATCH /api/collections/[id] – verze při ruční úpravě kontextu',
     expect(collections['col-1']!.context).toBe('Aktuální kontext');
   });
 
+  it('kontext delší než 100 000 znaků odmítne (400) a nic nezapíše', async () => {
+    const res = await patch('owner', 'col-1', { context: 'x'.repeat(100_001) });
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Kontext je příliš dlouhý (nejvýš 100000 znaků)');
+    expect(collections['col-1']!.context).toBe('Aktuální kontext');
+    expect(mockVersionCreate).not.toHaveBeenCalled();
+  });
+
+  it('kontext přesně na stropu uloží; dřívější delší kontext jde uložit beze změny textu', async () => {
+    expect((await patch('owner', 'col-1', { context: 'x'.repeat(100_000) })).status).toBe(200);
+
+    const legacy = 'y'.repeat(120_000);
+    collections['col-1']!.context = legacy;
+    const res = await patch('owner', 'col-1', { context: legacy, contextUrls: [] });
+
+    expect(res.status).toBe(200);
+    expect(collections['col-1']!.contextUrls).toEqual([]);
+  });
+
   it('cizí svazek: 404, nic se nezapíše', async () => {
     const res = await patch('member', 'col-1', { context: 'Pokus člena workspace' });
 
@@ -384,13 +404,8 @@ describe('GET /api/collections/[id]/versions', () => {
     ]);
   });
 
-  it('člen sdíleného workspace čte historii, model (útrata vlastníka) nevidí', async () => {
-    const res = await list('member', 'col-1');
-
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body).toHaveLength(1);
-    expect(body[0].model).toBeNull();
+  it('člen sdíleného workspace historii nečte (404) – může v ní být text smazaný před sdílením', async () => {
+    expect((await list('member', 'col-1')).status).toBe(404);
   });
 
   it('cizí uživatel dostane 404', async () => {
@@ -423,11 +438,11 @@ describe('GET /api/collections/[id]/versions/[versionId]', () => {
     });
   });
 
-  it('člen sdíleného workspace čte text, model nevidí', async () => {
+  it('člen sdíleného workspace text verze nečte (404)', async () => {
     const res = await detail('member', 'col-1', 'ver-1');
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ content: 'Původní český kontext', model: null });
+    expect(res.status).toBe(404);
+    expect(JSON.stringify(await res.json())).not.toContain('Původní český kontext');
   });
 
   it('cizí uživatel a veřejný svazek: 404', async () => {
@@ -472,13 +487,24 @@ describe('POST /api/collections/[id]/versions/[versionId]/restore', () => {
     expect(versionsOf('col-1').map((v) => v.id)).toContain('ver-1');
   });
 
-  it('obnovení verze shodné se současným textem verzi nevytvoří', async () => {
+  it('obnovení verze shodné se současným textem nezmění nic – ani jazyk a URL', async () => {
     collections['col-1']!.context = 'Původní český kontext';
 
     const res = await restore('owner', 'col-1', 'ver-1');
 
     expect(res.status).toBe(200);
+    // Odpověď nese skutečný stav svazku, ne jazyk a URL z verze
+    expect(await res.json()).toEqual({
+      context: 'Původní český kontext',
+      contextLanguage: 'en',
+      contextUrls: ['https://b.example'],
+    });
+    expect(mockCollectionUpdateMany).not.toHaveBeenCalled();
     expect(mockVersionCreate).not.toHaveBeenCalled();
+    expect(collections['col-1']).toMatchObject({
+      contextLanguage: 'en',
+      contextUrls: ['https://b.example'],
+    });
   });
 
   it('člen sdíleného workspace obnovit nesmí (404), nic se nezmění', async () => {

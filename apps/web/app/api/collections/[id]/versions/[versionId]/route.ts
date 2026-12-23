@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/infrastructure/db';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
-import { canReadCollection } from '@/lib/infrastructure/authz';
 
 type RouteContext = { params: Promise<{ id: string; versionId: string }> };
 
@@ -16,13 +15,12 @@ export async function GET(request: NextRequest, { params }: RouteContext): Promi
 
   const { id, versionId } = await params;
 
-  // Stejná práva jako seznam verzí: vlastník a členové sdíleného workspace,
-  // veřejnost svazku nestačí.
+  // Stejná práva jako seznam verzí: jen vlastník svazku.
   const collection = await prisma.collection.findUnique({
     where: { id },
-    select: { id: true, userId: true, isPublic: true },
+    select: { id: true, userId: true },
   });
-  if (!collection || !(await canReadCollection(userId, collection, { allowPublic: false }))) {
+  if (!collection || collection.userId !== userId) {
     return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });
   }
 
@@ -44,6 +42,5 @@ export async function GET(request: NextRequest, { params }: RouteContext): Promi
     return NextResponse.json({ error: t('versionNotFound') }, { status: 404 });
   }
 
-  const isOwner = collection.userId === userId;
-  return NextResponse.json(isOwner ? version : { ...version, model: null });
+  return NextResponse.json(version);
 }

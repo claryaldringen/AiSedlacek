@@ -39,6 +39,11 @@ export interface WriteCollectionContextParams {
   expectedContext?: string;
   /** Další pole zapsaná stejným UPDATE (např. `contextLanguage`, `contextUrls`). */
   data?: CollectionContextExtraData;
+  /**
+   * Při shodném textu nezapisovat vůbec nic, ani `data` (obnovení verze: jazyk
+   * a URL by se jinak přepsaly bez záznamu v historii).
+   */
+  skipWhenUnchanged?: boolean;
 }
 
 export interface WriteCollectionContextResult {
@@ -70,7 +75,7 @@ export async function writeCollectionContext(
   tx: Prisma.TransactionClient,
   params: WriteCollectionContextParams,
 ): Promise<WriteCollectionContextResult> {
-  const { collectionId, context, source, model, expectedContext, data } = params;
+  const { collectionId, context, source, model, expectedContext, data, skipWhenUnchanged } = params;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const previous = await tx.collection.findUnique({
@@ -80,6 +85,9 @@ export async function writeCollectionContext(
     if (!previous) return { updated: false, versionCreated: false };
     if (expectedContext !== undefined && previous.context !== expectedContext) {
       return { updated: false, versionCreated: false };
+    }
+    if (skipWhenUnchanged && previous.context === context) {
+      return { updated: true, versionCreated: false };
     }
 
     const { count } = await tx.collection.updateMany({

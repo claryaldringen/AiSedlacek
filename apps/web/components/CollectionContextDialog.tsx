@@ -16,7 +16,11 @@ interface CollectionContextDialogProps {
   collectionName: string;
   initialContext: string;
   initialContextUrls: string[];
-  onSaved: (context: string, contextUrls: string[]) => void;
+  /**
+   * `contextLanguage` jen když se změnil spolu s textem (obnovení verze);
+   * `undefined` = jazyk zůstává.
+   */
+  onSaved: (context: string, contextUrls: string[], contextLanguage?: string | null) => void;
 }
 
 export function CollectionContextDialog({
@@ -170,6 +174,7 @@ export function CollectionContextDialog({
 
   // Obnovení verze je změna kontextu na serveru: současný stav se tam uloží
   // do historie a svazek dostane text, jazyk i zdroje zvolené verze.
+  // Chybu vyhazuje – VersionHistory ji ukáže přímo u obnovované verze.
   const handleRestore = useCallback(
     async (version: RestorableVersion) => {
       setRestoring(true);
@@ -182,6 +187,7 @@ export function CollectionContextDialog({
         const data = (await res.json().catch(() => ({}))) as {
           context?: unknown;
           contextUrls?: unknown;
+          contextLanguage?: unknown;
           error?: unknown;
         };
         if (!res.ok || typeof data.context !== 'string') {
@@ -190,19 +196,28 @@ export function CollectionContextDialog({
         const restoredUrls = Array.isArray(data.contextUrls)
           ? data.contextUrls.filter((u): u is string => typeof u === 'string')
           : [];
+        const restoredLanguage =
+          typeof data.contextLanguage === 'string' ? data.contextLanguage : null;
         setContext(data.context);
         setContextUrls(restoredUrls);
         setEditing(!data.context);
         setShowHistory(false);
-        onSaved(data.context, restoredUrls);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : tc('error'));
+        // Jazyk se obnovuje s textem – rodič podle něj nabízí překlad kontextu.
+        onSaved(data.context, restoredUrls, restoredLanguage);
       } finally {
         setRestoring(false);
       }
     },
-    [t, tc, collectionId, onSaved],
+    [t, collectionId, onSaved],
   );
+
+  // Zahození rozepsané úpravy (z historie – obnovit verzi jde až bez konceptu).
+  const handleDiscardDraft = useCallback(() => {
+    setContext(initialRef.current.context);
+    setUrlInput('');
+    setTextInput('');
+    setEditing(!initialRef.current.context);
+  }, []);
 
   const handleRemoveUrl = useCallback((urlToRemove: string) => {
     setContextUrls((prev) => prev.filter((u) => u !== urlToRemove));
@@ -286,9 +301,25 @@ export function CollectionContextDialog({
           {showHistory ? (
             <div>
               <p className="mb-3 text-xs text-slate-400">{t('contextHistoryHint')}</p>
+              {/* Obnovení by rozepsanou úpravu zahodilo (do historie jde text z DB,
+                  ne koncept) – nejdřív ji uložit nebo zahodit. */}
+              {hasDraft && (
+                <div
+                  className="mb-3 flex flex-wrap items-center gap-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+                  role="status"
+                >
+                  <span className="min-w-0 flex-1">{t('restoreBlockedByDraft')}</span>
+                  <button
+                    onClick={handleDiscardDraft}
+                    className="shrink-0 rounded border border-amber-300 px-2 py-1 hover:bg-amber-100"
+                  >
+                    {t('discardDraft')}
+                  </button>
+                </div>
+              )}
               <VersionHistory
                 target={{ kind: 'collection', id: collectionId }}
-                onRestore={saving || fetching || merging ? undefined : handleRestore}
+                onRestore={hasDraft || saving || fetching || merging ? undefined : handleRestore}
                 confirmRestore
               />
             </div>

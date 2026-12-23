@@ -18,6 +18,11 @@ type RouteContext = { params: Promise<{ id: string }> };
 const MIN_YEAR = -3000;
 const MAX_YEAR = 3000;
 
+// Strop délky ručně uloženého kontextu (stejný jako u textů v chatu a retranslaci).
+// Každá změna ukládá předchozí text do historie verzí – bez stropu by šlo
+// opakovaným ukládáním obřího textu nafouknout tabulku CollectionVersion.
+const MAX_CONTEXT_CHARS = 100_000;
+
 export async function GET(request: NextRequest, { params }: RouteContext): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
 
@@ -130,6 +135,14 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
       data.description = description.trim();
     }
     if (typeof context === 'string') {
+      // Jen při změně textu – delší kontext z dřívějška jde dál ukládat beze změny
+      // (např. s úpravou seznamu URL).
+      if (context !== collection.context && context.length > MAX_CONTEXT_CHARS) {
+        return NextResponse.json(
+          { error: t('contextTooLong', { max: MAX_CONTEXT_CHARS }) },
+          { status: 400 },
+        );
+      }
       data.context = context;
     }
     if (Array.isArray(contextUrls)) {

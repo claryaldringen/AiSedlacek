@@ -51,7 +51,10 @@ function listUrl(target: VersionHistoryTarget): string {
 
 interface VersionHistoryProps {
   target: VersionHistoryTarget;
-  /** Bez hodnoty se obnovení nenabízí. Vrácený Promise drží tlačítko neaktivní. */
+  /**
+   * Bez hodnoty se obnovení nenabízí. Vrácený Promise drží tlačítko neaktivní;
+   * když skončí chybou, její zpráva se ukáže přímo u obnovované verze.
+   */
   onRestore?: (version: RestorableVersion) => void | Promise<void>;
   /** Před obnovením se zeptat (druhý krok přímo u verze). */
   confirmRestore?: boolean;
@@ -138,6 +141,8 @@ export function VersionHistory({
   const [contentFailedId, setContentFailedId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  // Chyba obnovení u konkrétní verze – seznam bývá dlouhý, hláška jinde by nebyla vidět.
+  const [restoreError, setRestoreError] = useState<{ id: string; message: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -183,6 +188,7 @@ export function VersionHistory({
 
   const toggle = (v: Version): void => {
     setConfirmingId(null);
+    setRestoreError(null);
     if (expandedId === v.id) {
       setExpandedId(null);
       return;
@@ -194,8 +200,14 @@ export function VersionHistory({
   const restore = async (v: Version, content: string): Promise<void> => {
     if (!onRestore) return;
     setRestoringId(v.id);
+    setRestoreError(null);
     try {
       await onRestore({ id: v.id, field: v.field ?? COLLECTION_FIELD, content });
+    } catch (err) {
+      setRestoreError({
+        id: v.id,
+        message: err instanceof Error && err.message ? err.message : t('restoreFailed'),
+      });
     } finally {
       setRestoringId(null);
       setConfirmingId(null);
@@ -321,6 +333,14 @@ export function VersionHistory({
                             <p className="text-center text-xs text-slate-400">{t('loading')}</p>
                           )}
                         </div>
+                        {restoreError?.id === v.id && (
+                          <p
+                            className="border-t border-red-100 bg-red-50 px-3 py-2 text-xs text-red-600"
+                            role="alert"
+                          >
+                            {restoreError.message}
+                          </p>
+                        )}
                         {onRestore && content !== undefined && (
                           <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 px-3 py-2">
                             {confirmRestore && confirmingId === v.id ? (

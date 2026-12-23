@@ -99,6 +99,31 @@ describe('writeCollectionContext', () => {
     expect(versionCreate).not.toHaveBeenCalled();
   });
 
+  it('skipWhenUnchanged: při shodném textu nezapíše nic, ani ostatní pole', async () => {
+    const result = await writeCollectionContext(tx, {
+      collectionId: 'col-1',
+      context: 'Starý kontext',
+      source: 'restore',
+      data: { contextLanguage: 'en', contextUrls: [] },
+      skipWhenUnchanged: true,
+    });
+
+    expect(result).toEqual({ updated: true, versionCreated: false });
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(versionCreate).not.toHaveBeenCalled();
+  });
+
+  it('skipWhenUnchanged: změněný text zapíše i s verzí', async () => {
+    const result = await writeCollectionContext(tx, {
+      collectionId: 'col-1',
+      context: 'Nový kontext',
+      source: 'restore',
+      skipWhenUnchanged: true,
+    });
+
+    expect(result).toEqual({ updated: true, versionCreated: true });
+  });
+
   it('prázdný předchozí kontext se neverzuje (není co obnovovat)', async () => {
     findUnique.mockResolvedValue({ context: '  \n', contextLanguage: null, contextUrls: [] });
 

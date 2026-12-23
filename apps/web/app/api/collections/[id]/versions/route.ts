@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/infrastructure/db';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
-import { canReadCollection } from '@/lib/infrastructure/authz';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -23,14 +22,14 @@ export async function GET(request: NextRequest, { params }: RouteContext): Promi
 
   const { id } = await params;
 
-  // Historii smí číst vlastník a členové sdíleného workspace (obnovit jen vlastník).
-  // Veřejnost svazku nestačí: historie může obsahovat text, který vlastník před
-  // zveřejněním smazal – stejně jako u verzí dokumentů.
+  // Historii čte jen vlastník svazku: může obsahovat text, který před sdílením
+  // nebo zveřejněním smazal. Člen sdíleného workspace ani veřejnost ji nevidí
+  // (UI ji nabízí jen v dialogu kontextu, který se otevírá vlastníkovi).
   const collection = await prisma.collection.findUnique({
     where: { id },
-    select: { id: true, userId: true, isPublic: true },
+    select: { id: true, userId: true },
   });
-  if (!collection || !(await canReadCollection(userId, collection, { allowPublic: false }))) {
+  if (!collection || collection.userId !== userId) {
     return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });
   }
 
@@ -48,8 +47,5 @@ export async function GET(request: NextRequest, { params }: RouteContext): Promi
     },
   });
 
-  // Model AI změn je údaj o útratě vlastníka – členům workspace se nevrací
-  // (stejně jako u verzí dokumentů).
-  const isOwner = collection.userId === userId;
-  return NextResponse.json(isOwner ? versions : versions.map((v) => ({ ...v, model: null })));
+  return NextResponse.json(versions);
 }

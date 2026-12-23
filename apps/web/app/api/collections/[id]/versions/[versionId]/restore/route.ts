@@ -12,7 +12,8 @@ type RouteContext = { params: Promise<{ id: string; versionId: string }> };
 /**
  * Obnoví kontext svazku ze zvolené verze (text, jazyk i zdrojové URL).
  * Obnovení je taky změna: aktuální stav se ve stejné transakci uloží jako nová
- * verze (`source: restore`), nic se z historie nemaže.
+ * verze (`source: restore`), nic se z historie nemaže. Když má svazek už teď
+ * stejný text, nezmění se nic (ani jazyk a URL – jejich přepis by nebyl v historii).
  */
 export async function POST(request: NextRequest, { params }: RouteContext): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -41,28 +42,30 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   }
 
   try {
-    const { updated } = await withCollectionVersionRetry(() =>
-      prisma.$transaction((tx) =>
-        writeCollectionContext(tx, {
+    const current = await withCollectionVersionRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const { updated } = await writeCollectionContext(tx, {
           collectionId: id,
           context: version.content,
           source: 'restore',
           data: { contextLanguage: version.contextLanguage, contextUrls: version.contextUrls },
-        }),
-      ),
+          skipWhenUnchanged: true,
+        });
+        if (!updated) return null;
+        // Skutečný stav po obnovení (při shodném textu zůstal jazyk i URL svazku)
+        return tx.collection.findUnique({
+          where: { id },
+          select: { context: true, contextLanguage: true, contextUrls: true },
+        });
+      }),
     );
-    if (!updated) {
+    if (!current) {
       return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });
     }
+    return NextResponse.json(current);
   } catch (err) {
     // Detail (chyba Prismy) jen do logu, bez obsahu kontextu.
     console.error('[collections/versions/restore] Error:', err);
     return NextResponse.json({ error: t('serverError') }, { status: 500 });
   }
-
-  return NextResponse.json({
-    context: version.content,
-    contextLanguage: version.contextLanguage,
-    contextUrls: version.contextUrls,
-  });
 }
