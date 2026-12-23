@@ -5,7 +5,10 @@ import cs from '@/messages/cs.json';
 
 const mockSessionCreate = vi.fn();
 vi.mock('stripe', () => ({
-  default: vi.fn(() => ({ checkout: { sessions: { create: mockSessionCreate } } })),
+  // Volá se přes `new` – od vitestu 4 musí být implementace `function`, ne šipková funkce.
+  default: vi.fn(function () {
+    return { checkout: { sessions: { create: mockSessionCreate } } };
+  }),
 }));
 
 vi.mock('@/lib/infrastructure/auth-utils', () => ({

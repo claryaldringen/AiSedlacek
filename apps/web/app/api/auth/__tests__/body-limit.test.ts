@@ -24,7 +24,10 @@ vi.mock('bcryptjs', () => ({ default: { hash: vi.fn(), compare: vi.fn() } }));
 
 const mockConstructEvent = vi.fn();
 vi.mock('stripe', () => ({
-  default: vi.fn(() => ({ webhooks: { constructEvent: mockConstructEvent } })),
+  // Volá se přes `new` – od vitestu 4 musí být implementace `function`, ne šipková funkce.
+  default: vi.fn(function () {
+    return { webhooks: { constructEvent: mockConstructEvent } };
+  }),
 }));
 vi.mock('@/lib/infrastructure/billing', () => ({
   createTransaction: vi.fn(),

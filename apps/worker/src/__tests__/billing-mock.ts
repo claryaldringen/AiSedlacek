@@ -10,7 +10,7 @@
  * `charges()` (všechny položky předané do `settleCreditHold`/`consumeCredits`).
  * Logika rezervací a stropů samotná je testovaná v packages/db.
  */
-import { vi } from 'vitest';
+import { vi, type Mock } from 'vitest';
 import { creditsForUsage } from '@ai-sedlacek/shared';
 import type * as Billing from '@ai-sedlacek/db/billing';
 
@@ -48,21 +48,27 @@ function settleOf(charges: CreditCharge[]): Billing.SettleResult {
  */
 export const consumeTx: { current: unknown } = { current: undefined };
 
+/**
+ * `vi.fn()` s výslovným návratovým typem – odvozený typ mocku ve vitestu 5 odkazuje
+ * na interní soubor balíku a typ exportovaného `billing` by nešel pojmenovat (TS2742).
+ */
+const mockFn = (): Mock => vi.fn();
+
 export const billing = {
   InsufficientCreditError,
   // Skutečná logika (čistá funkce)
   isBlockedByOtherHolds: (s: { required: number; balance?: number; reserved?: number }): boolean =>
     (s.reserved ?? 0) > 0 && (s.balance ?? 0) >= s.required,
-  releaseAllJobHolds: vi.fn(),
-  getCreditState: vi.fn(),
-  reserveCredits: vi.fn(),
-  settleCreditHold: vi.fn(),
-  releaseCreditHold: vi.fn(),
-  consumeCredits: vi.fn(),
-  releaseJobHolds: vi.fn(),
-  releaseExpiredHolds: vi.fn(),
-  runBilledCall: vi.fn(),
-  chargedReferenceIds: vi.fn(),
+  releaseAllJobHolds: mockFn(),
+  getCreditState: mockFn(),
+  reserveCredits: mockFn(),
+  settleCreditHold: mockFn(),
+  releaseCreditHold: mockFn(),
+  consumeCredits: mockFn(),
+  releaseJobHolds: mockFn(),
+  releaseExpiredHolds: mockFn(),
+  runBilledCall: mockFn(),
+  chargedReferenceIds: mockFn(),
   settledCredits: (result: Billing.SettleResult): number =>
     result.transactions.reduce((sum, tr) => sum - tr.amount, 0),
 };
