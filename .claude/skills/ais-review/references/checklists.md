@@ -100,7 +100,9 @@ Formát nálezu:
 ## Data, migrace a worker
 
 - Nic se nemaže nevratně: regenerace a retranslace zachovají předchozí stav
-  (verze přes `createVersion`, `packages/db/src/versioning.ts`), mazání stránky
+  (verze přes `createVersion`, `packages/db/src/versioning.ts`; přepis existujícího
+  dokumentu výsledkem OCR jen přes `applyOcrResultToDocument`,
+  `packages/db/src/ocr-result.ts` – regenerace i reparse), mazání stránky
   je archivace. `onDelete: Cascade` ve schématu nemaže víc, než má.
 - Migrace jen v `packages/db/prisma/migrations` a odpovídají `schema.prisma`.
   Bezstrátové: žádný `DROP COLUMN/TABLE` bez přenosu dat, nový `NOT NULL`

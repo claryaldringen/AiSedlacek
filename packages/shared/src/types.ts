@@ -85,3 +85,16 @@ export interface OllamaConfig {
   model: string;
   timeoutMs?: number;
 }
+
+/**
+ * Výsledek OCR jedné stránky tak, jak ho vrací model a parser (`packages/ocr`)
+ * a jak se zapisuje k dokumentu (`packages/db`).
+ */
+export interface StructuredOcrResult {
+  transcription: string;
+  detectedLanguage: string;
+  translation: string;
+  translationLanguage: string;
+  context: string;
+  glossary: { term: string; definition: string }[];
+}

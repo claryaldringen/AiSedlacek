@@ -11,6 +11,7 @@ export type {
   TranskribusConfig,
   KrakenConfig,
   OllamaConfig,
+  StructuredOcrResult,
 } from './types';
 
 export type { IOcrEngine } from './domain/ocr-engine';

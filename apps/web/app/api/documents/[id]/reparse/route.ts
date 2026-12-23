@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/infrastructure/db';
+import { applyOcrResultToDocument } from '@ai-sedlacek/db/ocr-result';
 import { parseOcrJson } from '@ai-sedlacek/ocr';
 import { isTranslationLanguage } from '@ai-sedlacek/shared';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
@@ -7,15 +8,8 @@ import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-// Číslo verze se alokuje v transakci; při kolizi se souběžným zápisem verze
-// (P2002 na [documentId, version]) se celá transakce zopakuje – jako ve workeru.
+// Kolikrát se zápis nejvýš zkusí při kolizi čísla verze se souběžným zápisem.
 const MAX_ATTEMPTS = 5;
-
-function isUniqueViolation(e: unknown): boolean {
-  return (
-    typeof e === 'object' && e !== null && 'code' in e && (e as { code: unknown }).code === 'P2002'
-  );
-}
 
 /**
  * Re-parse a document from its stored rawResponse without calling the LLM again.
@@ -74,89 +68,20 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     'cs';
   const model = doc.model ?? undefined;
 
-  // Stejně jako regenerace ve workeru (regenerateDocumentResult): verze
+  // Stejný zápis jako regenerace ve workeru (applyOcrResultToDocument): verze
   // předchozího obsahu i zápis v jedné transakci – při selhání uprostřed nesmí
-  // zůstat verze bez změny ani nový přepis se starým překladem. `chargedCredits`
-  // se nemění, reparse nic nestojí.
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await prisma.$transaction(async (tx) => {
-        const current = await tx.document.findUniqueOrThrow({
-          where: { id },
-          select: {
-            transcription: true,
-            context: true,
-            translations: { where: { language: lang }, select: { text: true, context: true } },
-          },
-        });
-
-        // Reparse přepisuje i ručně upravený obsah – předchozí stav jde do historie.
-        const previous: { field: string; content: string }[] = [];
-        if (current.transcription !== parsed.transcription) {
-          previous.push({ field: 'transcription', content: current.transcription });
-        }
-        if (current.context && current.context !== parsed.context) {
-          previous.push({ field: 'context', content: current.context });
-        }
-        const currentTranslation = current.translations[0];
-        if (currentTranslation && currentTranslation.text !== parsed.translation) {
-          previous.push({ field: `translation:${lang}`, content: currentTranslation.text });
-        }
-        // Vlastní kontext překladu se níže nuluje – může nést ruční úpravu nebo
-        // placenou opravu (fix-contexts), proto jde do historie.
-        if (currentTranslation?.context) {
-          previous.push({ field: `context:${lang}`, content: currentTranslation.context });
-        }
-
-        if (previous.length > 0) {
-          const last = await tx.documentVersion.findFirst({
-            where: { documentId: id },
-            orderBy: { version: 'desc' },
-            select: { version: true },
-          });
-          const firstVersion = (last?.version ?? 0) + 1;
-          await tx.documentVersion.createMany({
-            data: previous.map((v, i) => ({
-              documentId: id,
-              version: firstVersion + i,
-              field: v.field,
-              content: v.content,
-              source: 'ai_regenerate',
-              model,
-            })),
-          });
-        }
-
-        await tx.document.update({
-          where: { id },
-          data: {
-            transcription: parsed.transcription,
-            detectedLanguage: parsed.detectedLanguage,
-            context: parsed.context,
-          },
-        });
-        // Per-jazykový kontext a glosář překladu se nulují – jinak by UI dál
-        // ukazovalo starý přeložený kontext a glosář místo nově naparsovaných.
-        await tx.translation.upsert({
-          where: { documentId_language: { documentId: id, language: lang } },
-          update: { text: parsed.translation, context: null, glossaryJson: null },
-          create: { documentId: id, language: lang, text: parsed.translation },
-        });
-        await tx.glossaryEntry.deleteMany({ where: { documentId: id } });
-        await tx.glossaryEntry.createMany({
-          data: parsed.glossary.map((g) => ({
-            documentId: id,
-            term: g.term,
-            definition: g.definition,
-          })),
-        });
-      });
-      break;
-    } catch (e) {
-      if (isUniqueViolation(e) && attempt < MAX_ATTEMPTS) continue;
-      throw e;
-    }
-  }
+  // zůstat verze bez změny ani nový přepis se starým překladem. Bez `processing`:
+  // metadata zpracování ani `chargedCredits` se nemění, reparse nic nestojí.
+  await applyOcrResultToDocument(prisma, {
+    documentId: id,
+    result: parsed,
+    language: lang,
+    // Reparse přepisuje i ručně upravený obsah – předchozí stav jde do historie
+    // s modelem uloženého dokumentu (žádné nové volání modelu neproběhlo).
+    versionModel: model,
+    versionEmptyContext: false,
+    maxAttempts: MAX_ATTEMPTS,
+  });
 
   // Mark page as done – archivovanou („smazanou") stránku nechat archivovanou.
   await prisma.page.updateMany({

@@ -16,6 +16,10 @@
       "types": "./src/versioning.ts",
       "default": "./src/versioning.ts"
     },
+    "./ocr-result": {
+      "types": "./src/ocr-result.ts",
+      "default": "./src/ocr-result.ts"
+    },
     "./collection-versioning": {
       "types": "./src/collection-versioning.ts",
       "default": "./src/collection-versioning.ts"
