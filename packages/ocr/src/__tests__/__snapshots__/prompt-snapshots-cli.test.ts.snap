@@ -34,7 +34,7 @@ Use \\n for newlines inside JSON strings. Return ONLY the JSONL lines, no markdo
   {
     "content": "First, read the image file at /tmp/ocr-uuid-1.jpg. Then:
 
-Transcribe the text from this manuscript. Write the translation, the context and the glossary in German (translationLanguage: "de").",
+Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").",
     "path": "/tmp/ocr-prompt-uuid-3.txt",
   },
 ]
@@ -179,7 +179,7 @@ Context from previous pages of the manuscript:
 [Stránka 1]
 In nomine Domini
 
-Transcribe the text from this manuscript. Write the translation, the context and the glossary in German (translationLanguage: "de").",
+Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").",
     "path": "/tmp/ocr-prompt-uuid-3.txt",
   },
 ]

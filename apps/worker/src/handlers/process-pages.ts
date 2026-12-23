@@ -670,8 +670,9 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     const previousContext = await getPreviousPageContext(firstPage.collectionId, firstPage.pageId);
 
     // Build user prompt — localized so Claude responds in the target language
-    // (česky jen pro češtinu; cílový jazyk je v promptu výslovně, viz ocrUserPrompt)
-    const userPrompt = buildOcrUserPrompt(language, firstPage.collectionContext);
+    // (česky jen pro češtinu; cílový jazyk je v promptu výslovně, viz ocrUserPrompt).
+    // V režimu `translate` žádá překlad, ne přepis.
+    const userPrompt = buildOcrUserPrompt(language, firstPage.collectionContext, mode);
     const promptText = `${previousContext ?? ''}\n${userPrompt}`;
     const holdFor = (pageCount: number): number =>
       ocrBatchReservationCredits(pageCount, promptText, mode);

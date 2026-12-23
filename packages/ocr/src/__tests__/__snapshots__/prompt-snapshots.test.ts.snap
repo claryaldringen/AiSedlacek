@@ -227,7 +227,7 @@ exports[`prompty OCR – přesné znění odeslané do API > dávka (processWith
         "<image>",
         "imageIndex 1:",
         "<image>",
-        "Transcribe the text from this manuscript. Write the translation, the context and the glossary in German (translationLanguage: "de").",
+        "Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").",
       ],
       "role": "user",
     },
@@ -348,7 +348,7 @@ In nomine Domini
 
 [Stránka 2]
 amen.",
-        "Transcribe the text from this manuscript. Write the translation, the context and the glossary in German (translationLanguage: "de").",
+        "Translate the text in this image. Write the translation, the context and the glossary in German (translationLanguage: "de").",
       ],
       "role": "user",
     },

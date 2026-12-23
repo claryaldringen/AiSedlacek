@@ -2171,6 +2171,18 @@ describe('processPages – přesné znění promptů (charakterizace)', () => {
     expect(sentToOcr()).toMatchSnapshot();
   });
 
+  it.each(['cs', 'en', 'de', 'fr', 'la'])(
+    'režim translate bez kontextu svazku, jazyk %s – pokyn k překladu, ne k přepisu',
+    async (language) => {
+      addPage('p1');
+      await processPages({ ...baseJob, mode: 'translate', language, pageIds: ['p1'] });
+      expect(sentToOcr()).toMatchSnapshot();
+      const { userPrompt } = sentToOcr()[0] as { userPrompt: string };
+      expect(userPrompt).toBe(ocrUserPrompt(language, 'translate'));
+      expect(userPrompt).not.toMatch(/Přepiš|Transcribe/);
+    },
+  );
+
   it('kontext předchozích stránek svazku (3 stránky, jedna bez přepisu)', async () => {
     addPage('p0', { collection: { id: 'col-1', context: '' } });
     addPage('p1', { collection: { id: 'col-1', context: '' } });

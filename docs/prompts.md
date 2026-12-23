@@ -83,7 +83,11 @@ U dávky `BATCH_OCR_INSTRUCTION` mění výstup na JSONL – jeden objekt na ř�
 
 **Uživatelský prompt** (`buildOcrUserPrompt`) se skládá podle jazyka překladu (`TRANSLATION_LANGUAGES`
 v `packages/shared`): česky „Přepiš text z tohoto rukopisu. Překlad, kontext a glosář napiš
-česky…“, pro ostatní jazyky anglická varianta se jménem jazyka.
+česky…“, pro ostatní jazyky anglická varianta se jménem jazyka. V režimu `translate`
+(`ProcessingJob.mode`, z těla `POST /api/pages/process`) žádá překlad, ne přepis – „Přelož text
+z tohoto obrázku…“ / „Translate the text in this image…“ –, protože systémový prompt tohoto režimu
+přepis zakazuje. `GET /api/prompts?mode=…&language=…` vrací vedle systémového promptu (`prompt`)
+i tento pokyn (`userPrompt`, výchozí jazyk `cs`).
 
 **Limit výstupu:** `batchMaxTokens(počet stránek)` – rezerva na thinking + 8 000 tokenů na
 stránku, nejvýš `BATCH_MAX_OUTPUT_TOKENS`.
