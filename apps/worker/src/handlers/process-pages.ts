@@ -6,7 +6,7 @@
  */
 
 import crypto from 'crypto';
-import { LANGUAGE_NAMES } from '../lib/languages';
+import { LANGUAGE_NAMES, requireTranslationLanguage } from '../lib/languages';
 import { isCliMode } from '../lib/llm';
 import { chargedCreditsOf, createBilledMessage, logUnbilledCharges } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
@@ -60,6 +60,7 @@ import {
   buildTranslateDocumentPrompt,
   isRefusalBilled,
   ocrUserPrompt,
+  type TranslationLanguage,
 } from '@ai-sedlacek/shared';
 
 /**
@@ -192,11 +193,15 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     userId,
     pageIds: rawPageIds,
     collectionId,
-    language,
     mode,
     regenerate = false,
     resume,
   } = data;
+  // Jazyk jde do promptů (OCR i překlad existujících dokumentů) – ověřit hned,
+  // než se sáhne na stránky, cokoli rezervuje nebo zavolá model. Routa jiný
+  // jazyk než ze seznamu nepřijme; tohle chrání před staršími a ručně
+  // založenými joby (job skončí chybou, stránky se vrátí do výchozího stavu).
+  const language = requireTranslationLanguage(data.language, 'Cílový jazyk zpracování');
 
   // Load collection name for transaction descriptions
   let collectionName: string | null = null;
@@ -1271,11 +1276,17 @@ async function translateExistingDocument(
   userId: string,
   doc: { id: string; context: string; glossary: { term: string; definition: string }[] },
   sourceTranslation: { language: string; text: string },
-  targetLanguage: string,
+  targetLanguage: TranslationLanguage,
   collectionLabel: string,
   collectionId: string | null,
 ): Promise<void> {
-  const targetLang = LANGUAGE_NAMES[targetLanguage] ?? targetLanguage;
+  const targetLang = LANGUAGE_NAMES[targetLanguage];
+  // Zdrojový jazyk je z DB – překlad uložený pod kódem mimo seznam (starší data)
+  // se do promptu nedostane; stránka skončí chybou bez rezervace a bez volání.
+  const sourceLanguage = requireTranslationLanguage(
+    sourceTranslation.language,
+    'Jazyk uloženého překladu dokumentu',
+  );
 
   await prisma.processingJob.update({
     where: { id: jobId },
@@ -1284,7 +1295,7 @@ async function translateExistingDocument(
 
   // Jeden prompt přeloží překlad, kontext i glosář
   const prompt = buildTranslateDocumentPrompt({
-    sourceLanguage: sourceTranslation.language,
+    sourceLanguage,
     targetLanguage,
     translation: sourceTranslation.text,
     context: doc.context,

@@ -49,6 +49,14 @@ Znění promptu je chování produktu – mění kvalitu i cenu výstupu. Přesn
 Snapshot se aktualizuje (`vitest -u`) jen při vědomé změně promptu, nikdy kvůli refaktoru.
 Nový prompt = nová funkce v `packages/shared/src/prompts/` + případ ve snapshot testu.
 
+**Jazyky v promptech.** Kód jazyka se do promptu vkládá jen ze seznamu `TRANSLATION_LANGUAGES`
+(buildery berou typ `TranslationLanguage`, názvy jsou v `LANGUAGE_NAMES`). Routy jiný jazyk odmítnou
+(400) nebo nahradí češtinou (jazyk rozhraní u kontextu svazku); handlery workeru jazyk z dat jobu
+i z DB (jazyk uloženého překladu, `Collection.contextLanguage`) ověřují přes
+`requireTranslationLanguage` ještě před rezervací kreditu – job, případně stránka, skončí
+srozumitelnou chybou bez odečtu. Výjimkou je popisek `=== AKTUÁLNÍ PŘEKLAD (<kód>) ===` v chatu,
+kam jde kód uloženého překladu z DB.
+
 Modely: OCR používá `OCR_MODEL`, textové úlohy `TEXT_MODEL` – obojí v
 `packages/shared/src/models.ts` (aktuálně Opus 5.5 a Sonnet 5.6, oba s `effort: medium`).
 

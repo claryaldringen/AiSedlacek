@@ -6,6 +6,7 @@
  * ho snapshot testy `prompt-snapshots*.test.ts` na hranici volání API.
  */
 
+import type { TranslationLanguage } from '../languages';
 import { LANGUAGE_NAMES } from './language-names';
 
 /** Režim zpracování stránky (shodný s `ProcessingMode` v `packages/ocr`). */
@@ -80,7 +81,7 @@ export function ocrImageIndexLabel(i: number): string {
  * V režimu `translate` žádá překlad, ne přepis – systémový prompt tohoto režimu
  * přepis zakazuje a pokyn „Přepiš text…“ mu odporoval.
  */
-export function ocrUserPrompt(language: string, mode?: OcrPromptMode): string {
+export function ocrUserPrompt(language: TranslationLanguage, mode?: OcrPromptMode): string {
   if (mode === 'translate') {
     if (language === 'cs') {
       return (
@@ -88,7 +89,7 @@ export function ocrUserPrompt(language: string, mode?: OcrPromptMode): string {
         '(translationLanguage: "cs").'
       );
     }
-    const name = LANGUAGE_NAMES[language] ?? language;
+    const name = LANGUAGE_NAMES[language];
     return (
       `Translate the text in this image. Write the translation, the context and the glossary in ${name} ` +
       `(translationLanguage: "${language}").`
@@ -100,7 +101,7 @@ export function ocrUserPrompt(language: string, mode?: OcrPromptMode): string {
       '(translationLanguage: "cs").'
     );
   }
-  const name = LANGUAGE_NAMES[language] ?? language;
+  const name = LANGUAGE_NAMES[language];
   return (
     `Transcribe the text from this manuscript. Write the translation, the context and the glossary in ${name} ` +
     `(translationLanguage: "${language}").`
@@ -113,7 +114,7 @@ export function ocrUserPrompt(language: string, mode?: OcrPromptMode): string {
  * pro češtinu).
  */
 export function buildOcrUserPrompt(
-  language: string,
+  language: TranslationLanguage,
   collectionContext: string | null,
   mode?: OcrPromptMode,
 ): string {

@@ -98,13 +98,13 @@ ${context}`;
 
 /** Prompt překladu kontextu svazku (kódy jazyků; neurčený zdrojový jazyk = čeština). */
 export function buildTranslateContextPrompt(params: {
-  contextLanguage: string | null | undefined;
-  targetLanguage: string;
+  contextLanguage: TranslationLanguage | null | undefined;
+  targetLanguage: TranslationLanguage;
   context: string;
 }): string {
   const { contextLanguage, targetLanguage, context } = params;
-  const sourceLang = LANGUAGE_NAMES[contextLanguage ?? 'cs'] ?? contextLanguage ?? 'Czech';
-  const targetLang = LANGUAGE_NAMES[targetLanguage] ?? targetLanguage;
+  const sourceLang = LANGUAGE_NAMES[contextLanguage ?? 'cs'];
+  const targetLang = LANGUAGE_NAMES[targetLanguage];
   return `Translate the following historical manuscript context from ${sourceLang} to ${targetLang}. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
 
 ${context}`;

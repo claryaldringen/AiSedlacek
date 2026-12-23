@@ -3,7 +3,7 @@
  */
 
 import { createBilledMessage } from '../lib/billed-message';
-import { LANGUAGE_NAMES } from '../lib/languages';
+import { LANGUAGE_NAMES, requireTranslationLanguage } from '../lib/languages';
 import { prisma } from '@ai-sedlacek/db';
 import { LLM_MAX_TOKENS, TEXT_MODEL, buildTranslateContextPrompt } from '@ai-sedlacek/shared';
 import { saveCollectionContext } from '../lib/collection-context';
@@ -19,7 +19,12 @@ export async function handleTranslateContext(
   jobId: string,
   data: TranslateContextJobData,
 ): Promise<void> {
-  const { collectionId, targetLanguage, userId } = data;
+  const { collectionId, userId } = data;
+  // Jazyky jdou do promptu – ověřit dřív, než se cokoli rezervuje
+  const targetLanguage = requireTranslationLanguage(
+    data.targetLanguage,
+    'Cílový jazyk překladu kontextu',
+  );
 
   const collection = await prisma.collection.findUnique({
     where: { id: collectionId },
@@ -32,6 +37,11 @@ export async function handleTranslateContext(
   }
   // Kontext na začátku jobu – překlad ho nahrazuje, jen pokud se mezitím nezměnil
   const baseContext = collection.context;
+  // Neurčený jazyk kontextu = čeština; kód mimo seznam (starší data) do promptu nesmí
+  const contextLanguage =
+    collection.contextLanguage == null
+      ? null
+      : requireTranslationLanguage(collection.contextLanguage, 'Uložený jazyk kontextu svazku');
 
   await prisma.processingJob.update({
     where: { id: jobId },
@@ -39,7 +49,7 @@ export async function handleTranslateContext(
   });
 
   // Název cílového jazyka pro popis odečtu (prompt si názvy jazyků doplní sám)
-  const targetLang = LANGUAGE_NAMES[targetLanguage] ?? targetLanguage;
+  const targetLang = LANGUAGE_NAMES[targetLanguage];
 
   // Rezervace před voláním, vyúčtování hned po něm (BIL-1) – i když se výsledek
   // neuloží, tokeny se spotřebovaly. Bez volného kreditu se model nezavolá.
@@ -60,7 +70,7 @@ export async function handleTranslateContext(
         {
           role: 'user',
           content: buildTranslateContextPrompt({
-            contextLanguage: collection.contextLanguage,
+            contextLanguage,
             targetLanguage,
             context: collection.context,
           }),

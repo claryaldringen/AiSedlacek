@@ -609,23 +609,6 @@ Rukopis z **15. století**.",
 ]
 `;
 
-exports[`prompty kontextu svazku – přesné znění > překlad kontextu pl → it 1`] = `
-[
-  {
-    "messages": [
-      {
-        "content": "Translate the following historical manuscript context from pl to it. Keep the markdown formatting intact. Translate naturally — this is scholarly/academic text about a historical manuscript.
-
-# Kronika
-
-Rukopis z **15. století**.",
-        "role": "user",
-      },
-    ],
-  },
-]
-`;
-
 exports[`prompty retranslace – přesné znění > inkrementální (překlad z DB), jazyk cs 1`] = `
 [
   {
@@ -806,24 +789,6 @@ exports[`prompty retranslace – přesné znění > plný překlad (bez existuj�
     "messages": [
       {
         "content": "Translate this historical transcription into modern Latin. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.
-
-# Incipit
-
-In nomine Domini amen.
-Anno **MCCCXLVIII**…",
-        "role": "user",
-      },
-    ],
-  },
-]
-`;
-
-exports[`prompty retranslace – přesné znění > plný překlad (bez existujícího), jazyk pl 1`] = `
-[
-  {
-    "messages": [
-      {
-        "content": "Translate this historical transcription into modern pl. Preserve structure, all references and citations. Use square brackets to explain archaic terms. Format as markdown.
 
 # Incipit
 

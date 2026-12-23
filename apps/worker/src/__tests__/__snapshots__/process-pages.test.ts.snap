@@ -76,37 +76,6 @@ Return ONLY the JSON object, no markdown fences, no extra text.",
 ]
 `;
 
-exports[`processPages – přesné znění promptů (charakterizace) > překlad existujícího dokumentu do dalšího jazyka > jazyky mimo seznam (kód místo názvu), pl → it 1`] = `
-[
-  {
-    "messages": [
-      {
-        "content": "Translate the following historical manuscript data from pl to it. Keep all markdown formatting intact. Translate naturally — this is scholarly/academic text.
-
-Return your response as valid JSON with this exact structure:
-{
-  "translation": "the translated text in markdown",
-  "context": "the translated context in markdown",
-  "glossary": [{"term": "translated term", "definition": "translated definition"}]
-}
-
-=== TRANSLATION ===
-Polski przekład.
-
-=== CONTEXT ===
-kontekst
-
-=== GLOSSARY ===
-- **grosz**: moneta
-
-Return ONLY the JSON object, no markdown fences, no extra text.",
-        "role": "user",
-      },
-    ],
-  },
-]
-`;
-
 exports[`processPages – přesné znění promptů (charakterizace) > překlad existujícího dokumentu do dalšího jazyka > s kontextem a glosářem, en → cs 1`] = `
 [
   {
@@ -263,17 +232,6 @@ exports[`processPages – přesné znění promptů (charakterizace) > uživatel
     "mode": "transcribe+translate",
     "previousContext": undefined,
     "userPrompt": "Transcribe the text from this manuscript. Write the translation, the context and the glossary in Latin (translationLanguage: "la").",
-  },
-]
-`;
-
-exports[`processPages – přesné znění promptů (charakterizace) > uživatelský prompt OCR bez kontextu svazku, jazyk pl 1`] = `
-[
-  {
-    "language": "pl",
-    "mode": "transcribe+translate",
-    "previousContext": undefined,
-    "userPrompt": "Transcribe the text from this manuscript. Write the translation, the context and the glossary in pl (translationLanguage: "pl").",
   },
 ]
 `;
