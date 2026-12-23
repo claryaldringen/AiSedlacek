@@ -1,0 +1,194 @@
+import type { PrismaClient } from '@prisma/client';
+import type { StructuredOcrResult } from '@ai-sedlacek/shared';
+
+function isUniqueViolation(e: unknown): boolean {
+  return (
+    typeof e === 'object' && e !== null && 'code' in e && (e as { code: unknown }).code === 'P2002'
+  );
+}
+
+/**
+ * Nové zpracování (placené volání modelu), ze kterého výsledek pochází. Zapisuje
+ * se k dokumentu místo metadat předchozího zpracování.
+ */
+export interface OcrResultProcessing {
+  /** Surový výstup modelu (u dávek výstup celé dávky). */
+  rawResponse: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  processingTimeMs: number;
+  /** Kredity skutečně odečtené za výsledek (BIL-11); null = odečet neznámý. */
+  chargedCredits: number | null;
+  /** Značka jobu, který dokument přepsal (`Document.batchId`). */
+  batchId: string;
+}
+
+export interface ApplyOcrResultParams {
+  documentId: string;
+  result: StructuredOcrResult;
+  /**
+   * Jazyk překladu, který se přepíše (nebo založí). Určuje ho volající – pole
+   * `result.translationLanguage` se tu nečte (výstup modelu není důvěryhodný).
+   */
+  language: string;
+  /** Model zapsaný k verzím předchozího obsahu. */
+  versionModel: string | undefined;
+  /**
+   * Zda se jako verze ukládá i PRÁZDNÝ předchozí kontext dokumentu, když se mění.
+   * Regenerace ve workeru ano, reparse ne – historický rozdíl obou kopií,
+   * zachovaný do rozhodnutí vlastníka.
+   */
+  versionEmptyContext: boolean;
+  /** Kolikrát se transakce nejvýš provede při kolizi čísla verze (P2002). */
+  maxAttempts: number;
+  /**
+   * Vyplněné = výsledek nového volání modelu (regenerace): přepíšou se i metadata
+   * dokumentu (`rawResponse`, model, tokeny, čas, `chargedCredits`, `batchId`)
+   * a u přepsaného překladu se nastaví model a vynulují tokeny a `chargedCredits`
+   * (překlad je součástí OCR, cena je u dokumentu).
+   * Vynechané = jiné čtení už uloženého výstupu (reparse): metadata dokumentu
+   * ani překladu a žádné účtování se nemění.
+   */
+  processing?: OcrResultProcessing;
+}
+
+/**
+ * Zapíše výsledek OCR do EXISTUJÍCÍHO dokumentu (DAT-1) – dokument se nikdy nemaže
+ * ani nevytváří znovu, takže zůstane historie verzí i překlady v jiných jazycích.
+ * Společné pro regeneraci ve workeru a reparse ve webu.
+ *
+ * V jedné transakci:
+ *  - předchozí `transcription`, `context` a `translation:<jazyk>` (jen pole, která
+ *    se mění) a neprázdný vlastní kontext přepisovaného překladu (`context:<jazyk>`,
+ *    i když se text překladu nemění – kontext se nuluje vždy) uloží jako verze se
+ *    zdrojem `ai_regenerate`, s čísly navazujícími na poslední verzi dokumentu,
+ *  - přepíše přepis, jazyk a kontext dokumentu (a metadata, viz `processing`),
+ *  - upsertne překlad v jazyce `language`; jeho per-jazykový `context`
+ *    a `glossaryJson` vynuluje, aby se zobrazil nový kontext a glosář dokumentu,
+ *  - nahradí glosář.
+ * Překlady v ostatních jazycích zůstávají beze změny.
+ *
+ * Číslo verze se alokuje uvnitř transakce; při kolizi se souběžným zápisem verze
+ * (P2002 na `[documentId, version]`) se celá transakce zopakuje.
+ *
+ * Vlastnictví dokumentu neověřuje – to je na volajícím. Klient se předává
+ * parametrem (modul nezávisí na `./client`), volající dává svou instanci Prismy.
+ */
+export async function applyOcrResultToDocument(
+  db: Pick<PrismaClient, '$transaction'>,
+  params: ApplyOcrResultParams,
+): Promise<{ id: string }> {
+  const { documentId, result, language, versionModel, processing } = params;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await db.$transaction(async (tx) => {
+        const current = await tx.document.findUniqueOrThrow({
+          where: { id: documentId },
+          select: {
+            transcription: true,
+            context: true,
+            translations: { where: { language }, select: { text: true, context: true } },
+          },
+        });
+
+        const previous: { field: string; content: string }[] = [];
+        if (current.transcription !== result.transcription) {
+          previous.push({ field: 'transcription', content: current.transcription });
+        }
+        if (current.context !== result.context && (params.versionEmptyContext || current.context)) {
+          previous.push({ field: 'context', content: current.context });
+        }
+        const currentTranslation = current.translations[0];
+        if (currentTranslation && currentTranslation.text !== result.translation) {
+          previous.push({ field: `translation:${language}`, content: currentTranslation.text });
+        }
+        // Vlastní kontext překladu se níže nuluje (zobrazí se nový kontext dokumentu).
+        // Může nést ruční úpravu nebo placenou opravu (fix-contexts) – jde do historie.
+        if (currentTranslation?.context) {
+          previous.push({ field: `context:${language}`, content: currentTranslation.context });
+        }
+
+        if (previous.length > 0) {
+          const last = await tx.documentVersion.findFirst({
+            where: { documentId },
+            orderBy: { version: 'desc' },
+            select: { version: true },
+          });
+          const firstVersion = (last?.version ?? 0) + 1;
+          await tx.documentVersion.createMany({
+            data: previous.map((v, i) => ({
+              documentId,
+              version: firstVersion + i,
+              field: v.field,
+              content: v.content,
+              source: 'ai_regenerate',
+              model: versionModel,
+            })),
+          });
+        }
+
+        await tx.document.update({
+          where: { id: documentId },
+          data: {
+            transcription: result.transcription,
+            detectedLanguage: result.detectedLanguage,
+            context: result.context,
+            ...(processing
+              ? {
+                  rawResponse: processing.rawResponse,
+                  model: processing.model,
+                  inputTokens: processing.inputTokens,
+                  outputTokens: processing.outputTokens,
+                  processingTimeMs: processing.processingTimeMs,
+                  // Cena aktuálního výsledku – předchozí zpracování zůstává v ledgeru svazku
+                  chargedCredits: processing.chargedCredits,
+                  batchId: processing.batchId,
+                }
+              : {}),
+          },
+        });
+
+        await tx.translation.upsert({
+          where: { documentId_language: { documentId, language } },
+          update: {
+            text: result.translation,
+            ...(processing
+              ? {
+                  model: processing.model,
+                  inputTokens: null,
+                  outputTokens: null,
+                  // Překlad je teď součástí OCR (cena v Document.chargedCredits) – odečet
+                  // dřívější retranslace by se u něj jinak dál zobrazoval (BIL-11)
+                  chargedCredits: null,
+                }
+              : {}),
+            context: null,
+            glossaryJson: null,
+          },
+          create: {
+            documentId,
+            language,
+            text: result.translation,
+            ...(processing ? { model: processing.model } : {}),
+          },
+        });
+
+        await tx.glossaryEntry.deleteMany({ where: { documentId } });
+        await tx.glossaryEntry.createMany({
+          data: result.glossary.map((g) => ({
+            documentId,
+            term: g.term,
+            definition: g.definition,
+          })),
+        });
+
+        return { id: documentId };
+      });
+    } catch (e) {
+      if (isUniqueViolation(e) && attempt < params.maxAttempts) continue;
+      throw e;
+    }
+  }
+}

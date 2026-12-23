@@ -40,8 +40,8 @@
     "@ai-sedlacek/db#build": { "dependsOn": ["^build"], "cache": false },
     "@ai-sedlacek/db#typecheck": { "dependsOn": ["build"] },
     "@ai-sedlacek/db#lint": { "dependsOn": ["build"] },
-    // BILLING_IT_DATABASE_URL: integrační test billingu proti skutečné PostgreSQL
-    // (billing.integration.test.ts) – bez proměnné se přeskočí. V CI ji nastavuje
+    // BILLING_IT_DATABASE_URL: integrační testy proti skutečné PostgreSQL
+    // (billing.integration.test.ts, ocr-result.integration.test.ts) – bez proměnné se přeskočí. V CI ji nastavuje
     // .github/workflows/ci.yml.
     "@ai-sedlacek/db#test": { "dependsOn": ["build"], "env": ["BILLING_IT_DATABASE_URL"] }
   }
