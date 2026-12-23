@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
-import Anthropic from '@anthropic-ai/sdk';
 import { prisma } from '@/lib/infrastructure/db';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { InsufficientCreditError, checkBalance, runBilledCall } from '@/lib/infrastructure/billing';
@@ -8,6 +7,7 @@ import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { safeFetch, readBodyWithLimit, UnsafeUrlError } from '@/lib/infrastructure/safe-fetch';
 import { contextLanguageFromRequest, getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { createClaudeClient, createTextMessage, type LlmResponse } from '@ai-sedlacek/ocr/claude';
 import {
   withCollectionVersionRetry,
   writeCollectionContext,
@@ -123,8 +123,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   const contextLanguage = contextLanguageFromRequest(request);
 
   // Use Claude to extract and merge context
-  const client = new Anthropic();
-  let response: Anthropic.Message;
+  const client = createClaudeClient();
+  let response: LlmResponse;
   {
     const hasExisting = existingContext.trim().length > 0;
     const prompt = hasExisting
@@ -156,12 +156,12 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
           ),
         },
         () =>
-          client.messages.create({
+          createTextMessage(client, {
             model: TEXT_MODEL,
             // Sloučení dlouhého kontextu s textem z URL se do 4096 tokenů nevešlo
             // a useknutý výsledek přepsal původní kontext.
-            max_tokens: LLM_MAX_TOKENS.fetchContext,
-            output_config: { effort: TEXT_EFFORT },
+            maxTokens: LLM_MAX_TOKENS.fetchContext,
+            effort: TEXT_EFFORT,
             messages: [{ role: 'user', content: prompt }],
           }),
         (r) => [
@@ -169,8 +169,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
             referenceId,
             description,
             model: r.model,
-            inputTokens: r.usage.input_tokens,
-            outputTokens: r.usage.output_tokens,
+            inputTokens: r.inputTokens,
+            outputTokens: r.outputTokens,
             collectionId: id,
           },
         ],
@@ -183,16 +183,13 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     }
   }
 
-  const context = response.content
-    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-    .join('')
-    .trim();
+  const context = response.text.trim();
 
   // Přepsat kontext smí jen kompletní, neprázdný výstup – useknutý (max_tokens)
   // nebo prázdný výsledek by se jinak stal aktuálním kontextem svazku.
-  if (response.stop_reason !== 'end_turn' || context === '') {
+  if (response.stopReason !== 'end_turn' || context === '') {
     console.warn(
-      `[fetch-context] Neúplný výstup modelu (stop_reason=${response.stop_reason}, ${context.length} znaků) – kontext svazku ${id} se nemění`,
+      `[fetch-context] Neúplný výstup modelu (stop_reason=${response.stopReason}, ${context.length} znaků) – kontext svazku ${id} se nemění`,
     );
     return NextResponse.json({ error: t('contextIncomplete') }, { status: 422 });
   }
@@ -229,13 +226,13 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     contextUrls: updatedUrls,
     // Jazyk, ve kterém je kontext napsaný a uložený – klient podle něj nabízí překlad
     contextLanguage,
-    inputTokens: response.usage.input_tokens,
-    outputTokens: response.usage.output_tokens,
+    inputTokens: response.inputTokens,
+    outputTokens: response.outputTokens,
   });
 }
 
 async function extractMetadata(
-  client: Anthropic,
+  client: ReturnType<typeof createClaudeClient>,
   context: string,
   contextLanguage: TranslationLanguage,
   collectionId: string,
@@ -261,10 +258,10 @@ async function extractMetadata(
         ),
       },
       () =>
-        client.messages.create({
+        createTextMessage(client, {
           model: TEXT_MODEL,
-          max_tokens: LLM_MAX_TOKENS.contextMetadata,
-          output_config: { effort: TEXT_EFFORT },
+          maxTokens: LLM_MAX_TOKENS.contextMetadata,
+          effort: TEXT_EFFORT,
           messages: [{ role: 'user', content: prompt }],
         }),
       (r) => [
@@ -272,17 +269,14 @@ async function extractMetadata(
           referenceId,
           description,
           model: r.model,
-          inputTokens: r.usage.input_tokens,
-          outputTokens: r.usage.output_tokens,
+          inputTokens: r.inputTokens,
+          outputTokens: r.outputTokens,
           collectionId,
         },
       ],
     );
 
-    // Odpověď může začínat bloky `thinking` – text jen z bloků typu `text`
-    const text = metaResponse.content
-      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-      .join('');
+    const text = metaResponse.text;
     if (!text) return;
 
     // Strip optional ```json code fences before parsing (LLM sometimes adds them).

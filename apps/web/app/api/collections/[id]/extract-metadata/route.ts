@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
-import Anthropic from '@anthropic-ai/sdk';
 import { prisma } from '@/lib/infrastructure/db';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { InsufficientCreditError, runBilledCall } from '@/lib/infrastructure/billing';
 import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { createClaudeClient, createTextMessage, type LlmResponse } from '@ai-sedlacek/ocr/claude';
 import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
@@ -54,10 +54,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   // Rezervace maximální ceny před voláním, vyúčtování hned po něm – bez ohledu
   // na to, jak dopadne parsování níže (BIL-1). Bez volného kreditu 402.
-  const client = new Anthropic();
+  const client = createClaudeClient();
   const referenceId = `extract-metadata:${id}:${randomUUID()}`;
   const description = `Metadata svazku ${collection.name}`;
-  let response: Anthropic.Message;
+  let response: LlmResponse;
   try {
     ({ result: response } = await runBilledCall(
       {
@@ -71,10 +71,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         ),
       },
       () =>
-        client.messages.create({
+        createTextMessage(client, {
           model: TEXT_MODEL,
-          max_tokens: LLM_MAX_TOKENS.contextMetadata,
-          output_config: { effort: TEXT_EFFORT },
+          maxTokens: LLM_MAX_TOKENS.contextMetadata,
+          effort: TEXT_EFFORT,
           messages: [{ role: 'user', content: prompt }],
         }),
       (r) => [
@@ -82,8 +82,8 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
           referenceId,
           description,
           model: r.model,
-          inputTokens: r.usage.input_tokens,
-          outputTokens: r.usage.output_tokens,
+          inputTokens: r.inputTokens,
+          outputTokens: r.outputTokens,
           collectionId: id,
         },
       ],
@@ -93,10 +93,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     throw err;
   }
 
-  // Odpověď může začínat bloky `thinking` – text jen z bloků typu `text`
-  const text = response.content
-    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-    .join('');
+  const text = response.text;
   if (!text) {
     return NextResponse.json({ error: t('aiNoResult') }, { status: 500 });
   }

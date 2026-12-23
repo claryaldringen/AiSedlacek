@@ -59,8 +59,12 @@ Formát nálezu:
 
 ## Peníze a LLM
 
-- Každé volání Claude (`messages.create`, `messages.stream`, `beta.messages.stream`)
-  má **rezervaci před voláním** a **vyúčtování po něm** (`packages/db/src/billing.ts`:
+- Claude se volá jen přes `packages/ocr` (`@ai-sedlacek/ocr/claude`: `createTextMessage`,
+  `openTextStream` / `streamTextMessage`; OCR `processWithClaude*`) – přímé volání SDK
+  (`messages.create`, `messages.stream`, `new Anthropic()`) v routě nebo handleru je nález.
+  Změna parametrů požadavku se musí projevit v testech celého požadavku
+  (`llm-request-params.test.ts`, `llm-request.test.ts`, `request-params.test.ts`).
+- Každé volání Claude má **rezervaci před voláním** a **vyúčtování po něm** (`packages/db/src/billing.ts`:
   `runBilledCall`, ve workeru `createBilledMessage`, jinak `reserveCredits` →
   `settleCreditHold` / `releaseCreditHold`) s **modelem z odpovědi**
   (`response.model`, `finalMsg.model`), ne s konstantou. Rezervace = maximální

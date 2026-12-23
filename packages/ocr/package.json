@@ -8,6 +8,10 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./claude": {
+      "types": "./src/claude.ts",
+      "default": "./src/claude.ts"
+    },
     "./image-limits": {
       "types": "./src/image-limits.ts",
       "default": "./src/image-limits.ts"
