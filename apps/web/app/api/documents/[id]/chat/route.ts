@@ -1,10 +1,15 @@
 import { NextRequest } from 'next/server';
 import { randomUUID } from 'crypto';
 
-import Anthropic from '@anthropic-ai/sdk';
 import { prisma } from '@/lib/infrastructure/db';
 import { getStorage, storageKeyFromImageUrl } from '@/lib/adapters/storage';
 import { prepareImage, type ImageMediaType } from '@ai-sedlacek/ocr';
+import {
+  LlmStreamInterruptedError,
+  createClaudeClient,
+  openTextStream,
+  type TextStream,
+} from '@ai-sedlacek/ocr/claude';
 import { releaseCreditHold, reserveCredits, settleCreditHold } from '@/lib/infrastructure/billing';
 import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
@@ -26,9 +31,6 @@ import {
 } from '@ai-sedlacek/shared';
 
 type RouteContext = { params: Promise<{ id: string }> };
-
-/** Odhad výstupních tokenů z textu přerušené odpovědi (stejně jako textová volání workeru). */
-const CHARS_PER_TOKEN = 3;
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -183,15 +185,14 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   const hold = reservation.hold;
 
   // Stream response
-  const client = new Anthropic();
+  const client = createClaudeClient();
   const encoder = new TextEncoder();
 
   // Klient může spojení kdykoli zavřít – pak enqueue/close vyhodí výjimku. Příznak
   // `closed` chrání zápisy do streamu a cancel() zastaví generování, aby model
   // nepsal (a my neplatili) text, který už nikdo nečte.
   let closed = false;
-  let anthropicStream: { abort(): void; currentMessage: Anthropic.Message | undefined } | null =
-    null;
+  let anthropicStream: TextStream | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -238,30 +239,28 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         }
       };
 
-      let streamedChars = 0;
-      let lastSnapshot: Anthropic.Message | undefined;
       try {
-        const messageStream = client.messages.stream({
-          model: TEXT_MODEL,
-          // Stejný limit, se kterým počítá rezervace (LLM_MAX_TOKENS.chat)
-          max_tokens: LLM_MAX_TOKENS.chat,
-          output_config: { effort: TEXT_EFFORT },
-          system: CHAT_SYSTEM_PROMPT,
-          messages: claudeMessages,
-        });
+        // Bez limitu ticha – stream ukončuje klient (cancel → abort). Výstup
+        // přerušené odpovědi se odhaduje z textu, který už klientovi odešel.
+        const messageStream = openTextStream(
+          client,
+          {
+            model: TEXT_MODEL,
+            // Stejný limit, se kterým počítá rezervace (LLM_MAX_TOKENS.chat)
+            maxTokens: LLM_MAX_TOKENS.chat,
+            effort: TEXT_EFFORT,
+            system: CHAT_SYSTEM_PROMPT,
+            messages: claudeMessages,
+          },
+          {
+            logTag: '[Chat]',
+            partialOutputFrom: 'stream',
+            onText: (text) => send({ type: 'text', text }),
+          },
+        );
         anthropicStream = messageStream;
 
-        // Poslední snapshot zprávy: když stream skončí bez `message_stop`, SDK
-        // `currentMessage` vynuluje a spotřeba by se neúčtovala (stejně to řeší OCR).
-        messageStream.on('streamEvent', (_event, snapshot) => {
-          lastSnapshot = snapshot;
-        });
-        messageStream.on('text', (text) => {
-          streamedChars += text.length;
-          send({ type: 'text', text });
-        });
-
-        const finalMsg = await messageStream.finalMessage();
+        const finalMsg = await messageStream.finalMessage;
         const usage = {
           inputTokens: finalMsg.usage.input_tokens,
           outputTokens: finalMsg.usage.output_tokens,
@@ -278,38 +277,34 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         send({ type: 'done', usage, chargedCredits });
       } catch (err) {
         // Přerušená odpověď (klient zavřel spojení, chyba API uprostřed streamu) už
-        // stála peníze – naúčtujeme spotřebu, která vznikla. Vstup a model známe
-        // z message_start (snapshot `currentMessage`), výstup z posledního
-        // message_delta; dokud nepřišel, odhadneme ho z odeslaného textu (3 znaky
-        // na token – tokenizer Sonnet 5.6). Známá mezera: thinking přerušené
-        // odpovědi se z proudu změřit nedá (počet tokenů přijde až v message_delta)
-        // a neúčtuje se – uživatel nezaplatí víc, než prokazatelně spotřeboval.
-        // Bez snapshotu (chyba před message_start) žádná spotřeba nevznikla.
-        const partial = anthropicStream?.currentMessage ?? lastSnapshot;
+        // stála peníze – naúčtujeme spotřebu, která vznikla: nese ji
+        // `LlmStreamInterruptedError` (vstup a model z message_start, výstup
+        // z posledního message_delta nebo odhadem z odeslaného textu, nejvýš
+        // limit volání). Známá mezera: thinking přerušené odpovědi se z proudu
+        // změřit nedá a neúčtuje se – uživatel nezaplatí víc, než prokazatelně
+        // spotřeboval. Chyba před message_start přijde beze změny – žádná
+        // spotřeba nevznikla.
+        const interrupted = err instanceof LlmStreamInterruptedError ? err : null;
         // Částečná spotřeba, kterou se podařilo vyúčtovat – klient ji přičte k ceně
         let partialCharge: Record<string, unknown> = {};
-        if (partial && !charged) {
-          // Nejvýš limit volání – víc model vygenerovat nemohl
-          const outputTokens = Math.min(
-            LLM_MAX_TOKENS.chat,
-            Math.max(partial.usage.output_tokens, Math.ceil(streamedChars / CHARS_PER_TOKEN)),
-          );
+        if (interrupted && !charged) {
+          const { partial } = interrupted;
           console.warn(
             `[Chat] Odpověď přerušena (${closed ? 'klient zavřel spojení' : 'chyba'}) – ` +
               `účtuji částečnou spotřebu: model=${partial.model} ` +
-              `in=${partial.usage.input_tokens} out=${outputTokens}`,
+              `in=${partial.inputTokens} out=${partial.outputTokens}`,
           );
           try {
             const chargedCredits = await charge(
-              partial.usage.input_tokens,
-              outputTokens,
+              partial.inputTokens,
+              partial.outputTokens,
               partial.model,
               `Chat s dokumentem ${id} (přerušeno)`,
             );
             partialCharge = {
               usage: {
-                inputTokens: partial.usage.input_tokens,
-                outputTokens,
+                inputTokens: partial.inputTokens,
+                outputTokens: partial.outputTokens,
                 model: partial.model,
               },
               chargedCredits,
@@ -320,7 +315,11 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         }
 
         // Surová chyba SDK/Prismy jen do logu, klientovi obecná lokalizovaná hláška
-        send({ type: 'error', error: publicLlmError(err, t, 'Chat'), ...partialCharge });
+        send({
+          type: 'error',
+          error: publicLlmError(interrupted ? interrupted.cause : err, t, 'Chat'),
+          ...partialCharge,
+        });
       } finally {
         // Rezervace, kterou nic nevyúčtovalo (chyba před message_start, selhání
         // účtování), se uvolní – jinak by blokovala kredit až do vypršení.
