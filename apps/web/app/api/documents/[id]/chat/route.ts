@@ -11,6 +11,7 @@ import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations, getLocaleFromRequest } from '@/lib/infrastructure/api-locale';
 import { chatTranslation } from '@/lib/chat-translation';
+import { visibleContext, visibleGlossary } from '@/lib/visible-translation';
 import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
 import { withSharpLimit } from '@/lib/infrastructure/sharp-limit';
 import {
@@ -129,8 +130,10 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   const contextText = buildChatContextText({
     transcription: doc.transcription,
     translation,
-    context: doc.context,
-    glossary: doc.glossary,
+    // Kontext a glosář tak, jak je uživatel u tohoto překladu vidí: vlastní
+    // kontext / glosář překladu, jinak dokumentu (stejné pravidlo jako panel)
+    context: visibleContext(translation, doc.context),
+    glossary: visibleGlossary(translation, doc.glossary),
   });
 
   // Build messages for Claude

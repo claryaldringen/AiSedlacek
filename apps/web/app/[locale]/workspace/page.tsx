@@ -40,7 +40,7 @@ import {
   searchKey,
   type SearchResultsState,
 } from '@/lib/search-navigation';
-import { visibleTranslation } from '@/lib/visible-translation';
+import { visibleContext, visibleGlossary, visibleTranslation } from '@/lib/visible-translation';
 import { countRejected, mapWithConcurrency } from '@/lib/concurrency';
 import { pageName } from '@/lib/filename';
 import { LatestRequest } from '@/lib/latest-request';
@@ -48,7 +48,6 @@ import {
   changedOrders,
   isHardDelete,
   isProcessable,
-  parseGlossaryJson,
   planDelete,
   reorderPages,
 } from '@/lib/page-actions';
@@ -116,9 +115,9 @@ function mapDocToResult(
   // hledá /api/pages/search).
   const translation = visibleTranslation(doc.translations, locale, doc.canEdit !== false);
   if (!translation) return null;
-  const context = translation?.context || doc.context;
+  const context = visibleContext(translation, doc.context);
   // Poškozený glossaryJson nesmí znemožnit otevření dokumentu → glosář dokumentu
-  const glossary = parseGlossaryJson(translation?.glossaryJson, doc.glossary);
+  const glossary = visibleGlossary(translation, doc.glossary);
 
   return {
     id: doc.id,

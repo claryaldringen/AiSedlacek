@@ -225,3 +225,63 @@ describe('POST /api/documents/[id]/chat – výběr překladu', () => {
     expect(context).toContain('=== AKTUÁLNÍ PŘEKLAD (de) ===\nIch bekenne…');
   });
 });
+
+// Chat dostane kontext a glosář, které uživatel u zobrazeného překladu vidí:
+// vlastní kontext / glosář překladu (vznikají překladem dokumentu do dalšího
+// jazyka), jinak dokumentu – stejné pravidlo jako panel stránky.
+describe('POST /api/documents/[id]/chat – kontext a glosář zobrazeného překladu', () => {
+  const QUESTION: ChatTurn[] = [{ role: 'user', content: 'Co je groš?' }];
+  const OWN_GLOSSARY = JSON.stringify([{ term: 'bekennen', definition: 'to confess, to avow' }]);
+
+  /** Blok s aktuálním stavem dokumentu, který šel do modelu. */
+  async function sentContext(translationLanguage: string): Promise<string> {
+    const sent = (await send(QUESTION, { translationLanguage })) as {
+      messages: { content: string[] }[];
+    };
+    return sent.messages[0]!.content.find((c) => c.startsWith('=== AKTUÁLNÍ TRANSKRIPCE'))!;
+  }
+
+  function setTranslations(english: Record<string, unknown>): void {
+    setDocument({
+      translations: [
+        { language: 'cs', text: 'Vyznávám…', context: null, glossaryJson: null },
+        { language: 'en', text: 'I confess…', ...english },
+      ],
+    });
+  }
+
+  it('překlad s vlastním kontextem a glosářem: do modelu jdou ty', async () => {
+    setTranslations({ context: 'A quotation from **Psalm 23**.', glossaryJson: OWN_GLOSSARY });
+    const context = await sentContext('en');
+    expect(context).toContain('A quotation from **Psalm 23**.');
+    expect(context).toContain('to confess, to avow');
+    expect(context).not.toContain('Citát z **Žalmu 23**.');
+    expect(context).not.toContain('stříbrná mince');
+    expect(context).toMatchSnapshot();
+  });
+
+  it('překlad bez vlastního kontextu a glosáře: kontext a glosář dokumentu', async () => {
+    setTranslations({ context: null, glossaryJson: null });
+    const context = await sentContext('en');
+    expect(context).toContain('Citát z **Žalmu 23**.');
+    expect(context).toContain('stříbrná mince');
+  });
+
+  it('druhý překlad má vlastní kontext, zobrazený (cs) ne: kontext dokumentu', async () => {
+    setTranslations({ context: 'A quotation from **Psalm 23**.', glossaryJson: OWN_GLOSSARY });
+    const context = await sentContext('cs');
+    expect(context).toContain('Citát z **Žalmu 23**.');
+    expect(context).toContain('stříbrná mince');
+    expect(context).not.toContain('Psalm 23');
+  });
+
+  it.each([
+    ['prázdný vlastní kontext', { context: '', glossaryJson: null }],
+    ['poškozený glossaryJson', { context: null, glossaryJson: '[{"term":' }],
+  ])('%s → náhradou kontext / glosář dokumentu', async (_name, english) => {
+    setTranslations(english);
+    const context = await sentContext('en');
+    expect(context).toContain('Citát z **Žalmu 23**.');
+    expect(context).toContain('stříbrná mince');
+  });
+});

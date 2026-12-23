@@ -2,7 +2,7 @@ import { getLocale, getTranslations } from 'next-intl/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
-import { visibleTranslation } from '@/lib/visible-translation';
+import { visibleContext, visibleGlossary, visibleTranslation } from '@/lib/visible-translation';
 
 export interface PublicDocument {
   transcription: string;
@@ -54,24 +54,10 @@ export async function PublicResultViewer({
   // Překlad do jazyka UI, jinak první dostupný – vždy tentýž (stejné pravidlo
   // jako panel stránky v aplikaci u cizího dokumentu).
   const translation = visibleTranslation(document.translations, locale, false);
-  const context = translation?.context || document.context;
-  // Poškozený glossaryJson nesmí shodit celé veřejné view — při chybě parsování
-  // padáme zpět na glosář dokumentu.
-  let glossary: { term: string; definition: string }[] = document.glossary;
-  if (translation?.glossaryJson) {
-    try {
-      const parsed: unknown = JSON.parse(translation.glossaryJson);
-      if (Array.isArray(parsed)) {
-        glossary = parsed.filter(
-          (g): g is { term: string; definition: string } =>
-            typeof (g as { term?: unknown } | null)?.term === 'string' &&
-            typeof (g as { definition?: unknown } | null)?.definition === 'string',
-        );
-      }
-    } catch {
-      glossary = document.glossary;
-    }
-  }
+  // Stejné pravidlo jako panel stránky: vlastní kontext a glosář překladu, jinak
+  // dokumentu (poškozený glossaryJson nesmí shodit veřejné view → glosář dokumentu)
+  const context = visibleContext(translation, document.context);
+  const glossary = visibleGlossary(translation, document.glossary);
 
   return (
     <div className="flex flex-col gap-4">

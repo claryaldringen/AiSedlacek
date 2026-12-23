@@ -1,5 +1,21 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`POST /api/documents/[id]/chat – kontext a glosář zobrazeného překladu > překlad s vlastním kontextem a glosářem: do modelu jdou ty 1`] = `
+"=== AKTUÁLNÍ TRANSKRIPCE ===
+# Incipit
+
+Ich bekenne…
+
+=== AKTUÁLNÍ PŘEKLAD (en) ===
+I confess…
+
+=== KONTEXT ===
+A quotation from **Psalm 23**.
+
+=== GLOSÁŘ ===
+bekennen: to confess, to avow"
+`;
+
 exports[`POST /api/documents/[id]/chat – výběr překladu > jazyk zobrazeného překladu z klienta má přednost před jazykem rozhraní 1`] = `
 "=== AKTUÁLNÍ TRANSKRIPCE ===
 # Incipit
