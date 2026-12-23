@@ -291,10 +291,13 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
             usage,
             chargedCredits,
           });
-        } else if (finalMsg.stop_reason === 'max_tokens') {
+        } else if (
+          finalMsg.stop_reason === 'max_tokens' ||
+          finalMsg.stop_reason === 'model_context_window_exceeded'
+        ) {
           // Useknutá odpověď: odeslaný text zůstává, klient k němu připíše poznámku.
           console.warn(
-            `[Chat] Odpověď useknuta limitem výstupu: model=${usage.model} ` +
+            `[Chat] Odpověď useknuta (${finalMsg.stop_reason}): model=${usage.model} ` +
               `in=${usage.inputTokens} out=${usage.outputTokens}`,
           );
           send({ type: 'done', usage, chargedCredits, truncated: true });

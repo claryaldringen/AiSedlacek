@@ -71,11 +71,17 @@ export function markLastAnswerTruncated(messages: readonly ChatPanelMessage[]): 
   return [...messages.slice(0, -1), { ...last, truncated: true }];
 }
 
-/** Zprávy ve tvaru, který bere API chatu (jen role a text). */
+/**
+ * Zprávy ve tvaru, který bere API chatu (jen role a text). Prázdné bubliny
+ * (odpověď useknutá dřív, než model napsal text) se neposílají – server by
+ * celý požadavek odmítl jako neplatný.
+ */
 export function toChatRequestMessages(
   messages: readonly ChatPanelMessage[],
 ): { role: 'user' | 'assistant'; content: string }[] {
-  return messages.map(({ role, content }) => ({ role, content }));
+  return messages
+    .filter((m) => m.content.trim() !== '')
+    .map(({ role, content }) => ({ role, content }));
 }
 
 /**

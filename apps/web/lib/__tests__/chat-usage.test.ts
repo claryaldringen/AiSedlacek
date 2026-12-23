@@ -154,4 +154,10 @@ describe('konec odpovědi chatu – odmítnutí a zkrácení', () => {
     expect(markLastAnswerTruncated([USER])).toEqual([USER]);
     expect(toChatRequestMessages(marked)).toEqual([USER, answer]);
   });
+
+  it('prázdná useknutá odpověď se do API neposílá', () => {
+    const marked = markLastAnswerTruncated([USER, { role: 'assistant', content: '' }]);
+    const next = { role: 'user' as const, content: 'Pokračuj' };
+    expect(toChatRequestMessages([...marked, next])).toEqual([USER, next]);
+  });
 });
