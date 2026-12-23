@@ -1,5 +1,12 @@
-import { STORED_IMAGE_EXTENSIONS } from '@ai-sedlacek/shared';
-import type { IStorageProvider, StorageResult, StoredImageExtension } from '@ai-sedlacek/shared';
+/**
+ * Úložiště na lokálním disku – jediná implementace pro web i worker.
+ *
+ * Záměrně NENÍ v `index.ts`: používá `fs`, `path` a `crypto`, takže se importuje
+ * jen přes `@ai-sedlacek/shared/local-storage` ze serverového kódu. Hlavní vstup
+ * balíčku berou i klientské komponenty a Node moduly by rozbily klientský bundle.
+ */
+import { STORED_IMAGE_EXTENSIONS } from './domain/storage';
+import type { IStorageProvider, StorageResult, StoredImageExtension } from './domain/storage';
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';

@@ -1,16 +1,20 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import type { StoredImageExtension } from '@ai-sedlacek/shared';
-import { LocalStorageProvider } from '../local-storage.js';
+import type { StoredImageExtension } from '../domain/storage';
+import { LocalStorageProvider, PARTIAL_UPLOAD_SUFFIX } from '../local-storage';
 import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
 
-const TEST_DIR = path.join(import.meta.dirname, '../../../../tmp/test-uploads');
+// Jediná implementace pro web i worker (dřív dvě kopie). Dočasný adresář mimo
+// repozitář – testy balíčků běží souběžně a nesmí si sahat na soubory.
+const TEST_DIR = path.join(os.tmpdir(), `ais-storage-test-${process.pid}`);
 
 describe('LocalStorageProvider', () => {
   const storage = new LocalStorageProvider(TEST_DIR);
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await fs.rm(TEST_DIR, { recursive: true, force: true });
   });
 
@@ -44,6 +48,8 @@ describe('LocalStorageProvider', () => {
       },
     ]);
     expect(await fs.readdir(TEST_DIR)).toEqual([result.path]);
+    expect(PARTIAL_UPLOAD_SUFFIX).toBe('.partial');
+    expect((await storage.read(result.path)).toString()).toBe('complete image data');
   });
 
   it('removes the temporary file and leaves no final file when the write fails', async () => {
@@ -110,5 +116,13 @@ describe('LocalStorageProvider', () => {
     const url = storage.getUrl('abc123-test.jpg');
     expect(url).toContain('abc123-test.jpg');
     expect(url.startsWith('/')).toBe(true);
+  });
+
+  it('without an explicit directory uses UPLOAD_DIR (shared by web and worker)', async () => {
+    vi.stubEnv('UPLOAD_DIR', TEST_DIR);
+    const fromEnv = new LocalStorageProvider();
+    const result = await fromEnv.upload(Buffer.from('env'), 'png');
+    expect(await fs.readdir(TEST_DIR)).toEqual([result.path]);
+    expect((await storage.read(result.path)).toString()).toBe('env');
   });
 });
