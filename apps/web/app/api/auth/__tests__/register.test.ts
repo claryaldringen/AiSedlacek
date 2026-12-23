@@ -92,13 +92,13 @@ describe('POST /api/auth/register', () => {
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
-  it('returns 400 when password is too short (< 6 chars)', async () => {
-    const req = makeRequest({ email: 'test@example.com', password: '12345' });
+  it('returns 400 when password is too short (< 8 chars)', async () => {
+    const req = makeRequest({ email: 'test@example.com', password: '1234567' });
     const res = await POST(req);
 
     expect(res.status).toBe(400);
     const json = await res.json();
-    expect(json.error).toBe('Heslo musí mít alespoň 6 znaků');
+    expect(json.error).toBe('Heslo musí mít alespoň 8 znaků');
     expect(mockFindUnique).not.toHaveBeenCalled();
     expect(mockCreate).not.toHaveBeenCalled();
   });

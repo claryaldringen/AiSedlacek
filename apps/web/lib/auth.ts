@@ -16,8 +16,14 @@ import {
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 /** Neúspěšné pokusy z jedné IP (online brute-force hesel napříč účty). */
 const LOGIN_MAX_FAILURES_PER_IP = 30;
-/** Neúspěšné pokusy na jeden účet (brute-force hesla konkrétního účtu). */
+/**
+ * Neúspěšné pokusy na jeden účet z jedné IP (brute-force hesla konkrétního
+ * účtu). Váže se na dvojici IP + e-mail – limit jen podle e-mailu by komukoli
+ * dovolil deseti špatnými hesly za čtvrt hodiny trvale zamknout cizí účet.
+ */
 const LOGIN_MAX_FAILURES_PER_ACCOUNT = 10;
+/** Neúspěšné pokusy na jeden účet ze všech IP (distribuovaný brute-force). */
+const LOGIN_MAX_FAILURES_PER_ACCOUNT_GLOBAL = 100;
 /**
  * Všechny pokusy z jedné IP (i úspěšné) – jen pojistka proti bcrypt DoS
  * s platným heslem; štědrá, aby nezablokovala sdílenou IP (NAT knihovny).
@@ -33,6 +39,43 @@ export class LoginRateLimitedError extends CredentialsSignin {
   override code = 'rate_limited';
 }
 
+/**
+ * Správné heslo, ale neověřený e-mail. Kód dostane jen ten, kdo heslo zná,
+ * takže neprozrazuje existenci účtu (dřív to zjišťoval veřejný endpoint
+ * `check-verification`).
+ */
+export class EmailNotVerifiedError extends CredentialsSignin {
+  override code = 'email_not_verified';
+}
+
+/**
+ * Hash pro porovnání u neexistujícího účtu – bcrypt tak běží vždy a doba
+ * odpovědi neprozradí, jestli e-mail v systému je.
+ */
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('dummy-password-for-timing', 12);
+
+const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex');
+
+/**
+ * Dokončí ověření e-mailu: token z odkazu v e-mailu musí patřit k adrese
+ * uživatele a nesmí být prošlý. Volá se až po kontrole hesla – účet tak ověří
+ * jen ten, kdo má přístup do schránky A zároveň zná heslo účtu. Samotné
+ * otevření odkazu (i automatické, poštovní bránou) nic nemění a útočník, který
+ * cizí adresu zaregistroval se svým heslem, se k účtu nedostane, ani když oběť
+ * na odkaz klikne.
+ */
+async function verifyEmailWithToken(email: string, rawToken: string): Promise<boolean> {
+  const record = await prisma.verificationToken.findFirst({
+    where: { identifier: email, token: sha256Hex(rawToken) },
+  });
+  if (!record || record.expires < new Date()) return false;
+  await prisma.$transaction([
+    prisma.user.update({ where: { email }, data: { emailVerified: new Date() } }),
+    prisma.verificationToken.deleteMany({ where: { identifier: email } }),
+  ]);
+  return true;
+}
+
 /** Uživatel se zadaným e-mailem, jen pokud sedí heslo (účty jen přes OAuth heslo nemají). */
 async function findUserByPassword(
   email: string,
@@ -45,8 +88,8 @@ async function findUserByPassword(
   emailVerified: Date | null;
 } | null> {
   const user = await prisma.user.findUnique({ where: { email } });
-  if (!user?.password) return null;
-  return (await bcrypt.compare(password, user.password)) ? user : null;
+  const matches = await bcrypt.compare(password, user?.password ?? DUMMY_PASSWORD_HASH);
+  return user?.password && matches ? user : null;
 }
 
 /**
@@ -73,7 +116,8 @@ export async function authorizeCredentials(
   const ipFailuresKey = `login:ip:${ip}`;
   // Klíč účtu je hash (pevná délka, e-mail volí klient).
   const emailKey = createHash('sha256').update(normalizedEmail).digest('base64url');
-  const accountFailuresKey = `login:email:${emailKey}`;
+  const accountFailuresKey = `login:email:${emailKey}:${ip}`;
+  const accountGlobalFailuresKey = `login:email-all:${emailKey}`;
 
   if (!rateLimit(`login:attempts:${ip}`, LOGIN_MAX_ATTEMPTS_PER_IP, LOGIN_WINDOW_MS).ok) {
     throw new LoginRateLimitedError();
@@ -95,22 +139,47 @@ export async function authorizeCredentials(
     releaseRateLimit(ipFailuresKey, ipFailure.windowId); // heslo se nezkoušelo
     throw new LoginRateLimitedError();
   }
+  const accountGlobalFailure = rateLimit(
+    accountGlobalFailuresKey,
+    LOGIN_MAX_FAILURES_PER_ACCOUNT_GLOBAL,
+    LOGIN_WINDOW_MS,
+  );
+  if (!accountGlobalFailure.ok) {
+    releaseRateLimit(ipFailuresKey, ipFailure.windowId);
+    releaseRateLimit(accountFailuresKey, accountFailure.windowId);
+    throw new LoginRateLimitedError();
+  }
 
   const user = await findUserByPassword(normalizedEmail, password).catch((err: unknown) => {
     // Výpadek DB není špatné heslo – nezamykat účet kvůli opakovaným pokusům.
     releaseRateLimit(ipFailuresKey, ipFailure.windowId);
     releaseRateLimit(accountFailuresKey, accountFailure.windowId);
+    releaseRateLimit(accountGlobalFailuresKey, accountGlobalFailure.windowId);
     throw err;
   });
   // Neúspěch zůstává započtený; správné heslo se mezi neúspěchy nepočítá.
   if (!user) return null;
   releaseRateLimit(ipFailuresKey, ipFailure.windowId);
   resetRateLimit(accountFailuresKey);
+  // Globální počítadlo účtu se jen vrací o tento pokus – úspěch majitele
+  // nemá mazat neúspěchy z jiných IP.
+  releaseRateLimit(accountGlobalFailuresKey, accountGlobalFailure.windowId);
 
-  if (!user.emailVerified) return null;
+  if (!user.emailVerified) {
+    const verifyToken = credentials?.['verifyToken'];
+    const verified =
+      typeof verifyToken === 'string' &&
+      verifyToken.length > 0 &&
+      verifyToken.length <= 256 &&
+      (await verifyEmailWithToken(normalizedEmail, verifyToken));
+    if (!verified) throw new EmailNotVerifiedError();
+  }
 
   return { id: user.id, name: user.name, email: user.email, image: user.image };
 }
+
+/** Jak často se u session ověřuje, že nebyla zneplatněna změnou hesla. */
+const SESSION_RECHECK_MS = 60 * 1000;
 
 const nextAuth = NextAuth({
   adapter: PrismaAdapter(prisma),
@@ -137,10 +206,52 @@ const nextAuth = NextAuth({
       authorize: (credentials, request) => authorizeCredentials(credentials, request),
     }),
   ],
+  events: {
+    // Propojení OAuth účtu s existujícím uživatelem (Google podle e-mailu).
+    // Pokud ten uživatel svůj e-mail nikdy neověřil, heslo u něj mohl nastavit
+    // kdokoli (registrace adresu neověřuje předem) – po propojení by se jím
+    // dalo do účtu přihlásit. Heslo i tokeny proto zrušit; e-mail potvrdil
+    // poskytovatel OAuth.
+    async linkAccount({ user }) {
+      if (!user.id) return;
+      const existing = await prisma.user.findUnique({
+        where: { id: user.id },
+        select: { emailVerified: true, email: true },
+      });
+      if (!existing || existing.emailVerified) return;
+      await prisma.$transaction([
+        prisma.user.update({
+          where: { id: user.id },
+          data: { password: null, emailVerified: new Date(), passwordChangedAt: new Date() },
+        }),
+        prisma.apiToken.deleteMany({ where: { userId: user.id } }),
+        prisma.verificationToken.deleteMany({ where: { identifier: existing.email } }),
+        prisma.passwordResetToken.deleteMany({ where: { email: existing.email } }),
+      ]);
+    },
+  },
   callbacks: {
-    jwt({ token, user }) {
+    async jwt({ token, user }) {
       if (user) {
         token.id = user.id;
+        token['authAt'] = Date.now();
+        token['checkedAt'] = Date.now();
+        return token;
+      }
+      // Session vydaná před změnou hesla (reset) už neplatí – jinak by reset
+      // hesla neodstřihl toho, kdo se k účtu dostal. Kontrola jde do DB nejvýš
+      // jednou za SESSION_RECHECK_MS na token.
+      const userId = typeof token.id === 'string' ? token.id : null;
+      const checkedAt = typeof token['checkedAt'] === 'number' ? token['checkedAt'] : 0;
+      if (userId && Date.now() - checkedAt > SESSION_RECHECK_MS) {
+        const row = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { passwordChangedAt: true },
+        });
+        if (!row) return null;
+        const authAt = typeof token['authAt'] === 'number' ? token['authAt'] : 0;
+        if (row.passwordChangedAt && row.passwordChangedAt.getTime() > authAt) return null;
+        token['checkedAt'] = Date.now();
       }
       return token;
     },

@@ -31,6 +31,8 @@ function LoginForm(): React.JSX.Element {
     rawCallbackUrl,
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost',
   );
+  // Ověřovací odkaz z e-mailu: ověření se dokončí přihlášením (heslo + token).
+  const verifyToken = searchParams.get('verifyToken');
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -42,7 +44,16 @@ function LoginForm(): React.JSX.Element {
   const handleCredentials = async (): Promise<void> => {
     setLoading(true);
     setError(null);
+    try {
+      await submitCredentials();
+    } catch {
+      // Výpadek sítě apod. – tlačítko nesmí zůstat navždy v „čekejte".
+      setError(t('loginFailed'));
+      setLoading(false);
+    }
+  };
 
+  const submitCredentials = async (): Promise<void> => {
     if (mode === 'register') {
       const res = await apiFetch('/api/auth/register', {
         method: 'POST',
@@ -64,6 +75,7 @@ function LoginForm(): React.JSX.Element {
     const result = await signIn('credentials', {
       email,
       password,
+      ...(verifyToken ? { verifyToken } : {}),
       redirect: false,
     });
 
@@ -75,17 +87,12 @@ function LoginForm(): React.JSX.Element {
         setLoading(false);
         return;
       }
-      // Check if email is unverified
-      const checkRes = await apiFetch('/api/auth/check-verification', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
-      });
-      const checkData = (await checkRes.json()) as { verified: boolean };
-      if (!checkData.verified) {
+      // Správné heslo, ale neověřený e-mail (EmailNotVerifiedError) – kód
+      // dostane jen ten, kdo heslo zná, takže neprozrazuje existenci účtu.
+      if (result.code === 'email_not_verified') {
         setError('EMAIL_NOT_VERIFIED');
       } else {
-        setError(t('wrongCredentials'));
+        setError(t(verifyToken ? 'verifyLoginFailed' : 'wrongCredentials'));
       }
       setLoading(false);
       return;
@@ -134,9 +141,9 @@ function LoginForm(): React.JSX.Element {
             </p>
           </div>
 
-          {searchParams.get('verified') === 'true' && (
+          {verifyToken && mode === 'login' && (
             <div className="rounded-lg bg-green-100 px-3 py-2 text-sm text-green-800">
-              {t('emailVerifiedSuccess')}
+              {t('verifyByLogin')}
             </div>
           )}
           {searchParams.get('error') === 'invalid-token' && (
@@ -283,7 +290,9 @@ function LoginForm(): React.JSX.Element {
 
             {error === 'EMAIL_NOT_VERIFIED' ? (
               <div className="space-y-2 rounded-lg bg-[#8b1a1a]/10 px-3 py-2">
-                <p className="text-sm text-[#8b1a1a]">{t('emailNotVerified')}</p>
+                <p className="text-sm text-[#8b1a1a]">
+                  {t(verifyToken ? 'invalidToken' : 'emailNotVerified')}
+                </p>
                 <button
                   onClick={() => {
                     sessionStorage.setItem('verify-email', email);

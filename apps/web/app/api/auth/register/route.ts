@@ -5,6 +5,7 @@ import { sendVerificationEmail } from '@/lib/infrastructure/verification';
 import { rateLimit, clientIp } from '@/lib/infrastructure/rate-limit';
 import { getApiTranslations, getLocaleFromRequest } from '@/lib/infrastructure/api-locale';
 import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '@/lib/infrastructure/password-policy';
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -28,15 +29,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     name,
     email: rawEmail,
     password,
-  } = (body as { name?: string; email?: string; password?: string }) ?? {};
+  } = (body as { name?: unknown; email?: unknown; password?: unknown }) ?? {};
 
-  if (!rawEmail || !password) {
+  if (typeof rawEmail !== 'string' || typeof password !== 'string' || !rawEmail || !password) {
+    return NextResponse.json({ error: t('emailPasswordRequired') }, { status: 400 });
+  }
+  const trimmedName = typeof name === 'string' ? name.trim().slice(0, 200) : '';
+
+  const email = rawEmail.toLowerCase().trim();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return NextResponse.json({ error: t('emailPasswordRequired') }, { status: 400 });
   }
 
-  const email = rawEmail.toLowerCase().trim();
-
-  if (password.length < 6) {
+  if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
     return NextResponse.json({ error: t('passwordTooShort') }, { status: 400 });
   }
 
@@ -47,7 +52,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   // Page/Workspace/ApiToken. A verified user, or any user with linked OAuth accounts
   // (whose emailVerified may be null but must not be destroyed), is treated as a
   // conflict. An unverified credentials-only account is re-registered in place via
-  // UPDATE so a pending sign-up can be retried without data loss.
+  // UPDATE so a pending sign-up can be retried without data loss. Přepsání hesla
+  // cizí rozpracované registrace účet nezpřístupní: ověření e-mailu se dokončuje
+  // až přihlášením heslem (lib/auth.ts), takže odkaz z e-mailu sám nestačí.
   const existing = await prisma.user.findUnique({
     where: { email },
     include: { accounts: { select: { id: true } } },
@@ -58,12 +65,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
     await prisma.user.update({
       where: { id: existing.id },
-      data: { name: name?.trim() || existing.name, password: hashedPassword },
+      data: { name: trimmedName || existing.name, password: hashedPassword },
     });
   } else {
     await prisma.user.create({
       data: {
-        name: name?.trim() || null,
+        name: trimmedName || null,
         email,
         password: hashedPassword,
       },

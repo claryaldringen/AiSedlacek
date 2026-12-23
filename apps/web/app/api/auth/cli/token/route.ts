@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as crypto from 'node:crypto';
 import { prisma } from '@/lib/infrastructure/db';
-import { hashToken, resolveUserFromToken } from '@/lib/infrastructure/api-auth';
+import { hashToken, pruneApiTokens, resolveUserFromToken } from '@/lib/infrastructure/api-auth';
 import { requireUserId } from '@/lib/auth';
 
 // POST: Exchange session auth for API token (called after OAuth consent)
@@ -20,6 +20,7 @@ export async function POST(_request: NextRequest): Promise<NextResponse> {
         name: 'CLI',
       },
     });
+    await pruneApiTokens(userId).catch(() => undefined);
 
     return NextResponse.json({ token });
   } catch {

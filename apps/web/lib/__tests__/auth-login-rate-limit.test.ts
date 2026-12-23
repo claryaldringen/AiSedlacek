@@ -8,13 +8,29 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // ── Mocks ────────────────────────────────────────────────
 
 const mockUserFindUnique = vi.fn();
+const mockUserUpdate = vi.fn();
+const mockTokenFindFirst = vi.fn();
+const mockTokenDeleteMany = vi.fn();
 vi.mock('@/lib/infrastructure/db', () => ({
-  prisma: { user: { findUnique: (...args: unknown[]) => mockUserFindUnique(...args) } },
+  prisma: {
+    user: {
+      findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
+      update: (...args: unknown[]) => mockUserUpdate(...args),
+    },
+    verificationToken: {
+      findFirst: (...args: unknown[]) => mockTokenFindFirst(...args),
+      deleteMany: (...args: unknown[]) => mockTokenDeleteMany(...args),
+    },
+    $transaction: (ops: unknown[]) => Promise.all(ops),
+  },
 }));
 
 const mockCompare = vi.fn();
 vi.mock('bcryptjs', () => ({
-  default: { compare: (...args: unknown[]) => mockCompare(...args) },
+  default: {
+    compare: (...args: unknown[]) => mockCompare(...args),
+    hashSync: () => 'dummy-hash',
+  },
 }));
 
 vi.mock('next-auth', () => {
@@ -34,6 +50,7 @@ vi.mock('next-auth/providers/credentials', () => ({ default: vi.fn() }));
 const loadModule = () => import('@/lib/auth');
 let authorizeCredentials: Awaited<ReturnType<typeof loadModule>>['authorizeCredentials'];
 let LoginRateLimitedError: Awaited<ReturnType<typeof loadModule>>['LoginRateLimitedError'];
+let EmailNotVerifiedError: Awaited<ReturnType<typeof loadModule>>['EmailNotVerifiedError'];
 
 // ── Helpers ──────────────────────────────────────────────
 
@@ -61,7 +78,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   // Čerstvý modul = prázdná mapa limiteru; testy nesdílí stav.
   vi.resetModules();
-  ({ authorizeCredentials, LoginRateLimitedError } = await loadModule());
+  ({ authorizeCredentials, LoginRateLimitedError, EmailNotVerifiedError } = await loadModule());
   mockUserFindUnique.mockImplementation(async ({ where }: { where: { email: string } }) =>
     where.email === USER.email ? USER : null,
   );
@@ -85,13 +102,34 @@ describe('authorizeCredentials – login rate limit', () => {
   });
 
   it('blocks the account after 10 failures with a distinguishable rate_limited error', async () => {
-    for (let i = 0; i < 10; i++) expect(await login('wrong', `10.0.1.${i}`)).toBeNull();
+    for (let i = 0; i < 10; i++) expect(await login('wrong', '10.0.1.1')).toBeNull();
 
-    const attempt = login('correct', '10.0.2.1');
+    const attempt = login('correct', '10.0.1.1');
     await expect(attempt).rejects.toBeInstanceOf(LoginRateLimitedError);
     await expect(attempt).rejects.toMatchObject({ code: 'rate_limited' });
     // Při překročení se heslo vůbec neověřuje (bcrypt DoS).
     expect(mockCompare).toHaveBeenCalledTimes(10);
+  });
+
+  it('failures from one IP do not lock the account for its owner on another IP', async () => {
+    // Dřív stačilo 10 špatných hesel odkudkoli a majitel se nepřihlásil ani správným.
+    for (let i = 0; i < 10; i++) expect(await login('wrong', '10.0.1.1')).toBeNull();
+
+    expect(await login('correct', '10.0.2.1')).not.toBeNull();
+  });
+
+  it('caps failures per account across all IPs (distributed brute force)', async () => {
+    for (let i = 0; i < 100; i++) {
+      expect(await login('wrong', `10.1.${Math.floor(i / 5)}.1`)).toBeNull();
+    }
+
+    await expect(login('wrong', '10.2.0.1')).rejects.toBeInstanceOf(LoginRateLimitedError);
+  });
+
+  it('runs bcrypt for a non-existent account too (no timing oracle)', async () => {
+    expect(await login('whatever', '10.0.0.1', 'ghost@example.com')).toBeNull();
+
+    expect(mockCompare).toHaveBeenCalledWith('whatever', 'dummy-hash');
   });
 
   it('a successful login resets the account failure counter', async () => {
@@ -115,9 +153,9 @@ describe('authorizeCredentials – login rate limit', () => {
 
   it('counts failures for non-existent accounts too (no account enumeration)', async () => {
     const ghost = 'ghost@example.com';
-    for (let i = 0; i < 10; i++) expect(await login('wrong', `10.0.3.${i}`, ghost)).toBeNull();
+    for (let i = 0; i < 10; i++) expect(await login('wrong', '10.0.3.1', ghost)).toBeNull();
 
-    await expect(login('wrong', '10.0.4.1', ghost)).rejects.toBeInstanceOf(LoginRateLimitedError);
+    await expect(login('wrong', '10.0.3.1', ghost)).rejects.toBeInstanceOf(LoginRateLimitedError);
   });
 
   it('caps all attempts per IP as a bcrypt DoS backstop', async () => {
@@ -129,7 +167,11 @@ describe('authorizeCredentials – login rate limit', () => {
   it('rejects an unverified e-mail without counting it as a failed password', async () => {
     mockUserFindUnique.mockResolvedValue({ ...USER, emailVerified: null });
 
-    for (let i = 0; i < 15; i++) expect(await login('correct')).toBeNull();
+    for (let i = 0; i < 15; i++) {
+      const attempt = login('correct');
+      await expect(attempt).rejects.toBeInstanceOf(EmailNotVerifiedError);
+      await expect(attempt).rejects.toMatchObject({ code: 'email_not_verified' });
+    }
     // Ani IP se správným heslem neblíží limitu neúspěchů.
     for (let i = 0; i < 30; i++) expect(await login('wrong', '10.0.0.1', `x${i}@e.cz`)).toBeNull();
   });
@@ -153,7 +195,7 @@ describe('authorizeCredentials – login rate limit', () => {
     );
 
     const results = await Promise.allSettled(
-      Array.from({ length: 50 }, (_, i) => login('wrong', `10.0.5.${i % 3}`)),
+      Array.from({ length: 50 }, () => login('wrong', '10.0.5.1')),
     );
 
     expect(mockCompare).toHaveBeenCalledTimes(10);
@@ -183,5 +225,59 @@ describe('authorizeCredentials – login rate limit', () => {
 
     mockUserFindUnique.mockResolvedValue(USER);
     expect(await login('correct')).not.toBeNull();
+  });
+
+  // ── Ověření e-mailu se dokončuje přihlášením (token z e-mailu + heslo) ──
+
+  const UNVERIFIED = { ...USER, emailVerified: null };
+  const verifyLogin = (password: string, verifyToken: string) =>
+    authorizeCredentials({ email: USER.email, password, verifyToken }, request());
+
+  it('verifies the e-mail when the correct password comes with a valid token', async () => {
+    mockUserFindUnique.mockResolvedValue(UNVERIFIED);
+    mockTokenFindFirst.mockResolvedValue({
+      identifier: USER.email,
+      token: 'hash',
+      expires: new Date(Date.now() + 60_000),
+    });
+
+    expect(await verifyLogin('correct', 'raw-token')).toMatchObject({ id: 'user-1' });
+    expect(mockTokenFindFirst).toHaveBeenCalledWith({
+      where: { identifier: USER.email, token: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    });
+    expect(mockUserUpdate).toHaveBeenCalledWith({
+      where: { email: USER.email },
+      data: { emailVerified: expect.any(Date) },
+    });
+    expect(mockTokenDeleteMany).toHaveBeenCalledWith({ where: { identifier: USER.email } });
+  });
+
+  it('a valid token without the account password verifies nothing', async () => {
+    // Útočník zaregistroval cizí adresu se svým heslem; oběť klikne na odkaz,
+    // ale heslo nezná → účet zůstane neověřený a token nespotřebovaný.
+    mockUserFindUnique.mockResolvedValue(UNVERIFIED);
+    mockTokenFindFirst.mockResolvedValue({
+      identifier: USER.email,
+      token: 'hash',
+      expires: new Date(Date.now() + 60_000),
+    });
+
+    expect(await verifyLogin('wrong', 'raw-token')).toBeNull();
+    expect(mockTokenFindFirst).not.toHaveBeenCalled();
+    expect(mockUserUpdate).not.toHaveBeenCalled();
+  });
+
+  it('rejects an expired or unknown token even with the correct password', async () => {
+    mockUserFindUnique.mockResolvedValue(UNVERIFIED);
+    mockTokenFindFirst.mockResolvedValueOnce(null);
+    await expect(verifyLogin('correct', 'unknown')).rejects.toBeInstanceOf(EmailNotVerifiedError);
+
+    mockTokenFindFirst.mockResolvedValueOnce({
+      identifier: USER.email,
+      token: 'hash',
+      expires: new Date(Date.now() - 1000),
+    });
+    await expect(verifyLogin('correct', 'expired')).rejects.toBeInstanceOf(EmailNotVerifiedError);
+    expect(mockUserUpdate).not.toHaveBeenCalled();
   });
 });

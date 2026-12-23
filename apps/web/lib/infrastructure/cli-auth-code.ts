@@ -9,7 +9,7 @@
  */
 import * as crypto from 'node:crypto';
 import { prisma } from './db';
-import { hashToken } from './api-auth';
+import { pruneApiTokens, hashToken } from './api-auth';
 
 /** Platnost autorizačního kódu – CLI ho vyměňuje hned po callbacku. */
 export const CLI_CODE_TTL_MS = 5 * 60 * 1000;
@@ -67,7 +67,7 @@ export async function exchangeCliAuthCode(
   const actual = Buffer.from(codeChallengeFor(codeVerifier));
   if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) return null;
 
-  return prisma.$transaction(async (tx) => {
+  const issued = await prisma.$transaction(async (tx) => {
     const { count } = await tx.cliAuthCode.updateMany({
       where: { id: record.id, usedAt: null, expiresAt: { gt: now } },
       data: { usedAt: now },
@@ -79,4 +79,6 @@ export async function exchangeCliAuthCode(
     });
     return token;
   });
+  if (issued) await pruneApiTokens(record.userId).catch(() => undefined);
+  return issued;
 }
