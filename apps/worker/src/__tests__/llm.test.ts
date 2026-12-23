@@ -9,8 +9,9 @@ const mocks = vi.hoisted(() => ({
   stream: vi.fn(),
 }));
 
-vi.mock('../lib/anthropic', () => ({
-  getAnthropicClient: () => ({ messages: { stream: mocks.stream } }),
+vi.mock('@ai-sedlacek/ocr/claude', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@ai-sedlacek/ocr/claude')>()),
+  sharedClaudeClient: () => ({ messages: { stream: mocks.stream } }),
 }));
 
 import { createMessage, LlmStreamInterruptedError, TEXT_STREAM_IDLE_TIMEOUT_MS } from '../lib/llm';
