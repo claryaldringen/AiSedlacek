@@ -14,7 +14,6 @@ interface ToolbarProps {
   onImportClick: () => void;
   onProcessSelected: () => void;
   onDeleteSelected: () => void;
-  onMoveSelected?: () => void;
   onCreateCollection?: () => void;
   onSortByName?: () => void;
   onEditContext?: () => void;
@@ -22,9 +21,6 @@ interface ToolbarProps {
   processingStep?: string;
   processingProgress?: number;
   onCancelProcessing?: () => void;
-  onPauseProcessing?: () => void;
-  onResumeProcessing?: () => void;
-  isPaused?: boolean;
   onDetectBlank?: () => void;
   detectingBlank?: boolean;
   onShareCollection?: () => void;
@@ -86,9 +82,6 @@ export function Toolbar({
   processingStep,
   processingProgress,
   onCancelProcessing,
-  onPauseProcessing,
-  onResumeProcessing,
-  isPaused,
   onDetectBlank,
   detectingBlank,
   onShareCollection,
@@ -508,73 +501,29 @@ export function Toolbar({
 
       {/* Processing status bar */}
       {isProcessing && (
-        <div
-          className={[
-            'border-t px-4 py-2',
-            isPaused ? 'border-amber-200 bg-amber-50' : 'border-slate-100 bg-blue-50',
-          ].join(' ')}
-        >
+        <div className="border-t border-slate-100 bg-blue-50 px-4 py-2">
           <div className="flex items-center gap-3">
-            {isPaused ? (
-              <svg className="h-4 w-4 text-amber-500" fill="currentColor" viewBox="0 0 24 24">
-                <path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z" />
-              </svg>
-            ) : (
-              <svg className="h-4 w-4 animate-spin text-blue-600" fill="none" viewBox="0 0 24 24">
-                <circle
-                  className="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="4"
-                />
-                <path
-                  className="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                />
-              </svg>
-            )}
-            <span
-              className={['flex-1 text-sm', isPaused ? 'text-amber-700' : 'text-blue-700'].join(
-                ' ',
-              )}
-            >
+            <svg className="h-4 w-4 animate-spin text-blue-600" fill="none" viewBox="0 0 24 24">
+              <circle
+                className="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                strokeWidth="4"
+              />
+              <path
+                className="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+              />
+            </svg>
+            <span className="flex-1 text-sm text-blue-700">
               {processingStep ?? t('processingDefault')}
             </span>
             {processingProgress != null && (
-              <span
-                className={['text-xs', isPaused ? 'text-amber-600' : 'text-blue-600'].join(' ')}
-              >
-                {Math.round(processingProgress)}%
-              </span>
+              <span className="text-xs text-blue-600">{Math.round(processingProgress)}%</span>
             )}
-            {isPaused
-              ? onResumeProcessing && (
-                  <button
-                    onClick={onResumeProcessing}
-                    title={t('resumeTitle')}
-                    className="flex items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-50"
-                  >
-                    <svg className="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 24 24">
-                      <path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z" />
-                    </svg>
-                    {t('resume')}
-                  </button>
-                )
-              : onPauseProcessing && (
-                  <button
-                    onClick={onPauseProcessing}
-                    title={t('pauseTitle')}
-                    className="flex items-center gap-1.5 rounded-md border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-amber-600 hover:bg-amber-50"
-                  >
-                    <svg className="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 24 24">
-                      <path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z" />
-                    </svg>
-                    {t('pause')}
-                  </button>
-                )}
             {onCancelProcessing && (
               <button
                 onClick={onCancelProcessing}
@@ -589,17 +538,9 @@ export function Toolbar({
             )}
           </div>
           {processingProgress != null && (
-            <div
-              className={[
-                'mt-1.5 h-1.5 overflow-hidden rounded-full',
-                isPaused ? 'bg-amber-200' : 'bg-blue-200',
-              ].join(' ')}
-            >
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-blue-200">
               <div
-                className={[
-                  'h-full rounded-full transition-all duration-500',
-                  isPaused ? 'bg-amber-500' : 'bg-blue-600',
-                ].join(' ')}
+                className="h-full rounded-full bg-blue-600 transition-all duration-500"
                 style={{ width: `${Math.min(processingProgress, 100)}%` }}
               />
             </div>

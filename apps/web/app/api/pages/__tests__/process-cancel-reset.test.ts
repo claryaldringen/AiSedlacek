@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
-// Zrušení jobu (POST /api/pages/process/status) a ruční reset přerušených stránek
-// (POST /api/pages/process/interrupted) vracejí nedokončené stránky stejně jako
+// Zrušení jobu (POST /api/pages/process/status) vrací nedokončené stránky stejně jako
 // worker (resetUnfinishedPages): s dokumentem do `done`, bez dokumentu do `pending`.
 // Archivované stránky se nepřepisují – reset se týká jen stavu `processing`.
 
@@ -33,7 +32,6 @@ vi.mock('@/lib/infrastructure/auth-utils', () => ({
 }));
 
 import { GET as jobStatus, POST as cancelJob } from '@/app/api/pages/process/status/route';
-import { POST as resetInterrupted } from '@/app/api/pages/process/interrupted/route';
 
 // ── Helpers ──────────────────────────────────────────────
 
@@ -116,22 +114,28 @@ describe('POST /api/pages/process/status – cancel', () => {
   });
 });
 
-describe('POST /api/pages/process/interrupted', () => {
-  it('resets processing pages of the user like the worker does', async () => {
-    mockPageUpdateMany.mockResolvedValueOnce({ count: 2 }).mockResolvedValueOnce({ count: 3 });
+describe('GET /api/pages/process/status – cizí job', () => {
+  it('vrátí 404 (ne 403) a nenačítá stránky', async () => {
+    mockJobFindUnique.mockResolvedValue({ ...JOB, userId: 'user-2' });
 
-    const res = await resetInterrupted();
+    const res = await jobStatus(
+      new NextRequest('http://localhost/api/pages/process/status?jobId=job-1', {
+        headers: { 'x-locale': 'cs' },
+      }),
+    );
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ reset: 5 });
-    expect(mockPageUpdateMany).toHaveBeenNthCalledWith(1, {
-      where: { userId: 'user-1', status: 'processing', document: { isNot: null } },
-      data: { status: 'done', errorMessage: null },
-    });
-    expect(mockPageUpdateMany).toHaveBeenNthCalledWith(2, {
-      where: { userId: 'user-1', status: 'processing' },
-      data: { status: 'pending', errorMessage: null },
-    });
+    expect(res.status).toBe(404);
+    expect(mockPageFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/pages/process/status – validace jobId', () => {
+  it('odmítne jobId, který není string (šel by do Prismy jako filtr)', async () => {
+    const res = await cancelJob(post({ jobId: { not: '' }, action: 'cancel' }));
+
+    expect(res.status).toBe(400);
+    expect(mockJobFindUnique).not.toHaveBeenCalled();
+    expect(mockJobUpdate).not.toHaveBeenCalled();
   });
 });
 

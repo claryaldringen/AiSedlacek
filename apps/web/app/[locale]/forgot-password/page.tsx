@@ -88,7 +88,7 @@ export default function ForgotPasswordPage(): React.JSX.Element {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleSubmit();
                   }}
-                  placeholder="vas@email.cz"
+                  placeholder={t('emailPlaceholder')}
                   className={inputClasses}
                 />
               </div>

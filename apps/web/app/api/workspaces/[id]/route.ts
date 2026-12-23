@@ -98,7 +98,12 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
     include: { members: true },
   });
 
-  if (!workspace) {
+  // Nečlen cizího (domovského i sdíleného) workspace: jako by neexistoval – 403
+  // by prozradilo, že ID existuje. Veřejný workspace vidí každý přihlášený.
+  if (
+    !workspace ||
+    (workspace.type !== 'public' && !workspace.members.some((m) => m.userId === userId))
+  ) {
     return NextResponse.json({ error: t('workspaceNotFound') }, { status: 404 });
   }
 
@@ -151,9 +156,13 @@ export async function DELETE(
   const t = await getApiTranslations(request, 'api');
   const { id } = await params;
 
-  const workspace = await prisma.workspace.findUnique({ where: { id } });
+  const workspace = await prisma.workspace.findUnique({
+    where: { id },
+    include: { members: { where: { userId }, select: { userId: true } } },
+  });
 
-  if (!workspace) {
+  // Nečlen cizího workspace: jako by neexistoval (viz PATCH).
+  if (!workspace || (workspace.type !== 'public' && workspace.members.length === 0)) {
     return NextResponse.json({ error: t('workspaceNotFound') }, { status: 404 });
   }
 

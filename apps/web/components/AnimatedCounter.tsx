@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { useLocale } from 'next-intl';
 
 export default function AnimatedCounter({
   value,
@@ -9,6 +10,7 @@ export default function AnimatedCounter({
   value: number;
   duration?: number;
 }): React.ReactElement {
+  const locale = useLocale();
   const [display, setDisplay] = useState(0);
   const ref = useRef<HTMLSpanElement>(null);
   const hasAnimated = useRef(false);
@@ -42,5 +44,5 @@ export default function AnimatedCounter({
     return () => observer.disconnect();
   }, [value, duration]);
 
-  return <span ref={ref}>{display.toLocaleString('cs-CZ')}</span>;
+  return <span ref={ref}>{display.toLocaleString(locale)}</span>;
 }

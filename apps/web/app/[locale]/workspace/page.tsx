@@ -26,6 +26,7 @@ import { jobToFollow } from '@/lib/job-follow';
 import { JoinWorkspaceDialog } from '@/components/JoinWorkspaceDialog';
 import { ManageWorkspaceDialog } from '@/components/ManageWorkspaceDialog';
 import ReactMarkdown from 'react-markdown';
+import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
 import remarkGfm from 'remark-gfm';
 import { apiFetch, apiFetchOk } from '@/lib/infrastructure/api-client';
 import { isReadOnly, readCanEdit, type EditAccess } from '@/lib/read-only';
@@ -40,6 +41,20 @@ import {
   type SearchResultsState,
 } from '@/lib/search-navigation';
 import { visibleTranslation } from '@/lib/visible-translation';
+import { countRejected, mapWithConcurrency } from '@/lib/concurrency';
+import { pageName } from '@/lib/filename';
+import { LatestRequest } from '@/lib/latest-request';
+import {
+  changedOrders,
+  isHardDelete,
+  isProcessable,
+  parseGlossaryJson,
+  planDelete,
+  reorderPages,
+} from '@/lib/page-actions';
+
+/** Nejvyšší počet souběžných požadavků při hromadných úpravách stránek. */
+const BULK_CONCURRENCY = 6;
 
 /** Výsledek hledání pro jednu stránku (`/api/pages/search`). */
 interface SearchHit {
@@ -99,9 +114,8 @@ function mapDocToResult(
   const translation = visibleTranslation(doc.translations, locale, doc.canEdit !== false);
   if (!translation) return null;
   const context = translation?.context || doc.context;
-  const glossary: { term: string; definition: string }[] = translation?.glossaryJson
-    ? (JSON.parse(translation.glossaryJson) as { term: string; definition: string }[])
-    : doc.glossary;
+  // Poškozený glossaryJson nesmí znemožnit otevření dokumentu → glosář dokumentu
+  const glossary = parseGlossaryJson(translation?.glossaryJson, doc.glossary);
 
   return {
     id: doc.id,
@@ -160,6 +174,19 @@ function WorkspaceContent(): React.JSX.Element {
   // Pages
   const [pages, setPages] = useState<PageItem[]>([]);
   const [loadingPages, setLoadingPages] = useState(false);
+  // Aktuální hodnoty pro stabilní callbacky (mřížka má memoizované karty –
+  // handler závislý na `pages` by je při každé změně překreslil všechny)
+  // a pro dlouhé operace, které po doběhnutí nesmí pracovat se svazkem
+  // z doby svého spuštění.
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  const selectedCollectionIdRef = useRef(selectedCollectionId);
+  selectedCollectionIdRef.current = selectedCollectionId;
+  const selectedWorkspaceIdRef = useRef(selectedWorkspaceId);
+  selectedWorkspaceIdRef.current = selectedWorkspaceId;
+  // Platí jen naposledy zahájené načtení (rychlé přepnutí svazků A → B)
+  const [pagesLoad] = useState(() => new LatestRequest());
+  const [collectionsLoad] = useState(() => new LatestRequest());
 
   // Oprávnění k úpravám otevřeného svazku (canEdit z GET /api/collections/:id) –
   // cizí svazek ze sdíleného workspace se zobrazí jen pro čtení.
@@ -219,7 +246,9 @@ function WorkspaceContent(): React.JSX.Element {
   // Naposledy otevíraná stránka panelu – pozdě doběhlé načtení (rychlé listování,
   // regenerace po přepnutí) se do panelu nezapíše
   const [panelLoad] = useState(() => new PanelLoadGuard());
-  const [regenerating, setRegenerating] = useState(false);
+  // Která stránka se právě přegenerovává – panel jiné stránky spinner neukazuje
+  const [regeneratingPageId, setRegeneratingPageId] = useState<string | null>(null);
+  const regeneratingPageIdRef = useRef<string | null>(null);
   const [regenerateStep, setRegenerateStep] = useState<string | undefined>(undefined);
   const [regenerateProgress, setRegenerateProgress] = useState<number | undefined>(undefined);
   // canEdit otevřené stránky (z GET /api/documents/:id, resp. /api/pages/:id).
@@ -311,13 +340,27 @@ function WorkspaceContent(): React.JSX.Element {
     setAnchor,
   } = useDesktopSelection({ itemIds: allItemIds });
 
-  // ---- Processing job hook (Inngest + DB polling) ----
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+
+  // Tiché znovunačtení právě zobrazeného seznamu stránek (bez spinneru): po
+  // hromadných úpravách, po doběhnutí jobu. Svazek se čte z refu až při volání,
+  // takže dlouhá operace spuštěná ve svazku A nenačte A do mřížky svazku B.
+  const loadPagesRef = useRef<
+    (collectionId: string | null, options?: { silent?: boolean }) => Promise<void>
+  >(async () => undefined);
+  const reloadPages = useCallback((): void => {
+    void loadPagesRef.current(selectedCollectionIdRef.current, { silent: true });
+  }, []);
+
+  // ---- Processing job hook (DB polling) ----
   const {
     processingPageIds,
     processingStep,
     processingProgress,
     isProcessing,
     handleProcessSelected,
+    handleProcessPages,
     handleCancelProcessing,
     setError,
     error,
@@ -328,6 +371,7 @@ function WorkspaceContent(): React.JSX.Element {
     collections,
     loadingPages,
     locale,
+    reloadPages,
   });
 
   const { pollJob } = useJobPolling();
@@ -337,15 +381,16 @@ function WorkspaceContent(): React.JSX.Element {
     setLoadingWorkspaces(true);
     try {
       const res = await apiFetch('/api/workspaces');
-      if (!res.ok) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as Workspace[];
       setWorkspaces(data);
     } catch {
-      // ignore
+      // Bez hlášky by zůstala prázdná obrazovka bez vysvětlení
+      setError(t('failedToLoadWorkspaces'));
     } finally {
       setLoadingWorkspaces(false);
     }
-  }, []);
+  }, [setError, t]);
 
   useEffect(() => {
     void loadWorkspaces();
@@ -363,36 +408,52 @@ function WorkspaceContent(): React.JSX.Element {
 
   // ---- Load collections (filtered by workspace) ----
   const loadCollections = useCallback(async (): Promise<void> => {
-    if (!selectedWorkspaceId) return;
+    // Workspace z refu: obnovení svazků po doběhnutí dlouhé operace (generování
+    // kontextu, přesun stránek) nesmí načíst svazky workspace, ve kterém začala.
+    const workspaceId = selectedWorkspaceIdRef.current;
+    if (!workspaceId) return;
+    // Odpověď pro dříve vybraný workspace se zahodí (rychlé přepnutí)
+    const request = collectionsLoad.begin();
     setLoadingCollections(true);
     try {
-      const res = await apiFetch(`/api/collections?workspaceId=${selectedWorkspaceId}`);
-      if (!res.ok) return;
+      const res = await apiFetch(
+        `/api/collections?workspaceId=${encodeURIComponent(workspaceId)}`,
+        { signal: request.signal },
+      );
+      if (!request.isCurrent()) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as Collection[];
+      if (!request.isCurrent()) return;
       setCollections(data);
     } catch {
-      // ignore
+      if (request.isCurrent()) setError(t('failedToLoadCollections'));
     } finally {
-      setLoadingCollections(false);
+      if (request.isCurrent()) setLoadingCollections(false);
     }
-  }, [selectedWorkspaceId]);
+  }, [collectionsLoad, setError, t]);
 
   useEffect(() => {
     void loadCollections();
-  }, [loadCollections]);
+  }, [loadCollections, selectedWorkspaceId]);
 
   // ---- Load pages ----
+  // `silent` = obnovení už zobrazeného seznamu (bez spinneru místo mřížky).
+  // Platí jen naposledy zahájené načtení: pozdní odpověď pro svazek A nesmí
+  // přepsat mřížku svazku B, na který uživatel mezitím přepnul.
   const loadPages = useCallback(
-    async (collectionId: string | null): Promise<void> => {
-      setLoadingPages(true);
+    async (collectionId: string | null, options?: { silent?: boolean }): Promise<void> => {
+      const request = pagesLoad.begin();
+      if (!options?.silent) setLoadingPages(true);
       try {
         const url = collectionId !== null ? `/api/collections/${collectionId}` : '/api/pages';
-        const res = await apiFetch(url);
-        if (!res.ok) return;
+        const res = await apiFetch(url, { signal: request.signal });
+        if (!request.isCurrent()) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as
           | PageItem[]
           | { pages: PageItem[] }
           | { id: string; pages: PageItem[]; canEdit?: boolean };
+        if (!request.isCurrent()) return;
         const canEditCollection = collectionId === null || readCanEdit(data);
         if (collectionId !== null) {
           setCollectionAccess({ id: collectionId, canEdit: canEditCollection });
@@ -421,17 +482,29 @@ function WorkspaceContent(): React.JSX.Element {
           setPages(adjustStatus((data as { pages: PageItem[] }).pages));
         }
       } catch {
-        // ignore
+        if (request.isCurrent()) setError(t('failedToLoadPages'));
       } finally {
-        setLoadingPages(false);
+        // Poslední načtení uklidí spinner i za přerušené předchozí (ne-tiché)
+        if (request.isCurrent()) setLoadingPages(false);
       }
     },
-    [locale],
+    [locale, pagesLoad, setError, t],
   );
+  loadPagesRef.current = loadPages;
 
+  // Závislost na workspace: přepnutí kořen → kořen (svazek zůstává null) seznam
+  // vyprázdní a bez ní by se volné stránky znovu nenačetly.
   useEffect(() => {
     void loadPages(selectedCollectionId);
-  }, [loadPages, selectedCollectionId]);
+  }, [loadPages, selectedCollectionId, selectedWorkspaceId]);
+
+  // Odpojení stránky: rozpracovaná načtení se zahodí
+  useEffect(() => {
+    return () => {
+      pagesLoad.cancel();
+      collectionsLoad.cancel();
+    };
+  }, [pagesLoad, collectionsLoad]);
 
   // Oprávnění z detailu svazku; než se pro aktuální svazek načte, platí canEdit
   // ze seznamu svazků (ať cizí svazek ani krátce nenabízí úpravy). Kořenový
@@ -447,6 +520,7 @@ function WorkspaceContent(): React.JSX.Element {
     (id: string): void => {
       router.push(`/workspace?workspace=${id}`);
       panelLoad.close();
+      setPanelPage(null);
       setPanelResult(null);
       setPages([]);
     },
@@ -490,15 +564,16 @@ function WorkspaceContent(): React.JSX.Element {
         if (creditMessage) setError(t(creditMessage.key, creditMessage.values));
         else if (fixMessageKey) setError(t(fixMessageKey));
         else if (result === 'error') setError(t('contextFixesFailed'));
-        // Reload pages to get updated contexts
-        void loadPages(selectedCollectionId);
+        // Reload pages to get updated contexts – aktuálně zobrazeného svazku
+        // (uživatel mohl během opravy přejít jinam)
+        reloadPages();
       } catch (err) {
         setError(err instanceof Error ? err.message : t('error'));
         setFixingContexts(false);
         setFixingContextsProgress(null);
       }
     },
-    [setError, selectedCollectionId, loadPages, pollJob],
+    [setError, reloadPages, pollJob, t],
   );
 
   const translateContext = useCallback(
@@ -514,7 +589,7 @@ function WorkspaceContent(): React.JSX.Element {
         // Nový job, nebo (409 job_running) už běžící překlad kontextu – sledovat ho
         const jobId = jobToFollow({ status: res.status, body });
         if (!jobId) {
-          setError(body.error ?? 'Translation failed');
+          setError(body.error ?? t('contextTranslationFailed'));
           setTranslatingContext(false);
           return;
         }
@@ -524,10 +599,10 @@ function WorkspaceContent(): React.JSX.Element {
         setTranslatingContext(false);
         const translateMessageKey = jobOutcomeMessageKey(result, errorCode, 'text');
         if (translateMessageKey) setError(t(translateMessageKey));
-        else if (result === 'error') setError('Context translation failed');
+        else if (result === 'error') setError(t('contextTranslationFailed'));
         void loadCollections();
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Error');
+        setError(err instanceof Error ? err.message : t('error'));
         setTranslatingContext(false);
       }
     },
@@ -596,30 +671,43 @@ function WorkspaceContent(): React.JSX.Element {
     [loadCollections],
   );
 
+  // ---- Hromadné úpravy stránek ----
+  // PATCH s omezenou souběžností (stovky požadavků naráz by zahltily prohlížeč
+  // i rate limit); chyby se sečtou, ohlásí a seznam se načte znovu ze serveru.
+  const patchPages = useCallback(
+    async (patches: { id: string; body: Record<string, unknown> }[]): Promise<void> => {
+      if (patches.length === 0) return;
+      const results = await mapWithConcurrency(patches, BULK_CONCURRENCY, (patch) =>
+        apiFetchOk(`/api/pages/${patch.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch.body),
+        }),
+      );
+      const failed = countRejected(results);
+      if (failed > 0) {
+        setError(t('bulkUpdateFailed', { failed, total: patches.length }));
+        // Vrátit optimistickou úpravu – jeden reload, ne jeden za každou chybu
+        reloadPages();
+      }
+    },
+    [setError, t, reloadPages],
+  );
+
   // ---- Blank detection & toggle ----
   const handleToggleBlank = useCallback(
     async (pageIds: string[], blank: boolean): Promise<void> => {
+      if (pageIds.length === 0) return;
       const newStatus = blank ? 'blank' : 'pending';
-      setPages((prev) =>
-        prev.map((p) => (pageIds.includes(p.id) ? { ...p, status: newStatus } : p)),
-      );
-      const results = await Promise.allSettled(
-        pageIds.map((id) =>
-          apiFetchOk(`/api/pages/${id}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: newStatus }),
-          }),
-        ),
-      );
-      // Revert on error – jeden reload, ne jeden za každý neúspěšný request.
-      if (results.some((r) => r.status === 'rejected')) void loadPages(selectedCollectionId);
+      const ids = new Set(pageIds);
+      setPages((prev) => prev.map((p) => (ids.has(p.id) ? { ...p, status: newStatus } : p)));
+      await patchPages(pageIds.map((id) => ({ id, body: { status: newStatus } })));
     },
-    [selectedCollectionId, loadPages],
+    [patchPages],
   );
 
   const handleDetectBlank = useCallback(async (): Promise<void> => {
-    const pendingPages = pages.filter((p) => p.status === 'pending');
+    const pendingPages = pagesRef.current.filter((p) => p.status === 'pending');
     if (pendingPages.length === 0) return;
 
     setDetectingBlank(true);
@@ -629,29 +717,36 @@ function WorkspaceContent(): React.JSX.Element {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pageIds: pendingPages.map((p) => p.id) }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          results: { pageId: string; blank: boolean }[];
-        };
-        const blankIds = new Set(data.results.filter((r) => r.blank).map((r) => r.pageId));
-        if (blankIds.size > 0) {
-          setPages((prev) => prev.map((p) => (blankIds.has(p.id) ? { ...p, status: 'blank' } : p)));
-        }
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? t('blankDetectionFailed'));
       }
-    } catch {
-      // ignore
+      const data = (await res.json()) as {
+        results: { pageId: string; blank: boolean }[];
+      };
+      const blankIds = new Set(data.results.filter((r) => r.blank).map((r) => r.pageId));
+      if (blankIds.size > 0) {
+        // Jen stránky, které mezitím nezměnily stav (např. se nezačaly zpracovávat)
+        setPages((prev) =>
+          prev.map((p) =>
+            blankIds.has(p.id) && p.status === 'pending' ? { ...p, status: 'blank' } : p,
+          ),
+        );
+      }
+    } catch (err) {
+      // Selhání nesmí vypadat jako „žádná prázdná stránka nenalezena“
+      setError(err instanceof Error && err.message ? err.message : t('blankDetectionFailed'));
     } finally {
       setDetectingBlank(false);
     }
-  }, [pages]);
+  }, [setError, t]);
 
   // ---- Generate context from selected pages ----
   const handleGenerateContext = useCallback(async (): Promise<void> => {
     if (!selectedCollectionId) return;
-    const donePageIds = Array.from(selected).filter((id) => {
-      const p = pages.find((pg) => pg.id === id);
-      return p && p.status === 'done';
-    });
+    const donePageIds = pagesRef.current
+      .filter((p) => p.status === 'done' && selectedRef.current.has(p.id))
+      .map((p) => p.id);
     if (donePageIds.length === 0) return;
 
     setGeneratingContext(true);
@@ -686,7 +781,7 @@ function WorkspaceContent(): React.JSX.Element {
       setError(err instanceof Error ? err.message : t('error'));
       setGeneratingContext(false);
     }
-  }, [selectedCollectionId, selected, pages, setError, loadCollections, pollJob]);
+  }, [selectedCollectionId, setError, loadCollections, pollJob, t]);
 
   // ---- Rename collection ----
   const handleRenameCollection = useCallback(async (): Promise<void> => {
@@ -745,119 +840,78 @@ function WorkspaceContent(): React.JSX.Element {
     if (currentSearchKey !== null) setSearchRevision((r) => r + 1);
   }, [currentSearchKey]);
 
+  // Otevřený dialog: klávesové zkratky workspace (Delete, Ctrl+A, šipky, Enter,
+  // Ctrl+F) se pod ním nesmí provádět.
+  const dialogOpen =
+    uploadOpen ||
+    contextDialogOpen ||
+    shareTarget !== null ||
+    createCollectionDialogOpen ||
+    createWorkspaceDialogOpen ||
+    joinWorkspaceDialogOpen ||
+    manageWorkspaceId !== null;
+
   // Ctrl+F shortcut to open search
   useEffect(() => {
     const handleCtrlF = (e: KeyboardEvent): void => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'f' && !panelPage) {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'f' && !panelPage && !dialogOpen) {
         e.preventDefault();
         setIsSearchOpen(true);
       }
     };
     document.addEventListener('keydown', handleCtrlF);
     return () => document.removeEventListener('keydown', handleCtrlF);
-  }, [panelPage]);
+  }, [panelPage, dialogOpen]);
 
   // ---- Move pages (drag & drop) ----
   const handleMovePages = useCallback(
     async (pageIds: string[], targetCollectionId: string | null): Promise<void> => {
       // Optimistically remove moved pages from current view
-      setPages((prev) => prev.filter((p) => !pageIds.includes(p.id)));
+      const moved = new Set(pageIds);
+      setPages((prev) => prev.filter((p) => !moved.has(p.id)));
 
-      // Fire API calls
-      const results = await Promise.allSettled(
-        pageIds.map((id) =>
-          apiFetchOk(`/api/pages/${id}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collectionId: targetCollectionId }),
-          }),
-        ),
-      );
-      // On error, reload pages to restore correct state – jednou, ne za každou chybu.
-      if (results.some((r) => r.status === 'rejected')) void loadPages(selectedCollectionId);
+      await patchPages(pageIds.map((id) => ({ id, body: { collectionId: targetCollectionId } })));
 
       // Refresh collection counts
       void loadCollections();
     },
-    [selectedCollectionId, loadCollections, loadPages],
+    [loadCollections, patchPages],
   );
 
   // ---- Reorder pages via DnD ----
+  // PATCH jen stránkám, kterým se pořadí opravdu změnilo
+  const applyPageOrder = useCallback(
+    async (ordered: PageItem[]): Promise<void> => {
+      const changed = changedOrders(ordered);
+      setPages(ordered.map((p, i) => (p.order === i ? p : { ...p, order: i })));
+      await patchPages(changed.map((c) => ({ id: c.id, body: { order: c.order } })));
+    },
+    [patchPages],
+  );
+
   const handleReorderPages = useCallback(
-    async (draggedIds: string[], targetPageId: string, position: 'before' | 'after') => {
-      const draggedSet = new Set(draggedIds);
-      const remaining = pages.filter((p) => !draggedSet.has(p.id));
-      const dragged = pages.filter((p) => draggedSet.has(p.id));
-      const targetIndex = remaining.findIndex((p) => p.id === targetPageId);
-      if (targetIndex === -1) return;
-
-      const insertAt = position === 'before' ? targetIndex : targetIndex + 1;
-      const reordered = [...remaining.slice(0, insertAt), ...dragged, ...remaining.slice(insertAt)];
-
-      // Optimistic update
-      const withOrder = reordered.map((p, i) => ({ ...p, order: i }));
-      setPages(withOrder);
-
-      // Persist only changed pages
-      const orderMap = new Map(pages.map((p) => [p.id, p.order]));
-      const changed = withOrder.filter((p) => orderMap.get(p.id) !== p.order);
-
-      try {
-        await Promise.all(
-          changed.map((p) =>
-            apiFetchOk(`/api/pages/${p.id}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ order: p.order }),
-            }),
-          ),
-        );
-      } catch {
-        void loadPages(selectedCollectionId);
-      }
+    async (
+      draggedIds: string[],
+      targetPageId: string,
+      position: 'before' | 'after',
+    ): Promise<void> => {
+      const reordered = reorderPages(pagesRef.current, draggedIds, targetPageId, position);
+      if (reordered) await applyPageOrder(reordered);
     },
-    [pages, selectedCollectionId, loadPages],
+    [applyPageOrder],
   );
 
-  // ---- Delete ----
-  const handleDeletePage = useCallback(
-    async (pageId: string): Promise<void> => {
-      const page = pages.find((p) => p.id === pageId);
-      if (!page) return;
+  const handleSortByName = useCallback(async (): Promise<void> => {
+    const sorted = [...pagesRef.current].sort((a, b) =>
+      pageName(a).localeCompare(pageName(b), locale, {
+        numeric: true,
+        sensitivity: 'accent',
+      }),
+    );
+    await applyPageOrder(sorted);
+  }, [applyPageOrder, locale]);
 
-      try {
-        if (page.status === 'done' || page.document) {
-          await apiFetchOk(`/api/pages/${pageId}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: 'archived' }),
-          });
-        } else {
-          await apiFetchOk(`/api/pages/${pageId}`, { method: 'DELETE' });
-        }
-        setPages((prev) => prev.filter((p) => p.id !== pageId));
-      } catch (err) {
-        // Stránka zůstane v seznamu – uživatel musí vidět, že smazání neproběhlo.
-        setError(err instanceof Error ? err.message : t('error'));
-        return;
-      }
-      if (panelPage?.id === pageId) {
-        panelLoad.close();
-        setPanelPage(null);
-        setPanelResult(null);
-      }
-    },
-    [pages, panelPage, t, panelLoad],
-  );
-
-  const handleDeleteSelected = useCallback(async (): Promise<void> => {
-    for (const id of Array.from(selected)) {
-      await handleDeletePage(id);
-    }
-    setSelected(new Set());
-  }, [selected, handleDeletePage, setSelected]);
-
-  // ---- Update URL with page parameter ----
+  // ---- Update URL with page parameter ----  // ---- Update URL with page parameter ----
   const setPageInUrl = useCallback((pageId: string | null): void => {
     const params = new URLSearchParams(window.location.search);
     if (pageId) {
@@ -868,6 +922,75 @@ function WorkspaceContent(): React.JSX.Element {
     window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
   }, []);
 
+  // ---- Delete ----
+  // Zpracované stránky se archivují, nezpracované mažou natvrdo. Dostává
+  // explicitní ID (kontextové menu, řádek seznamu, výběr) – ID svazků ignoruje.
+  // Víc stránek nebo mazání natvrdo si nejdřív vyžádá potvrzení.
+  const handleDeletePages = useCallback(
+    async (ids: readonly string[]): Promise<void> => {
+      const plan = planDelete(pagesRef.current, ids);
+      const total = plan.pages.length;
+      if (total === 0) return;
+      if (plan.needsConfirm) {
+        const lines = [t('confirmDeletePages', { count: total })];
+        if (plan.hardCount > 0) lines.push(t('confirmDeletePagesHard', { count: plan.hardCount }));
+        if (!window.confirm(lines.join('\n\n'))) return;
+      }
+
+      const results = await mapWithConcurrency(plan.pages, BULK_CONCURRENCY, (page) =>
+        isHardDelete(page)
+          ? apiFetchOk(`/api/pages/${page.id}`, { method: 'DELETE' })
+          : apiFetchOk(`/api/pages/${page.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'archived' }),
+            }),
+      );
+
+      const deleted = new Set<string>();
+      let firstError: unknown = null;
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') deleted.add(plan.pages[index]!.id);
+        else firstError ??= result.reason;
+      });
+
+      if (deleted.size > 0) {
+        setPages((prev) => prev.filter((p) => !deleted.has(p.id)));
+        setSelected((prev) => {
+          if (![...prev].some((id) => deleted.has(id))) return prev;
+          return new Set([...prev].filter((id) => !deleted.has(id)));
+        });
+        for (const id of deleted) {
+          if (panelLoad.isOpen(id)) {
+            panelLoad.close();
+            setPanelPage(null);
+            setPanelResult(null);
+            setPanelLoading(false);
+            setPageInUrl(null);
+          }
+        }
+      }
+      // Nesmazané stránky zůstanou v seznamu – uživatel musí vidět, že smazání neproběhlo.
+      const failed = total - deleted.size;
+      if (failed > 0) {
+        setError(
+          total === 1 && firstError instanceof Error
+            ? firstError.message
+            : t('deleteFailedCount', { failed, total }),
+        );
+      }
+    },
+    [t, setError, setSelected, panelLoad, setPageInUrl],
+  );
+
+  const handleDeleteSelected = useCallback(
+    (): Promise<void> => handleDeletePages(Array.from(selectedRef.current)),
+    [handleDeletePages],
+  );
+
+  // Naposledy otevřená stránka (kliknutím i obnovou z URL)
+  const restoredPageRef = useRef<string | null>(null);
+
   // ---- Page double-click (open panel for any status) ----
   // Všechny cesty otevření (dvojklik, předchozí/další, klávesnice, obnova z URL)
   // vedou sem. Odpověď staršího otevření (A → B → C, GET pro B doběhne po C) se
@@ -875,6 +998,9 @@ function WorkspaceContent(): React.JSX.Element {
   const handlePageDoubleClick = useCallback(
     async (page: PageItem): Promise<void> => {
       const load = panelLoad.begin(page.id);
+      // Stránka je otevřená – obnova z URL (?page=) ji nemá načítat podruhé
+      // (setPageInUrl níže změní URL a efekt obnovy by jinak spustil druhé načtení)
+      restoredPageRef.current = page.id;
       setPanelPage(page);
       setPanelResult(null);
       setError(null);
@@ -918,12 +1044,17 @@ function WorkspaceContent(): React.JSX.Element {
         }
       }
     },
-    [setError, setPageInUrl, panelLoad],
+    [setError, setPageInUrl, panelLoad, t, locale],
+  );
+  const openPage = useCallback(
+    (page: PageItem): void => {
+      void handlePageDoubleClick(page);
+    },
+    [handlePageDoubleClick],
   );
 
   // ---- Restore panel from URL ?page=ID on initial load ----
   const pageIdFromUrl = searchParams.get('page');
-  const restoredPageRef = useRef<string | null>(null);
   useEffect(() => {
     if (!pageIdFromUrl || loadingPages || pages.length === 0) return;
     if (restoredPageRef.current === pageIdFromUrl) return; // already restored
@@ -954,10 +1085,12 @@ function WorkspaceContent(): React.JSX.Element {
       if (!readOnly) void handleDeleteSelected();
     },
     isPanelOpen: panelPage !== null,
+    disabled: dialogOpen,
   });
 
   // Otevřený dokument: canEdit z jeho detailu, do načtení podle svazku.
   const panelReadOnly = isReadOnly(panelAccess, panelPage?.id, readOnly);
+  const panelRegenerating = regeneratingPageId !== null && regeneratingPageId === panelPage?.id;
 
   // ---- Regenerate document ----
   const handleRegenerate = useCallback(
@@ -983,21 +1116,36 @@ function WorkspaceContent(): React.JSX.Element {
         return updatedPage;
       };
 
-      setRegenerating(true);
+      // Krok a průběh jen od regenerace, která je pořád ta poslední spuštěná
+      const isActive = (): boolean => regeneratingPageIdRef.current === pageId;
+      const setStep = (step: string): void => {
+        if (isActive()) setRegenerateStep(step);
+      };
+      const setProgress = (completed: number, total: number): void => {
+        if (isActive() && total > 0) setRegenerateProgress(Math.round((completed / total) * 100));
+      };
+
+      regeneratingPageIdRef.current = pageId;
+      setRegeneratingPageId(pageId);
       setRegenerateStep(t('preparingRetranslation'));
       setRegenerateProgress(0);
-      setPanelResult(null);
+      if (panelLoad.isOpen(pageId)) setPanelResult(null);
       try {
-        const page = pages.find((p) => p.id === pageId);
+        const page = pagesRef.current.find((p) => p.id === pageId);
+        // Oprava parsování z uloženého výstupu má smysl jen u rozbitého dokumentu
+        // (chyba stránky nebo prázdný přepis). U zdravého dokumentu by jen vrátila
+        // původní výstup modelu přes ruční úpravy a nový OCR by se nikdy nespustil.
+        let needsReparse = page?.status === 'error';
 
         // Document exists but missing translation for current locale → retranslate only
         if (page?.document) {
           const docRes = await apiFetch(`/api/documents/${page.document.id}`);
           if (docRes.ok) {
             const doc = (await docRes.json()) as DocApiResponse;
+            if (!doc.transcription) needsReparse = true;
             const hasLocaleTranslation = doc.translations.some((tr) => tr.language === locale);
             if (!hasLocaleTranslation && doc.transcription) {
-              setRegenerateStep(t('callingModel'));
+              setStep(t('callingModel'));
               const retransRes = await apiFetch(`/api/documents/${page.document.id}/retranslate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1010,10 +1158,8 @@ function WorkspaceContent(): React.JSX.Element {
               const { jobId } = (await retransRes.json()) as { jobId: string };
               let errorCode: string | null = null;
               const outcome = await pollJob(jobId, {
-                onStep: (step) => setRegenerateStep(step),
-                onProgress: (completed, total) => {
-                  if (total > 0) setRegenerateProgress(Math.round((completed / total) * 100));
-                },
+                onStep: setStep,
+                onProgress: setProgress,
                 onErrorCode: (code) => (errorCode = code),
               });
               // Reload page and document with new translation
@@ -1028,10 +1174,9 @@ function WorkspaceContent(): React.JSX.Element {
           }
         }
 
-        // No document at all → full processing
-        if (page?.document) {
+        if (page?.document && needsReparse) {
           // Try re-parsing from stored rawResponse first (free, no API call)
-          setRegenerateStep(t('tryingToFixParsing'));
+          setStep(t('tryingToFixParsing'));
           const reparseRes = await apiFetch(`/api/documents/${page.document.id}/reparse`, {
             method: 'POST',
           });
@@ -1047,7 +1192,7 @@ function WorkspaceContent(): React.JSX.Element {
           console.log('[Regenerate] Re-parse failed, falling back to full regeneration');
         }
         // Process again via worker job
-        setRegenerateStep(t('callingModel'));
+        setStep(t('callingModel'));
         const response = await apiFetch('/api/pages/process', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1065,10 +1210,8 @@ function WorkspaceContent(): React.JSX.Element {
 
         let errorCode: string | null = null;
         const outcome = await pollJob(jobId, {
-          onStep: (step) => setRegenerateStep(step),
-          onProgress: (completed, total) => {
-            if (total > 0) setRegenerateProgress(Math.round((completed / total) * 100));
-          },
+          onStep: setStep,
+          onProgress: setProgress,
           onErrorCode: (code) => (errorCode = code),
         });
 
@@ -1088,49 +1231,104 @@ function WorkspaceContent(): React.JSX.Element {
         // Panel se na začátku vyprázdnil – vrátit původní dokument (nic se nesmazalo).
         await reloadPanel().catch(() => undefined);
       } finally {
-        setRegenerating(false);
-        setRegenerateStep(undefined);
-        setRegenerateProgress(undefined);
+        // Mezitím spuštěná regenerace jiné stránky si svůj stav nechá
+        if (isActive()) {
+          regeneratingPageIdRef.current = null;
+          setRegeneratingPageId(null);
+          setRegenerateStep(undefined);
+          setRegenerateProgress(undefined);
+        }
       }
     },
-    [pages, setError, pollJob, panelLoad],
+    [setError, pollJob, panelLoad, t, locale],
   );
 
   // ---- Derived values ----
   const pendingSelectedCount = useMemo(() => {
-    const selectedIds = Array.from(selected);
-    const collectionIds = new Set(collections.map((c) => c.id));
-    const expandedPageIds = new Set<string>();
-    let collectionPageEstimate = 0;
-
-    for (const id of selectedIds) {
-      if (collectionIds.has(id)) {
-        // In root view, pages of this collection are NOT in `pages` array.
-        // Use _count as estimate so the button is enabled. Cizí svazky se
-        // nezpracují (useProcessingJob je přeskočí), takže se nepočítají.
-        const col = collections.find((c) => c.id === id);
-        if (col && col.canEdit !== false) collectionPageEstimate += col.processableCount;
-      } else {
-        expandedPageIds.add(id);
-      }
+    // In root view, pages of a selected collection are NOT in `pages` array.
+    // Use processableCount as estimate so the button is enabled. Cizí svazky se
+    // nezpracují (useProcessingJob je přeskočí), takže se nepočítají.
+    let count = 0;
+    for (const col of collections) {
+      if (col.canEdit !== false && selected.has(col.id)) count += col.processableCount;
     }
-
-    const localPending = Array.from(expandedPageIds).filter((id) => {
-      const p = pages.find((pg) => pg.id === id);
-      return p && (p.status === 'pending' || p.status === 'error');
-    }).length;
-
-    return localPending + collectionPageEstimate;
+    for (const p of pages) {
+      if (isProcessable(p) && selected.has(p.id)) count++;
+    }
+    return count;
   }, [selected, collections, pages]);
-  const doneCount = pages.filter((p) => p.status === 'done').length;
-  const doneSelectedCount = useMemo(() => {
-    return Array.from(selected).filter((id) => {
-      const p = pages.find((pg) => pg.id === id);
-      return p && p.status === 'done';
-    }).length;
-  }, [selected, pages]);
+  const doneCount = useMemo(() => pages.filter((p) => p.status === 'done').length, [pages]);
+  const doneSelectedCount = useMemo(
+    () => pages.filter((p) => p.status === 'done' && selected.has(p.id)).length,
+    [selected, pages],
+  );
 
-  // Drag-and-drop on content area to open upload
+  // ---- Stabilní handlery pro lištu, mřížku a seznam ----
+  // (inline lambdy by při každém renderu měnily props memoizovaných karet)
+  const openUpload = useCallback((): void => setUploadOpen(true), []);
+  const processSelected = useCallback((): void => {
+    void handleProcessSelected();
+  }, [handleProcessSelected]);
+  const processPages = useCallback(
+    (ids: string[]): void => {
+      void handleProcessPages(ids);
+    },
+    [handleProcessPages],
+  );
+  const deleteSelected = useCallback((): void => {
+    void handleDeleteSelected();
+  }, [handleDeleteSelected]);
+  const deletePages = useCallback(
+    (ids: string[]): void => {
+      void handleDeletePages(ids);
+    },
+    [handleDeletePages],
+  );
+  const deletePage = useCallback(
+    (id: string): void => {
+      void handleDeletePages([id]);
+    },
+    [handleDeletePages],
+  );
+  const movePages = useCallback(
+    (ids: string[], targetCollectionId: string): void => {
+      void handleMovePages(ids, targetCollectionId);
+    },
+    [handleMovePages],
+  );
+  const reorder = useCallback(
+    (ids: string[], targetPageId: string, position: 'before' | 'after'): void => {
+      void handleReorderPages(ids, targetPageId, position);
+    },
+    [handleReorderPages],
+  );
+  const toggleBlank = useCallback(
+    (ids: string[], blank: boolean): void => {
+      void handleToggleBlank(ids, blank);
+    },
+    [handleToggleBlank],
+  );
+  const sortByName = useCallback((): void => {
+    void handleSortByName();
+  }, [handleSortByName]);
+  const toggleSelect = useCallback(
+    (id: string): void =>
+      setSelected((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      }),
+    [setSelected],
+  );
+
+  // Pozice otevřené stránky v seznamu (předchozí/další v panelu)
+  const panelPageIndex = useMemo(
+    () => (panelPage ? pages.findIndex((p) => p.id === panelPage.id) : -1),
+    [pages, panelPage],
+  );
+
+  // Drag-and-drop on content area to open upload  // Drag-and-drop on content area to open upload
   const handleContentDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>): void => {
       e.preventDefault();
@@ -1241,44 +1439,17 @@ function WorkspaceContent(): React.JSX.Element {
         isProcessing={isProcessing}
         viewMode={viewMode}
         onViewModeChange={setViewMode}
-        onImportClick={() => setUploadOpen(true)}
-        onProcessSelected={() => void handleProcessSelected()}
-        onDeleteSelected={() => void handleDeleteSelected()}
+        onImportClick={openUpload}
+        onProcessSelected={processSelected}
+        onDeleteSelected={deleteSelected}
         onCreateCollection={() => setCreateCollectionDialogOpen(true)}
         readOnly={readOnly}
-        onSortByName={
-          selectedCollectionId && !readOnly
-            ? async () => {
-                const sorted = [...pages].sort((a, b) => {
-                  const nameA = (a.displayName || a.filename).toLowerCase();
-                  const nameB = (b.displayName || b.filename).toLowerCase();
-                  return nameA.localeCompare(nameB, 'cs', { numeric: true });
-                });
-                setPages(sorted);
-                try {
-                  await Promise.all(
-                    sorted.map((p, i) =>
-                      apiFetchOk(`/api/pages/${p.id}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ order: i }),
-                      }),
-                    ),
-                  );
-                } catch {
-                  void loadPages(selectedCollectionId);
-                }
-              }
-            : undefined
-        }
+        onSortByName={selectedCollectionId && !readOnly ? sortByName : undefined}
         onEditContext={readOnly ? undefined : () => setContextDialogOpen(true)}
         hasCollection={selectedCollectionId !== null}
         processingStep={processingStep}
         processingProgress={processingProgress}
         onCancelProcessing={isProcessing ? handleCancelProcessing : undefined}
-        onPauseProcessing={undefined}
-        onResumeProcessing={undefined}
-        isPaused={false}
         onDetectBlank={readOnly ? undefined : () => void handleDetectBlank()}
         detectingBlank={detectingBlank}
         onShareCollection={
@@ -1446,6 +1617,7 @@ function WorkspaceContent(): React.JSX.Element {
                 </summary>
                 <div className="border-t border-slate-100 px-4 py-3">
                   <CollectionMetadataEditor
+                    key={selectedCollection.id}
                     collectionId={selectedCollection.id}
                     metadata={{
                       title: selectedCollection.title,
@@ -1472,7 +1644,10 @@ function WorkspaceContent(): React.JSX.Element {
                     {t('collectionContextTitle', { name: selectedCollection.name })}
                   </summary>
                   <div className="border-t border-slate-100 px-4 py-3 prose prose-sm prose-stone max-w-none">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={SAFE_MARKDOWN_COMPONENTS}
+                    >
                       {selectedCollection.context}
                     </ReactMarkdown>
                   </div>
@@ -1708,29 +1883,21 @@ function WorkspaceContent(): React.JSX.Element {
             collections={visibleCollections}
             selected={selected}
             onItemClick={handleItemClick}
-            onPageDoubleClick={(page) => void handlePageDoubleClick(page)}
+            onPageDoubleClick={openPage}
             onCollectionDoubleClick={handleCollectionSelect}
             processingPageIds={processingPageIds}
             showCollections={selectedCollectionId === null}
-            onMovePages={
-              readOnly ? undefined : (ids, targetId) => void handleMovePages(ids, targetId)
-            }
-            onReorderPages={
-              readOnly
-                ? undefined
-                : (ids, targetId, pos) => void handleReorderPages(ids, targetId, pos)
-            }
+            onMovePages={readOnly ? undefined : movePages}
+            onReorderPages={readOnly ? undefined : reorder}
             onSetSelected={setSelected}
             onSelectAll={handleSelectAll}
             onDeselectAll={handleDeselectAll}
-            onProcessSelected={() => void handleProcessSelected()}
-            onDeleteSelected={() => void handleDeleteSelected()}
-            onImportClick={() => setUploadOpen(true)}
+            onProcessPages={processPages}
+            onDeletePages={deletePages}
+            onImportClick={openUpload}
             focusedItemId={focusedItemId}
             onColumnsChange={setColumnsCount}
-            onToggleBlank={
-              readOnly ? undefined : (ids, blank) => void handleToggleBlank(ids, blank)
-            }
+            onToggleBlank={readOnly ? undefined : toggleBlank}
             onShareItem={readOnly ? undefined : handleShareItem}
             searchMatchIds={searchMatchIds}
             searchMatchCollectionIds={searchMatchCollectionIds}
@@ -1741,19 +1908,12 @@ function WorkspaceContent(): React.JSX.Element {
             pages={pages}
             collections={visibleCollections}
             selected={selected}
-            onToggleSelect={(id) =>
-              setSelected((prev) => {
-                const next = new Set(prev);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
-                return next;
-              })
-            }
+            onToggleSelect={toggleSelect}
             onSelectAll={handleSelectAll}
             onDeselectAll={handleDeselectAll}
-            onPageClick={(page) => void handlePageDoubleClick(page)}
+            onPageClick={openPage}
             onCollectionClick={handleCollectionSelect}
-            onDelete={(id) => void handleDeletePage(id)}
+            onDelete={deletePage}
             processingPageIds={processingPageIds}
             showCollections={selectedCollectionId === null}
             searchMatchIds={searchMatchIds}
@@ -1817,6 +1977,8 @@ function WorkspaceContent(): React.JSX.Element {
       <CreateCollectionDialog
         open={createCollectionDialogOpen}
         onClose={() => setCreateCollectionDialogOpen(false)}
+        // Svazek patří do právě otevřeného workspace (bez toho vždy do domácího)
+        workspaceId={selectedWorkspaceId ?? undefined}
         onCreated={(collection) => {
           void loadCollections();
           handleCollectionSelect(collection.id);
@@ -1888,28 +2050,20 @@ function WorkspaceContent(): React.JSX.Element {
           setPages((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
         }}
         onRegenerate={panelReadOnly ? undefined : (pageId) => void handleRegenerate(pageId)}
-        isRegenerating={regenerating}
-        regenerateStep={regenerateStep}
-        regenerateProgress={regenerateProgress}
-        hasPrevious={(() => {
-          if (!panelPage) return false;
-          const idx = pages.findIndex((p) => p.id === panelPage.id);
-          return idx > 0;
-        })()}
-        hasNext={(() => {
-          if (!panelPage) return false;
-          const idx = pages.findIndex((p) => p.id === panelPage.id);
-          return idx >= 0 && idx < pages.length - 1;
-        })()}
+        // Jen pro stránku, která se právě přegenerovává – po přechodu na jinou
+        // stránku panel její spinner neukazuje
+        isRegenerating={panelRegenerating}
+        regenerateStep={panelRegenerating ? regenerateStep : undefined}
+        regenerateProgress={panelRegenerating ? regenerateProgress : undefined}
+        hasPrevious={panelPageIndex > 0}
+        hasNext={panelPageIndex >= 0 && panelPageIndex < pages.length - 1}
         onPrevious={() => {
-          if (!panelPage) return;
-          const idx = pages.findIndex((p) => p.id === panelPage.id);
-          if (idx > 0) void handlePageDoubleClick(pages[idx - 1]!);
+          if (panelPageIndex > 0) openPage(pages[panelPageIndex - 1]!);
         }}
         onNext={() => {
-          if (!panelPage) return;
-          const idx = pages.findIndex((p) => p.id === panelPage.id);
-          if (idx >= 0 && idx < pages.length - 1) void handlePageDoubleClick(pages[idx + 1]!);
+          if (panelPageIndex >= 0 && panelPageIndex < pages.length - 1) {
+            openPage(pages[panelPageIndex + 1]!);
+          }
         }}
         highlightQuery={isSearchOpen ? q : undefined}
         search={{

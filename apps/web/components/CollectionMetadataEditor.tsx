@@ -3,19 +3,18 @@
 import { useState, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
 import { apiFetch } from '@/lib/infrastructure/api-client';
-
-interface CollectionMetadata {
-  title?: string | null;
-  author?: string | null;
-  yearFrom?: number | null;
-  yearTo?: number | null;
-  librarySignature?: string | null;
-  abstract?: string | null;
-}
+import {
+  metadataFormToPayload,
+  syncMetadataForm,
+  toMetadataForm,
+  type CollectionMetadataValues,
+  type MetadataForm,
+  type MetadataSyncState,
+} from '@/lib/metadata-form';
 
 interface Props {
   collectionId: string;
-  metadata: CollectionMetadata;
+  metadata: CollectionMetadataValues;
   hasContext?: boolean;
   onSaved?: () => void;
   /** Cizí svazek – pole jen ke čtení, bez uložení a extrakce z kontextu. */
@@ -30,12 +29,20 @@ export function CollectionMetadataEditor({
   readOnly = false,
 }: Props): React.JSX.Element {
   const t = useTranslations('collection');
-  const [title, setTitle] = useState(metadata.title ?? '');
-  const [author, setAuthor] = useState(metadata.author ?? '');
-  const [yearFrom, setYearFrom] = useState(metadata.yearFrom?.toString() ?? '');
-  const [yearTo, setYearTo] = useState(metadata.yearTo?.toString() ?? '');
-  const [librarySignature, setLibrarySignature] = useState(metadata.librarySignature ?? '');
-  const [abstract, setAbstract] = useState(metadata.abstract ?? '');
+  // Formulář + poslední data ze serveru, se kterými byl srovnán. Bez synchronizace
+  // by formulář držel hodnoty z prvního renderu: po „Vygenerovat kontext“ by
+  // ukazoval stará metadata a „Uložit“ by jimi přepsalo nová.
+  const incoming = toMetadataForm(metadata);
+  const [sync, setSync] = useState<MetadataSyncState>(() => ({
+    collectionId,
+    baseline: incoming,
+    form: incoming,
+  }));
+  const synced = syncMetadataForm(sync, collectionId, incoming);
+  if (synced) setSync(synced);
+  const form = (synced ?? sync).form;
+  const setField = (field: keyof MetadataForm, value: string): void =>
+    setSync((prev) => ({ ...prev, form: { ...prev.form, [field]: value } }));
   const [saving, setSaving] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,26 +54,22 @@ export function CollectionMetadataEditor({
       const res = await apiFetch(`/api/collections/${collectionId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: title.trim() || null,
-          author: author.trim() || null,
-          yearFrom: yearFrom.trim() ? parseInt(yearFrom, 10) : null,
-          yearTo: yearTo.trim() ? parseInt(yearTo, 10) : null,
-          librarySignature: librarySignature.trim() || null,
-          abstract: abstract.trim() || null,
-        }),
+        body: JSON.stringify(metadataFormToPayload(form)),
       });
       if (!res.ok) {
         const data = (await res.json()) as { error?: string };
         throw new Error(data.error ?? `HTTP ${res.status}`);
       }
+      // Uložené hodnoty jsou nový základ – následné načtení ze serveru (oříznuté
+      // mezery apod.) se tak do formuláře propíše.
+      setSync((prev) => (prev.form === form ? { ...prev, baseline: form } : prev));
       onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('savingMetadataFailed'));
     } finally {
       setSaving(false);
     }
-  }, [t, collectionId, title, author, yearFrom, yearTo, librarySignature, abstract, onSaved]);
+  }, [t, collectionId, form, onSaved]);
 
   const handleExtract = useCallback(async () => {
     setExtracting(true);
@@ -79,13 +82,8 @@ export function CollectionMetadataEditor({
         const data = (await res.json()) as { error?: string };
         throw new Error(data.error ?? `HTTP ${res.status}`);
       }
-      const data = (await res.json()) as CollectionMetadata;
-      setTitle(data.title ?? '');
-      setAuthor(data.author ?? '');
-      setYearFrom(data.yearFrom?.toString() ?? '');
-      setYearTo(data.yearTo?.toString() ?? '');
-      setLibrarySignature(data.librarySignature ?? '');
-      setAbstract(data.abstract ?? '');
+      const extracted = toMetadataForm((await res.json()) as CollectionMetadataValues);
+      setSync((prev) => ({ ...prev, baseline: extracted, form: extracted }));
       onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('extractionFailed'));
@@ -105,8 +103,8 @@ export function CollectionMetadataEditor({
         <label className={labelClass}>{t('metadataTitle')}</label>
         <input
           type="text"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          value={form.title}
+          onChange={(e) => setField('title', e.target.value)}
           placeholder={readOnly ? undefined : t('metadataTitlePlaceholder')}
           readOnly={readOnly}
           className={inputClass}
@@ -116,8 +114,8 @@ export function CollectionMetadataEditor({
         <label className={labelClass}>{t('metadataAuthor')}</label>
         <input
           type="text"
-          value={author}
-          onChange={(e) => setAuthor(e.target.value)}
+          value={form.author}
+          onChange={(e) => setField('author', e.target.value)}
           placeholder={readOnly ? undefined : t('metadataAuthorPlaceholder')}
           readOnly={readOnly}
           className={inputClass}
@@ -128,8 +126,8 @@ export function CollectionMetadataEditor({
           <label className={labelClass}>{t('metadataYearFrom')}</label>
           <input
             type="number"
-            value={yearFrom}
-            onChange={(e) => setYearFrom(e.target.value)}
+            value={form.yearFrom}
+            onChange={(e) => setField('yearFrom', e.target.value)}
             placeholder={readOnly ? undefined : '1125'}
             readOnly={readOnly}
             className={inputClass}
@@ -139,8 +137,8 @@ export function CollectionMetadataEditor({
           <label className={labelClass}>{t('metadataYearTo')}</label>
           <input
             type="number"
-            value={yearTo}
-            onChange={(e) => setYearTo(e.target.value)}
+            value={form.yearTo}
+            onChange={(e) => setField('yearTo', e.target.value)}
             placeholder={readOnly ? undefined : '1140'}
             readOnly={readOnly}
             className={inputClass}
@@ -151,8 +149,8 @@ export function CollectionMetadataEditor({
         <label className={labelClass}>{t('metadataSignature')}</label>
         <input
           type="text"
-          value={librarySignature}
-          onChange={(e) => setLibrarySignature(e.target.value)}
+          value={form.librarySignature}
+          onChange={(e) => setField('librarySignature', e.target.value)}
           placeholder={readOnly ? undefined : 'MS.7756'}
           readOnly={readOnly}
           className={inputClass}
@@ -161,8 +159,8 @@ export function CollectionMetadataEditor({
       <div>
         <label className={labelClass}>{t('metadataAbstract')}</label>
         <textarea
-          value={abstract}
-          onChange={(e) => setAbstract(e.target.value)}
+          value={form.abstract}
+          onChange={(e) => setField('abstract', e.target.value)}
           rows={3}
           placeholder={readOnly ? undefined : t('metadataAbstractPlaceholder')}
           readOnly={readOnly}

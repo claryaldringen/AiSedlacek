@@ -33,7 +33,7 @@ async function poll(body: Record<string, unknown>): Promise<{
   outcome: string;
   codes: (string | null)[];
 }> {
-  mockApiFetch.mockResolvedValue(statusResponse(body));
+  mockApiFetch.mockImplementation(async () => statusResponse(body));
   const { pollJob } = createJobPolling();
   const codes: (string | null)[] = [];
   const promise = pollJob('job-1', { onErrorCode: (code) => codes.push(code) });
@@ -66,7 +66,7 @@ describe('useJobPolling – errors ukončeného jobu (onErrors)', () => {
   async function pollErrors(
     body: Record<string, unknown>,
   ): Promise<{ outcome: string; errors: string[][] }> {
-    mockApiFetch.mockResolvedValue(statusResponse(body));
+    mockApiFetch.mockImplementation(async () => statusResponse(body));
     const { pollJob } = createJobPolling();
     const errors: string[][] = [];
     const promise = pollJob('job-1', { onErrors: (e) => errors.push(e) });
@@ -105,12 +105,75 @@ describe('useJobPolling – errors ukončeného jobu (onErrors)', () => {
       errors: [],
     });
 
-    mockApiFetch.mockResolvedValue(statusResponse({ status: 'running', errors: ['x'] }));
+    mockApiFetch.mockImplementation(async () =>
+      statusResponse({ status: 'running', errors: ['x'] }),
+    );
     const { pollJob, stopPolling } = createJobPolling();
     const received: string[][] = [];
     void pollJob('job-1', { onErrors: (e) => received.push(e) });
     await vi.advanceTimersByTimeAsync(4000);
     stopPolling();
     expect(received).toEqual([]);
+  });
+});
+
+// Placený job běží na serveru dál – jediná chyba dotazu na stav ho nesmí
+// v UI prohlásit za selhaný.
+describe('useJobPolling – přechodné chyby dotazu na stav', () => {
+  it('výpadek sítě a 5xx sledování nepřeruší, job doběhne jako completed', async () => {
+    mockApiFetch
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }))
+      .mockResolvedValueOnce(
+        statusResponse({ status: 'running', completedPages: 1, totalPages: 2 }),
+      )
+      .mockResolvedValueOnce(statusResponse({ status: 'completed', errorCode: null }));
+    const { pollJob } = createJobPolling();
+    const codes: (string | null)[] = [];
+    const progress: [number, number][] = [];
+    const promise = pollJob('job-1', {
+      onErrorCode: (code) => codes.push(code),
+      onProgress: (completed, total) => progress.push([completed, total]),
+    });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await promise).toBe('completed');
+    expect(mockApiFetch).toHaveBeenCalledTimes(4);
+    expect(codes).toEqual([null]);
+    expect(progress).toEqual([[1, 2]]);
+  });
+
+  it('nečitelný job (404) skončí chybou hned, bez kódu a errors', async () => {
+    mockApiFetch.mockImplementation(async () => new Response('{}', { status: 404 }));
+    const { pollJob } = createJobPolling();
+    const onErrorCode = vi.fn();
+    const onErrors = vi.fn();
+    const promise = pollJob('job-1', { onErrorCode, onErrors });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await promise).toBe('error');
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+    expect(onErrorCode).not.toHaveBeenCalled();
+    expect(onErrors).not.toHaveBeenCalled();
+  });
+
+  it('trvalý výpadek to po omezeném počtu pokusů vzdá jako error', async () => {
+    mockApiFetch.mockImplementation(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    const { pollJob } = createJobPolling();
+    const onErrorCode = vi.fn();
+    const promise = pollJob('job-1', { onErrorCode });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await promise).toBe('error');
+    expect(mockApiFetch).toHaveBeenCalledTimes(31);
+    expect(onErrorCode).not.toHaveBeenCalled();
+  });
+
+  it('stopPolling ukončí čekání jako cancelled – await nezůstane viset', async () => {
+    mockApiFetch.mockImplementation(async () => statusResponse({ status: 'running' }));
+    const { pollJob, stopPolling } = createJobPolling();
+    const promise = pollJob('job-1');
+    await vi.advanceTimersByTimeAsync(2000);
+    stopPolling();
+    expect(await promise).toBe('cancelled');
   });
 });

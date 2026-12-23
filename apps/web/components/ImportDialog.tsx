@@ -4,6 +4,8 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { useTranslations } from 'next-intl';
 import { apiFetch } from '@/lib/infrastructure/api-client';
 import { naturalCompare } from '@/lib/infrastructure/natural-sort';
+import { nextDiscoverPaging } from '@/lib/discover-paging';
+import { useDialogEscape } from '@/lib/use-dialog-escape';
 
 export interface UploadedPage {
   id: string;
@@ -43,6 +45,9 @@ interface DiscoveredImage {
 }
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/tiff', 'image/webp'];
+// Jen pro okamžitou hlášku v prohlížeči – závazný limit vynucuje server. Musí
+// odpovídat serverovému `MAX_FILE_SIZE_MB` (env, výchozí 20 – viz
+// lib/infrastructure/upload-limits.ts); při změně env upravit i tady.
 const MAX_SIZE_MB = 20;
 
 export function ImportDialog({
@@ -60,8 +65,7 @@ export function ImportDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   // URL tab
   const [urlInput, setUrlInput] = useState('');
-  const [urlError, setUrlError] = useState<string | null>(null);
-  const [urlSuccess, setUrlSuccess] = useState<string | null>(null);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [discovered, setDiscovered] = useState<DiscoveredImage[]>([]);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [isImportingDiscovered, setIsImportingDiscovered] = useState(false);
@@ -72,14 +76,23 @@ export function ImportDialog({
   const [backwardExhausted, setBackwardExhausted] = useState(false);
   const [urlValidated, setUrlValidated] = useState(false);
 
+  // Náhledy souborů jsou object URL (odkaz na soubor, ne jeho kopie v paměti) –
+  // po nahrazení seznamu a při odpojení se musí uvolnit.
+  const previewUrlsRef = useRef<string[]>([]);
+  const revokePreviews = useCallback((): void => {
+    for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+    previewUrlsRef.current = [];
+  }, []);
+  useEffect(() => revokePreviews, [revokePreviews]);
+
   useEffect(() => {
     if (isOpen) {
+      revokePreviews();
       setFileStatuses([]);
       setIsUploading(false);
       setIsDragOver(false);
       setUrlInput('');
-      setUrlError(null);
-      setUrlSuccess(null);
+      setDiscoverError(null);
       setDiscovered([]);
       setIsLoadingMore(false);
       setForwardOffset(0);
@@ -88,7 +101,7 @@ export function ImportDialog({
       setBackwardExhausted(false);
       setUrlValidated(false);
     }
-  }, [isOpen]);
+  }, [isOpen, revokePreviews]);
 
   // ---- Files tab logic ----
   const validateFile = useCallback(
@@ -100,35 +113,26 @@ export function ImportDialog({
     [t],
   );
 
+  // Náhled přes object URL: `readAsDataURL` držel každý sken ve stavu jako base64
+  // (40 skenů × 20 MB = přes 1 GB) jen kvůli 32px obrázku.
   const buildPreviews = useCallback(
-    (files: File[]): Promise<FileStatus[]> =>
-      Promise.all(
-        files.map(
-          (file) =>
-            new Promise<FileStatus>((resolve) => {
-              const error = validateFile(file);
-              if (error) {
-                resolve({ file, state: 'error', error });
-                return;
-              }
-              if (file.type.startsWith('image/')) {
-                const reader = new FileReader();
-                reader.onload = (e) =>
-                  resolve({ file, state: 'pending', preview: e.target?.result as string });
-                reader.readAsDataURL(file);
-              } else {
-                resolve({ file, state: 'pending' });
-              }
-            }),
-        ),
-      ),
-    [validateFile],
+    (files: File[]): FileStatus[] => {
+      revokePreviews();
+      return files.map((file) => {
+        const error = validateFile(file);
+        if (error) return { file, state: 'error', error };
+        const preview = URL.createObjectURL(file);
+        previewUrlsRef.current.push(preview);
+        return { file, state: 'pending', preview };
+      });
+    },
+    [validateFile, revokePreviews],
   );
 
   const uploadFiles = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return;
-      const statuses = await buildPreviews(files);
+      const statuses = buildPreviews(files);
       setFileStatuses(statuses);
       setIsUploading(true);
 
@@ -240,7 +244,11 @@ export function ImportDialog({
 
       setIsDiscovering(true);
       setIsLoadingMore(true);
+      setDiscoverError(null);
       let foundCount = 0;
+      let completed = false;
+      let serverTotal: number | null = null;
+      let serverHasMore: boolean | null = null;
 
       try {
         const res = await apiFetch('/api/pages/discover-urls', {
@@ -254,7 +262,7 @@ export function ImportDialog({
           }),
           signal: abortController.signal,
         });
-        if (!res.ok || !res.body) return;
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -305,33 +313,52 @@ export function ImportDialog({
                 ];
               });
             } else if (data.type === 'has_more') {
-              if (direction === 'forward' && data.forwardTotal != null) {
-                setForwardOffset(data.forwardTotal);
-              }
-              if (direction === 'backward' && data.backwardTotal != null) {
-                setBackwardOffset(data.backwardTotal);
-              }
+              // Jen zaznamenat – offset se posouvá na jediném místě po doběhnutí.
+              const total = direction === 'forward' ? data.forwardTotal : data.backwardTotal;
+              const more = direction === 'forward' ? data.forward : data.backward;
+              if (typeof total === 'number') serverTotal = total;
+              if (typeof more === 'boolean') serverHasMore = more;
+            } else if (data.type === 'done') {
+              // Poslední událost úspěšného běhu – spojení ukončené dřív není „dočteno“.
+              completed = true;
             }
           }
         }
+        if (!completed) throw new Error('stream ended early');
       } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
+        const aborted = abortController.signal.aborted || (err as Error).name === 'AbortError';
+        if (!aborted) setDiscoverError(t('discoverFailed'));
       } finally {
-        // If we found fewer than requested, there are no more pages in this direction
-        if (foundCount < limit) {
-          if (direction === 'forward') setForwardExhausted(true);
-          else setBackwardExhausted(true);
-        } else {
-          // Advance offset for next click
-          if (direction === 'forward') setForwardOffset((prev) => prev + foundCount);
-          else setBackwardOffset((prev) => prev + foundCount);
+        // Běh nahrazený novějším (jiná adresa, další klik) už stav nemění.
+        if (discoverAbortRef.current === abortController) {
+          discoverAbortRef.current = null;
+          const paging = nextDiscoverPaging({
+            offset,
+            found: foundCount,
+            completed,
+            serverTotal,
+            serverHasMore,
+          });
+          if (direction === 'forward') {
+            setForwardOffset(paging.offset);
+            if (paging.exhausted) setForwardExhausted(true);
+          } else {
+            setBackwardOffset(paging.offset);
+            if (paging.exhausted) setBackwardExhausted(true);
+          }
+          setIsDiscovering(false);
+          setIsLoadingMore(false);
         }
-        setIsDiscovering(false);
-        setIsLoadingMore(false);
       }
     },
-    [],
+    [t],
   );
+
+  // Zastavení hledání tlačítkem – běh zůstává „aktuální“, takže po něm proběhne
+  // úklid (posun offsetu o doručené stránky, směr se neoznačí za vyčerpaný).
+  const stopDiscovery = useCallback((): void => {
+    discoverAbortRef.current?.abort();
+  }, []);
 
   // Validate URL and show preview (no auto-discovery)
   useEffect(() => {
@@ -341,7 +368,13 @@ export function ImportDialog({
     setBackwardOffset(0);
     setForwardExhausted(false);
     setBackwardExhausted(false);
-    discoverAbortRef.current?.abort();
+    setDiscoverError(null);
+    // Běh pro předchozí adresu: zahodit včetně úklidu (ref se vynuluje před abortem).
+    const running = discoverAbortRef.current;
+    discoverAbortRef.current = null;
+    running?.abort();
+    setIsDiscovering(false);
+    setIsLoadingMore(false);
 
     const url = urlInput.trim();
     if (!url) return;
@@ -427,7 +460,10 @@ export function ImportDialog({
     }
 
     setIsImportingDiscovered(false);
-  }, [discovered, isImportingDiscovered, importSingleUrl, onPagesImported]);
+  }, [t, discovered, isImportingDiscovered, importSingleUrl, onPagesImported]);
+
+  // Escape nezavírá během nahrávání a importu – průběh by zmizel z očí.
+  useDialogEscape(isOpen && !isUploading && !isImportingDiscovered, onClose);
 
   if (!isOpen) return null;
 
@@ -437,11 +473,18 @@ export function ImportDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-4xl rounded-xl bg-white shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="import-dialog-title"
+        className="w-full max-w-4xl rounded-xl bg-white shadow-2xl"
+      >
         {/* Header with tabs */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-3">
           <div className="flex items-center gap-4">
-            <h2 className="text-base font-semibold text-slate-800">{t('title')}</h2>
+            <h2 id="import-dialog-title" className="text-base font-semibold text-slate-800">
+              {t('title')}
+            </h2>
             <div className="flex gap-0">
               <button
                 onClick={() => setTab('files')}
@@ -467,6 +510,7 @@ export function ImportDialog({
           </div>
           <button
             onClick={onClose}
+            aria-label={t('close')}
             className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
           >
             <svg
@@ -569,15 +613,11 @@ export function ImportDialog({
                   value={urlInput}
                   onChange={(e) => {
                     setUrlInput(e.target.value);
-                    setUrlError(null);
-                    setUrlSuccess(null);
                   }}
                   onKeyDown={(e) => e.stopPropagation()}
                   placeholder={t('urlPlaceholder')}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none transition-colors focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
                 />
-                {urlError && <p className="text-sm text-red-600">{urlError}</p>}
-                {urlSuccess && <p className="text-sm text-green-600">{urlSuccess}</p>}
               </div>
 
               {/* Discovery buttons + discovered pages */}
@@ -659,12 +699,18 @@ export function ImportDialog({
                       </svg>
                       {t('searchingPages')}
                       <button
-                        onClick={() => discoverAbortRef.current?.abort()}
+                        onClick={stopDiscovery}
                         className="ml-2 rounded px-2 py-0.5 text-xs font-medium text-red-600 hover:bg-red-50 hover:text-red-700"
                       >
                         {t('stopDiscovery')}
                       </button>
                     </div>
+                  )}
+
+                  {discoverError && (
+                    <p role="alert" className="text-center text-sm text-red-600">
+                      {discoverError}
+                    </p>
                   )}
 
                   {discovered.length > 0 && (

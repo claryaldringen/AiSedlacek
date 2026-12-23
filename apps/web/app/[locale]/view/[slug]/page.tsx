@@ -1,8 +1,10 @@
 import { notFound } from 'next/navigation';
 import { Link } from '@/i18n/navigation';
 import type { Metadata } from 'next';
-import { getTranslations } from 'next-intl/server';
+import { getLocale, getTranslations } from 'next-intl/server';
 import { prisma } from '@/lib/infrastructure/db';
+import { getBaseUrl } from '@/lib/base-url';
+import { pageDisplayName } from '@/lib/page-display-name';
 import { CollectionContextCard } from '@/components/CollectionContextCard';
 import { PublicPageLayout } from '@/components/PublicPageLayout';
 
@@ -15,15 +17,21 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const ps = await prisma.publicSlug.findUnique({ where: { slug } });
   if (!ps) return { title: t('notFound') };
 
+  // Kanonická adresa v aktuálním jazyce; přípona „– AiSedlacek“ je v šabloně layoutu.
+  const locale = await getLocale();
+  const alternates = { canonical: `${getBaseUrl()}/${locale}/view/${encodeURIComponent(slug)}` };
+
   if (ps.targetType === 'collection') {
     const collection = await prisma.collection.findUnique({
       where: { id: ps.targetId },
-      select: { name: true, title: true, description: true, abstract: true },
+      select: { name: true, title: true, description: true, abstract: true, isPublic: true },
     });
-    if (!collection) return { title: t('notFound') };
+    // Neveřejný svazek vrací 404 – titulek nesmí prozradit jeho název.
+    if (!collection || !collection.isPublic) return { title: t('notFound') };
     const displayTitle = collection.title || collection.name;
     return {
-      title: `${displayTitle} — AiSedlacek`,
+      title: displayTitle,
+      alternates,
       description:
         collection.abstract ||
         collection.description ||
@@ -34,18 +42,20 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (ps.targetType === 'page') {
     const page = await prisma.page.findUnique({
       where: { id: ps.targetId },
-      select: { displayName: true, filename: true },
+      select: { displayName: true, filename: true, isPublic: true, status: true },
     });
-    if (!page) return { title: t('notFound') };
-    return { title: `${page.displayName ?? 'Dokument'} — AiSedlacek` };
+    if (!page || !page.isPublic || page.status === 'archived') return { title: t('notFound') };
+    const td = await getTranslations('document');
+    return { title: pageDisplayName(page, td('document')), alternates };
   }
 
-  return { title: 'AiSedlacek' };
+  return {};
 }
 
 export default async function PublicSlugPage({ params }: Props): Promise<React.JSX.Element> {
   const { slug } = await params;
   const t = await getTranslations('view');
+  const locale = await getLocale();
 
   const ps = await prisma.publicSlug.findUnique({ where: { slug } });
   if (!ps) notFound();
@@ -80,8 +90,9 @@ export default async function PublicSlugPage({ params }: Props): Promise<React.J
       <div className="min-h-screen bg-[#f0e6d0]">
         <header className="border-b border-[#d4c5a9] bg-[#2c1810]">
           <div className="mx-auto max-w-6xl px-6 py-6">
-            <Link
-              href="/"
+            {/* Plné načtení – viz CSP pro /view v next.config.ts */}
+            <a
+              href={`/${locale}`}
               className="inline-flex items-center gap-1.5 text-sm text-[#a08060] transition-colors hover:text-[#d4a855]"
             >
               <svg
@@ -98,7 +109,7 @@ export default async function PublicSlugPage({ params }: Props): Promise<React.J
                 />
               </svg>
               AiSedlacek
-            </Link>
+            </a>
             <h1 className="mt-3 font-serif text-3xl font-bold text-[#f5edd6]">
               {collection.title || collection.name}
             </h1>
@@ -153,10 +164,7 @@ export default async function PublicSlugPage({ params }: Props): Promise<React.J
           ) : (
             <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
               {collection.pages.map((page, index) => {
-                const displayName =
-                  page.displayName ??
-                  page.filename.replace(/^[a-f0-9-]+-/, '') ??
-                  t('pageTitle', { n: index + 1 });
+                const displayName = pageDisplayName(page, t('pageTitle', { n: index + 1 }));
                 return (
                   <Link
                     key={page.id}
@@ -215,11 +223,21 @@ export default async function PublicSlugPage({ params }: Props): Promise<React.J
   if (ps.targetType === 'page') {
     const page = await prisma.page.findUnique({
       where: { id: ps.targetId },
-      include: {
-        collection: { select: { context: true } },
+      select: {
+        displayName: true,
+        filename: true,
+        imageUrl: true,
+        isPublic: true,
+        status: true,
         document: {
-          include: {
-            translations: { select: { language: true, text: true } },
+          // Jen zobrazovaná pole – `rawResponse` (výstup celé dávky) se z DB netahá.
+          select: {
+            transcription: true,
+            detectedLanguage: true,
+            context: true,
+            translations: {
+              select: { language: true, text: true, context: true, glossaryJson: true },
+            },
             glossary: { select: { term: true, definition: true } },
           },
         },
@@ -228,8 +246,7 @@ export default async function PublicSlugPage({ params }: Props): Promise<React.J
 
     if (!page || !page.isPublic || page.status === 'archived') notFound();
 
-    const displayName =
-      page.displayName ?? page.filename.replace(/^[a-f0-9-]+-/, '') ?? t('pageTitle', { n: 1 });
+    const displayName = pageDisplayName(page, t('pageTitle', { n: 1 }));
 
     return (
       <PublicPageLayout

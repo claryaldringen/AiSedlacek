@@ -2,9 +2,10 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useSession, signOut } from 'next-auth/react';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { Link } from '@/i18n/navigation';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { onCreditsChanged } from '@/lib/credits-events';
 import LocaleSwitcher from './LocaleSwitcher';
 
 export interface Collection {
@@ -73,14 +74,14 @@ interface SidebarProps {
   loadingWorkspaces: boolean;
 }
 
-function formatBalance(balance: number): string {
+function formatBalance(balance: number, locale: string): string {
   if (balance >= 1_000_000) {
     return (balance / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M';
   }
   if (balance >= 1_000) {
     return (balance / 1_000).toFixed(1).replace(/\.0$/, '') + 'k';
   }
-  return balance.toLocaleString('cs-CZ');
+  return balance.toLocaleString(locale);
 }
 
 function WorkspaceIcon({ type }: { type: 'home' | 'public' | 'shared' }): React.JSX.Element {
@@ -205,20 +206,38 @@ export function Sidebar({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  // Zůstatek se načte při připojení a znovu po každém oznámení změny kreditu
+  // (`notifyCreditsChanged` – chat, retranslace, …) a při návratu do okna;
+  // dřív zůstal stát na hodnotě z načtení stránky.
+  const userId = session?.user?.id ?? null;
   useEffect(() => {
-    if (!session?.user) return;
-    void (async () => {
+    if (!userId) return;
+    let cancelled = false;
+    let latest = 0;
+    const load = async (): Promise<void> => {
+      const request = ++latest;
       try {
         const res = await apiFetch('/api/billing/balance');
-        if (res.ok) {
-          const data = (await res.json()) as BalanceData;
-          setBalance(data.balance);
-        }
+        if (!res.ok) return;
+        const data = (await res.json()) as BalanceData;
+        // Starší odpověď nesmí přepsat novější.
+        if (!cancelled && request === latest) setBalance(data.balance);
       } catch {
-        // ignore
+        // Zůstatek je jen informativní – při chybě zůstane poslední známý.
       }
-    })();
-  }, [session?.user]);
+    };
+    void load();
+    const unsubscribe = onCreditsChanged(() => void load());
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [userId]);
 
   // Close menu on outside click
   useEffect(() => {
@@ -243,8 +262,9 @@ export function Sidebar({
 
   const displayName = user?.name ?? user?.email ?? '';
   const t = useTranslations('sidebar');
+  const locale = useLocale();
   const formattedBalance =
-    balance !== null ? t('tokenBalance', { count: formatBalance(balance) }) : null;
+    balance !== null ? t('tokenBalance', { count: formatBalance(balance, locale) }) : null;
 
   const homeWorkspaces = workspaces.filter((ws) => ws.type === 'home');
   const publicWorkspaces = workspaces.filter((ws) => ws.type === 'public');

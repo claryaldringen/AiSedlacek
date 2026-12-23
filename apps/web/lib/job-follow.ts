@@ -1,3 +1,5 @@
+import { notifyCreditsChanged } from '@/lib/credits-events';
+
 /**
  * Sledování už běžícího jobu, když route vrátí 409 `job_running` (stejná akce
  * nad stejným cílem už čeká nebo běží – viz `runningJobConflict` na serveru).
@@ -9,7 +11,26 @@
 export interface JobEnd {
   status: 'completed' | 'error' | 'cancelled';
   errorCode: string | null;
+  /**
+   * Stav jobu se nepodařilo zjistit (vyčerpán `maxTransientFailures`) – job na
+   * serveru může běžet dál, `status` je pak `error` jen z pohledu UI.
+   */
+  unreachable?: boolean;
 }
+
+/** Tělo odpovědi `/api/pages/process/status` (jen pole, která čte sledování). */
+export interface JobStatusData {
+  status?: string;
+  currentStep?: string | null;
+  errorCode?: string | null;
+}
+
+/**
+ * Kolik po sobě jdoucích přechodných selhání (síť, 5xx, 429) dotazu na stav
+ * snese sledování jobu ve workspace, než to vzdá (30 × 2 s ≈ minuta – restart
+ * serveru při deployi je kratší).
+ */
+export const MAX_TRANSIENT_POLL_FAILURES = 30;
 
 /** Odpověď route, která zakládá job. */
 export interface StartResponse {
@@ -90,6 +111,12 @@ export async function runRetranslation(deps: {
  * Výpadek sítě ani přechodná chyba serveru (5xx, 429) pollování nepřeruší
  * (job běží dál na serveru), nečitelný job (404/403) skončí jako `error` bez kódu. Po `signal.abort()` (přepnutí
  * dokumentu, odpojení komponenty) vrátí `cancelled` a dál se nedotazuje.
+ *
+ * Dotazy se řetězí (další až po doběhnutí předchozího), takže se při pomalé
+ * odpovědi nepřekrývají. `maxTransientFailures` omezí počet po sobě jdoucích
+ * přechodných selhání – po jejich vyčerpání skončí jako `error` s `unreachable`
+ * (výchozí: bez omezení). `onStatus` dostane každou úspěšně přečtenou odpověď
+ * včetně poslední (pro průběh, hotové stránky apod.).
  */
 export function waitForJobEnd(
   jobId: string,
@@ -98,12 +125,22 @@ export function waitForJobEnd(
     signal?: AbortSignal;
     intervalMs?: number;
     onStep?: (step: string) => void;
+    onStatus?: (data: JobStatusData) => void;
+    maxTransientFailures?: number;
   },
 ): Promise<JobEnd> {
-  const { fetchStatus, signal, intervalMs = 2000, onStep } = options;
+  const {
+    fetchStatus,
+    signal,
+    intervalMs = 2000,
+    onStep,
+    onStatus,
+    maxTransientFailures = Infinity,
+  } = options;
   return new Promise((resolve) => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let settled = false;
+    let failures = 0;
     const finish = (end: JobEnd): void => {
       if (settled) return;
       settled = true;
@@ -131,25 +168,33 @@ export function waitForJobEnd(
           return;
         }
         if (res.ok) {
-          const data = (await res.json()) as {
-            status?: string;
-            currentStep?: string | null;
-            errorCode?: string | null;
-          };
+          const data = (await res.json()) as JobStatusData;
           if (settled) return;
+          failures = 0;
           if (data.currentStep) onStep?.(data.currentStep);
+          onStatus?.(data);
+          if (settled) return;
           if (
             data.status === 'completed' ||
             data.status === 'error' ||
             data.status === 'cancelled'
           ) {
+            // Skončený job mohl čerpat kredit – postranní panel si načte zůstatek.
+            notifyCreditsChanged();
             finish({ status: data.status, errorCode: data.errorCode ?? null });
             return;
           }
+        } else {
+          failures++;
         }
       } catch {
         // Výpadek sítě – job na serveru běží dál, zkusit znovu
         if (settled) return;
+        failures++;
+      }
+      if (failures > maxTransientFailures) {
+        finish({ status: 'error', errorCode: null, unreachable: true });
+        return;
       }
       timer = setTimeout(() => void tick(), intervalMs);
     };

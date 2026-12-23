@@ -15,6 +15,7 @@ export type JobMessageKey =
   | 'jobInsufficientCredit'
   | 'jobCreditBusy'
   | 'jobCreditBusyText'
+  | 'jobContextChanged'
   | 'jobPartialInsufficientCredit';
 
 /**
@@ -26,10 +27,11 @@ export type JobMessageKey =
 export function jobErrorMessageKey(
   errorCode: unknown,
   kind: JobKind,
-): 'jobInsufficientCredit' | 'jobCreditBusy' | 'jobCreditBusyText' | null {
+): 'jobInsufficientCredit' | 'jobCreditBusy' | 'jobCreditBusyText' | 'jobContextChanged' | null {
   if (!isJobErrorCode(errorCode)) return null;
   if (errorCode === 'insufficient_credit') return 'jobInsufficientCredit';
   if (errorCode === 'credit_busy') return kind === 'ocr' ? 'jobCreditBusy' : 'jobCreditBusyText';
+  if (errorCode === 'context_changed') return 'jobContextChanged';
   return null;
 }
 

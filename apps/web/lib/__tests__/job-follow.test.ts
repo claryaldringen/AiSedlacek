@@ -169,4 +169,76 @@ describe('waitForJobEnd – pollování stavu jobu', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(fetchStatus).toHaveBeenCalledTimes(1);
   });
+
+  it('omezený počet po sobě jdoucích selhání: po vyčerpání skončí jako nedostupný', async () => {
+    const fetchStatus = vi.fn(async () => json({ error: 'Bad Gateway' }, 502));
+    const promise = waitForJobEnd('job-1', {
+      fetchStatus,
+      intervalMs: 1000,
+      maxTransientFailures: 2,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await promise).toEqual({ status: 'error', errorCode: null, unreachable: true });
+    expect(fetchStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('úspěšná odpověď počítadlo selhání vynuluje', async () => {
+    const fetchStatus = vi
+      .fn()
+      .mockResolvedValueOnce(json({}, 503))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(json({ status: 'running' }))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(json({ status: 'completed' }));
+    const promise = waitForJobEnd('job-1', {
+      fetchStatus,
+      intervalMs: 1000,
+      maxTransientFailures: 2,
+    });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await promise).toEqual({ status: 'completed', errorCode: null });
+  });
+
+  it('onStatus dostane každou přečtenou odpověď včetně poslední', async () => {
+    const fetchStatus = vi
+      .fn()
+      .mockResolvedValueOnce(json({ status: 'running', completedPages: 1 }))
+      .mockResolvedValueOnce(json({ error: 'x' }, 502))
+      .mockResolvedValueOnce(json({ status: 'completed', completedPages: 2 }));
+    const seen: unknown[] = [];
+    const promise = waitForJobEnd('job-1', {
+      fetchStatus,
+      intervalMs: 1000,
+      onStatus: (data) => seen.push(data),
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    await promise;
+    expect(seen).toEqual([
+      { status: 'running', completedPages: 1 },
+      { status: 'completed', completedPages: 2 },
+    ]);
+  });
+
+  it('dotazy se nepřekrývají – další se pošle až po doběhnutí předchozího', async () => {
+    let running = 0;
+    let maxRunning = 0;
+    const fetchStatus = vi.fn(async () => {
+      running++;
+      maxRunning = Math.max(maxRunning, running);
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      running--;
+      return json({ status: 'running' });
+    });
+    const controller = new AbortController();
+    const promise = waitForJobEnd('job-1', {
+      fetchStatus,
+      signal: controller.signal,
+      intervalMs: 1000,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    controller.abort();
+    await promise;
+    expect(maxRunning).toBe(1);
+  });
 });

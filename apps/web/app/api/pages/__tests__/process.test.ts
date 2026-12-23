@@ -231,14 +231,32 @@ describe('POST /api/pages/process', () => {
     expect(data.jobData).toBeNull();
   });
 
-  it('returns 403 when pages do not belong to user', async () => {
+  it('returns 404 (not 403) when some pages do not belong to the user', async () => {
     mockPageFindMany.mockResolvedValue([{ id: 'page-1' }]); // Only page-1 owned
 
     const res = await POST(makeRequest({ pageIds: ['page-1', 'page-999'] }));
 
-    expect(res.status).toBe(403);
+    // 403 by prozradilo, že cizí ID existuje.
+    expect(res.status).toBe(404);
     const json = await res.json();
-    expect(json.error).toBe('Některé stránky nepatří přihlášenému uživateli');
+    expect(json.error).toBe('Stránka nenalezena');
+  });
+
+  it('returns 400 when pageIds contains a non-string and queries nothing', async () => {
+    const res = await POST(makeRequest({ pageIds: ['page-1', { not: 'x' }] }));
+
+    expect(res.status).toBe(400);
+    expect(mockPageFindMany).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 for more than 1000 pageIds and queries nothing', async () => {
+    const pageIds = Array.from({ length: 1001 }, (_, i) => `page-${i}`);
+
+    const res = await POST(makeRequest({ pageIds }));
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Najednou lze poslat nejvýše 1000 stránek');
+    expect(mockPageFindMany).not.toHaveBeenCalled();
   });
 
   it('returns 402 when balance is insufficient', async () => {

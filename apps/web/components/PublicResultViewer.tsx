@@ -1,6 +1,8 @@
 import { getLocale, getTranslations } from 'next-intl/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
+import { visibleTranslation } from '@/lib/visible-translation';
 
 export interface PublicDocument {
   transcription: string;
@@ -35,7 +37,9 @@ function Card({
 function MarkdownContent({ content }: { content: string }): React.JSX.Element {
   return (
     <div className="prose prose-sm max-w-none prose-headings:font-serif prose-headings:text-[#3d2b1f] prose-p:text-[#5a4a3a] prose-strong:text-[#3d2b1f] prose-a:text-[#8b1a1a]">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
+        {content}
+      </ReactMarkdown>
     </div>
   );
 }
@@ -47,15 +51,23 @@ export async function PublicResultViewer({
 }): Promise<React.JSX.Element> {
   const t = await getTranslations('view');
   const locale = await getLocale();
-  const translation =
-    document.translations.find((tr) => tr.language === locale) ?? document.translations[0];
+  // Překlad do jazyka UI, jinak první dostupný – vždy tentýž (stejné pravidlo
+  // jako panel stránky v aplikaci u cizího dokumentu).
+  const translation = visibleTranslation(document.translations, locale, false);
   const context = translation?.context || document.context;
   // Poškozený glossaryJson nesmí shodit celé veřejné view — při chybě parsování
   // padáme zpět na glosář dokumentu.
   let glossary: { term: string; definition: string }[] = document.glossary;
   if (translation?.glossaryJson) {
     try {
-      glossary = JSON.parse(translation.glossaryJson) as { term: string; definition: string }[];
+      const parsed: unknown = JSON.parse(translation.glossaryJson);
+      if (Array.isArray(parsed)) {
+        glossary = parsed.filter(
+          (g): g is { term: string; definition: string } =>
+            typeof (g as { term?: unknown } | null)?.term === 'string' &&
+            typeof (g as { definition?: unknown } | null)?.definition === 'string',
+        );
+      }
     } catch {
       glossary = document.glossary;
     }
@@ -64,7 +76,7 @@ export async function PublicResultViewer({
   return (
     <div className="flex flex-col gap-4">
       {/* Row 1: Transcription | Translation */}
-      <div className="flex flex-1 gap-4">
+      <div className="flex flex-1 flex-col gap-4 md:flex-row">
         <Card title={t('transcription', { lang: document.detectedLanguage })}>
           <MarkdownContent content={document.transcription} />
         </Card>
@@ -77,12 +89,12 @@ export async function PublicResultViewer({
 
       {/* Row 2: Glossary | Page Context */}
       {(glossary.length > 0 || context) && (
-        <div className="flex gap-4">
+        <div className="flex flex-col gap-4 md:flex-row">
           {glossary.length > 0 && (
             <Card title={t('glossary')}>
               <dl className="space-y-3">
-                {glossary.map((g) => (
-                  <div key={g.term}>
+                {glossary.map((g, i) => (
+                  <div key={`${i}-${g.term}`}>
                     <dt className="font-serif text-sm font-semibold text-[#3d2b1f]">{g.term}</dt>
                     <dd className="mt-0.5 text-sm leading-relaxed text-[#7a6652]">
                       {g.definition}

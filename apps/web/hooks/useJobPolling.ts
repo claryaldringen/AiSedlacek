@@ -2,12 +2,9 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { MAX_TRANSIENT_POLL_FAILURES, waitForJobEnd, type JobStatusData } from '@/lib/job-follow';
 
-interface JobStatus {
-  status: string;
-  /** Kód chyby jobu (JobErrorCode) pro lokalizovanou hlášku. */
-  errorCode?: string | null;
-  currentStep?: string;
+interface JobStatus extends JobStatusData {
   completedPages?: number;
   totalPages?: number;
   progress?: number;
@@ -15,112 +12,95 @@ interface JobStatus {
   errors?: string[];
 }
 
-/**
- * Reusable hook for polling ProcessingJob status.
- * Returns a startPolling function that resolves when the job completes.
- */
 type JobOutcome = 'completed' | 'error' | 'cancelled';
 
+interface PollJobOptions {
+  intervalMs?: number;
+  onStep?: (step: string) => void;
+  onProgress?: (completed: number, total: number) => void;
+  /**
+   * Kód chyby ukončeného jobu: u `error` (např. `insufficient_credit`,
+   * `credit_busy`) i u `completed`, který část stránek přeskočil (kód nese
+   * důvod, např. nedostatek kreditu). Hlášku vybere `jobOutcomeMessageKey`.
+   */
+  onErrorCode?: (errorCode: string | null) => void;
+  /** `errors` ukončeného jobu (u `error` i `completed`). */
+  onErrors?: (errors: string[]) => void;
+}
+
+/**
+ * Reusable hook for polling ProcessingJob status.
+ * Returns a pollJob function that resolves when the job completes.
+ *
+ * Přechodná chyba (výpadek sítě, 5xx při deployi, 429) sledování nepřeruší –
+ * placený job na serveru běží dál. Teprve po `MAX_TRANSIENT_POLL_FAILURES`
+ * selháních v řadě, nebo když job nejde přečíst (404/403), skončí jako `error`.
+ */
 export function useJobPolling(): {
-  pollJob: (
-    jobId: string,
-    options?: {
-      intervalMs?: number;
-      onStep?: (step: string) => void;
-      onProgress?: (completed: number, total: number) => void;
-      /**
-       * Kód chyby ukončeného jobu: u `error` (např. `insufficient_credit`,
-       * `credit_busy`) i u `completed`, který část stránek přeskočil (kód nese
-       * důvod, např. nedostatek kreditu). Hlášku vybere `jobOutcomeMessageKey`.
-       */
-      onErrorCode?: (errorCode: string | null) => void;
-      /** `errors` ukončeného jobu (u `error` i `completed`). */
-      onErrors?: (errors: string[]) => void;
-    },
-  ) => Promise<JobOutcome>;
+  pollJob: (jobId: string, options?: PollJobOptions) => Promise<JobOutcome>;
   stopPolling: () => void;
 } {
-  // Všechny běžící intervaly. Každé volání pollJob má vlastní interval —
-  // sdílený ref by způsobil, že spuštění druhého pollu zruší interval prvního
-  // a jeho Promise by se nikdy neresolvnula (zaseknutý await).
-  const intervalsRef = useRef<Set<ReturnType<typeof setInterval>>>(new Set());
+  // Každé volání pollJob má vlastní AbortController – zastavení jednoho pollu
+  // nesmí zrušit ostatní běžící.
+  const controllersRef = useRef<Set<AbortController>>(new Set());
 
+  // Přeruší všechny běžící polly; jejich Promise se vyřeší jako `cancelled`
+  // (čekající await nikdy nezůstane viset).
   const stopPolling = useCallback(() => {
-    for (const interval of intervalsRef.current) {
-      clearInterval(interval);
-    }
-    intervalsRef.current.clear();
+    const controllers = controllersRef.current;
+    for (const controller of controllers) controller.abort();
+    controllers.clear();
   }, []);
 
   // Úklid na unmount — zastav všechny rozběhnuté polly.
   useEffect(() => {
+    const controllers = controllersRef.current;
     return () => {
-      for (const interval of intervalsRef.current) {
-        clearInterval(interval);
-      }
-      intervalsRef.current.clear();
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
     };
   }, []);
 
   const pollJob = useCallback(
-    (
-      jobId: string,
-      options?: {
-        intervalMs?: number;
-        onStep?: (step: string) => void;
-        onProgress?: (completed: number, total: number) => void;
-        onErrorCode?: (errorCode: string | null) => void;
-        onErrors?: (errors: string[]) => void;
-      },
-    ): Promise<'completed' | 'error' | 'cancelled'> => {
-      const ms = options?.intervalMs ?? 2000;
+    async (jobId: string, options?: PollJobOptions): Promise<JobOutcome> => {
+      const controller = new AbortController();
+      const controllers = controllersRef.current;
+      controllers.add(controller);
 
-      return new Promise((resolve) => {
-        let interval: ReturnType<typeof setInterval> | null = null;
-
-        // Ukončí pouze tento poll (ne ostatní běžící) a vždy resolvne Promise,
-        // aby na ni čekající await nikdy nevisel. Idempotentní díky null guardu.
-        const settle = (status: 'completed' | 'error' | 'cancelled'): void => {
-          if (interval !== null) {
-            clearInterval(interval);
-            intervalsRef.current.delete(interval);
-            interval = null;
-          }
-          resolve(status);
-        };
-
-        interval = setInterval(async () => {
-          try {
-            const res = await apiFetch(`/api/pages/process/status?jobId=${jobId}`);
-            if (!res.ok) {
-              settle('error');
-              return;
+      let last: JobStatus | null = null;
+      try {
+        const end = await waitForJobEnd(jobId, {
+          fetchStatus: (id) =>
+            apiFetch(`/api/pages/process/status?jobId=${encodeURIComponent(id)}`, {
+              signal: controller.signal,
+            }),
+          signal: controller.signal,
+          intervalMs: options?.intervalMs ?? 2000,
+          maxTransientFailures: MAX_TRANSIENT_POLL_FAILURES,
+          onStep: options?.onStep,
+          onStatus: (data) => {
+            last = data as JobStatus;
+            if (last.completedPages != null && last.totalPages != null) {
+              options?.onProgress?.(last.completedPages, last.totalPages);
             }
-            const data = (await res.json()) as JobStatus;
+          },
+        });
 
-            if (data.currentStep) options?.onStep?.(data.currentStep);
-            if (data.completedPages != null && data.totalPages != null) {
-              options?.onProgress?.(data.completedPages, data.totalPages);
-            }
-
-            if (
-              data.status === 'completed' ||
-              data.status === 'error' ||
-              data.status === 'cancelled'
-            ) {
-              // Kód i u `completed` – doběhlý job mohl část stránek přeskočit (kredit)
-              if (data.status === 'error' || data.status === 'completed') {
-                options?.onErrorCode?.(data.errorCode ?? null);
-                options?.onErrors?.(Array.isArray(data.errors) ? data.errors : []);
-              }
-              settle(data.status as 'completed' | 'error' | 'cancelled');
-            }
-          } catch {
-            settle('error');
-          }
-        }, ms);
-        intervalsRef.current.add(interval);
-      });
+        // Kód i u `completed` – doběhlý job mohl část stránek přeskočit (kredit).
+        // Jen u skutečně přečteného konce jobu (ne u vzdaného sledování).
+        const finished = last as JobStatus | null;
+        if (
+          finished !== null &&
+          finished.status === end.status &&
+          (end.status === 'error' || end.status === 'completed')
+        ) {
+          options?.onErrorCode?.(end.errorCode);
+          options?.onErrors?.(Array.isArray(finished.errors) ? finished.errors : []);
+        }
+        return end.status;
+      } finally {
+        controllers.delete(controller);
+      }
     },
     [],
   );

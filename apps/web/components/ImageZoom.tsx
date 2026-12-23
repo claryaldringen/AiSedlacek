@@ -30,19 +30,31 @@ export default function ImageZoom({ src, alt }: { src: string; alt: string }): R
     };
   }, []);
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent) => {
-      e.preventDefault();
+  // Aktuální měřítko pro nativní posluchač kolečka – víc událostí kolečka může
+  // přijít dřív, než React překreslí.
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+
+  // Nativní posluchač s `passive: false`: React registruje `onWheel` jako pasivní,
+  // takže `preventDefault()` v něm nic nedělal (stránka se při zoomu posouvala
+  // a prohlížeč hlásil chybu do konzole).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent): void => {
       const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP;
-      setScale((prev) => {
-        const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prev + delta));
-        if (next <= 1) setTranslate({ x: 0, y: 0 });
-        else setTranslate((t) => clampTranslate(t.x, t.y, next));
-        return next;
-      });
-    },
-    [clampTranslate],
-  );
+      const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scaleRef.current + delta));
+      // Na krajní hodnotě (oddálení při 100 %) se měřítko nemění – stránka se
+      // normálně posouvá dál.
+      if (next === scaleRef.current) return;
+      e.preventDefault();
+      scaleRef.current = next;
+      setScale(next);
+      setTranslate((prev) => clampTranslate(prev.x, prev.y, next));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [clampTranslate]);
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
@@ -92,7 +104,6 @@ export default function ImageZoom({ src, alt }: { src: string; alt: string }): R
       <div
         ref={containerRef}
         className={`relative flex-1 overflow-hidden ${isZoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'}`}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

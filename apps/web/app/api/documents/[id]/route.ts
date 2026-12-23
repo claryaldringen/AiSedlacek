@@ -177,30 +177,6 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
   return NextResponse.json(updated);
 }
 
-export async function DELETE(
-  request: NextRequest,
-  { params }: RouteContext,
-): Promise<NextResponse> {
-  const t = await getApiTranslations(request, 'api');
-
-  const auth = await resolveUserId(request);
-  if (auth.error) return auth.error;
-  const { userId } = auth;
-
-  const { id } = await params;
-
-  const doc = await prisma.document.findUnique({
-    where: { id },
-    include: { page: { select: { userId: true } } },
-  });
-  if (!doc || doc.page.userId !== userId) {
-    return NextResponse.json({ error: t('documentNotFound') }, { status: 404 });
-  }
-
-  try {
-    await prisma.document.delete({ where: { id } });
-    return NextResponse.json({ ok: true });
-  } catch {
-    return NextResponse.json({ error: t('documentNotFound') }, { status: 404 });
-  }
-}
+// DELETE záměrně není: Document se nikdy nemaže (kaskáda by vzala překlady
+// i historii verzí zaplaceného zpracování). „Smazání“ je archivace stránky
+// (DELETE /api/pages/[id]).

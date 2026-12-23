@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, forwardRef, useImperativeHandle } from 'react';
+import { useState, useRef, forwardRef, useImperativeHandle } from 'react';
 import { useTranslations } from 'next-intl';
 
 export interface MarkdownEditorHandle {
@@ -16,6 +16,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   function MarkdownEditor({ initialValue, onChange }, ref) {
     const t = useTranslations('markdownEditor');
     const [value, setValue] = useState(initialValue);
+    // Vlastní textarea – globální querySelector by při dvou otevřených editorech
+    // formátoval ten první v dokumentu.
+    const textareaRef = useRef<HTMLTextAreaElement>(null);
 
     useImperativeHandle(ref, () => ({
       getMarkdown: () => value,
@@ -27,7 +30,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     };
 
     const wrapSelection = (before: string, after: string): void => {
-      const textarea = document.querySelector<HTMLTextAreaElement>('[data-md-editor]');
+      const textarea = textareaRef.current;
       if (!textarea) return;
 
       const start = textarea.selectionStart;
@@ -46,7 +49,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     };
 
     const insertAtLineStart = (prefix: string): void => {
-      const textarea = document.querySelector<HTMLTextAreaElement>('[data-md-editor]');
+      const textarea = textareaRef.current;
       if (!textarea) return;
 
       const start = textarea.selectionStart;
@@ -128,6 +131,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
         {/* Textarea */}
         <textarea
+          ref={textareaRef}
           data-md-editor
           value={value}
           onChange={handleChange}

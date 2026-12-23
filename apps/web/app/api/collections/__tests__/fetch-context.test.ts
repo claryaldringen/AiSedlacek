@@ -98,6 +98,17 @@ describe('POST /api/collections/[id]/fetch-context', () => {
     );
   });
 
+  it('reports a blocked URL without the resolved address and calls no model', async () => {
+    const res = await POST(makeRequest({ url: 'http://169.254.169.254/latest/meta-data' }), ctx);
+
+    expect(res.status).toBe(422);
+    const { error } = await res.json();
+    expect(error).not.toContain('169.254');
+    expect(error).not.toContain('blocked');
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockCollectionUpdate).not.toHaveBeenCalled();
+  });
+
   it('keeps the existing context when the model output was truncated', async () => {
     mockCreate.mockResolvedValue(modelResponse('max_tokens', '# Useknutý kontext…'));
 

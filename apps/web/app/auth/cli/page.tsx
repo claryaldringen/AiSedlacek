@@ -2,9 +2,11 @@
 
 import { useSearchParams } from 'next/navigation';
 import { useState, Suspense } from 'react';
+import { useTranslations } from 'next-intl';
 import { buildCliCallbackUrl, parseCliRedirect, parseCodeChallenge } from './redirect';
 
 function CliAuthContent(): React.ReactElement {
+  const t = useTranslations('cliAuth');
   const searchParams = useSearchParams();
   const state = searchParams.get('state');
   const redirect = searchParams.get('redirect');
@@ -50,40 +52,38 @@ function CliAuthContent(): React.ReactElement {
   }
 
   if (!state || !redirect || pkce.kind === 'invalid') {
-    return <div className="p-8 text-center">Neplatný požadavek.</div>;
+    return <div className="p-8 text-center">{t('invalidRequest')}</div>;
   }
 
   if (!redirectUrl) {
-    return (
-      <div className="p-8 text-center text-red-600">
-        Neplatný redirect – povolena je pouze adresa http://127.0.0.1:&lt;port&gt;/callback (nebo
-        localhost) na tomto počítači.
-      </div>
-    );
+    return <div className="p-8 text-center text-red-600">{t('invalidRedirect')}</div>;
   }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gray-50">
       <div className="mx-4 w-full max-w-md rounded-lg bg-white p-8 shadow-md">
-        <h1 className="mb-4 text-xl font-bold">CLI přístup</h1>
+        <h1 className="mb-4 text-xl font-bold">{t('title')}</h1>
         <p className="mb-4 text-gray-600">
-          Aplikace <strong>ais</strong> žádá přístup k vašemu účtu.
+          {t.rich('request', { strong: (chunks) => <strong>{chunks}</strong> })}
         </p>
         <p className="mb-6 text-sm text-gray-600">
-          Přístupový token bude předán programu na tomto počítači na adrese{' '}
-          <strong>{redirectUrl.host}</strong>. Pokud jste právě nespustili <code>ais login</code>,
-          přístup nepovolujte.
+          {t.rich('tokenTarget', {
+            host: redirectUrl.host,
+            strong: (chunks) => <strong>{chunks}</strong>,
+            code: (chunks) => <code>{chunks}</code>,
+          })}
         </p>
 
         {pkce.kind === 'legacy' && (
           <p className="mb-4 rounded bg-amber-50 p-2 text-sm text-amber-800">
-            Používáte starší verzi CLI, která přebírá token přes adresu v prohlížeči. Po přihlášení
-            ji prosím aktualizujte: <code>npm i -g ai-sedlacek-cli</code>
+            {t.rich('legacyCli', { code: (chunks) => <code>{chunks}</code> })}
           </p>
         )}
 
         {status === 'error' && (
-          <p className="mb-4 text-red-600">Chyba při autorizaci. Zkuste to znovu.</p>
+          <p className="mb-4 text-red-600" role="alert">
+            {t('error')}
+          </p>
         )}
 
         <button
@@ -91,7 +91,7 @@ function CliAuthContent(): React.ReactElement {
           disabled={status === 'loading' || status === 'done'}
           className="w-full rounded bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:opacity-50"
         >
-          {status === 'loading' ? 'Autorizuji...' : 'Povolit přístup'}
+          {status === 'loading' ? t('authorizing') : t('authorize')}
         </button>
       </div>
     </div>
@@ -100,7 +100,7 @@ function CliAuthContent(): React.ReactElement {
 
 export default function CliAuthPage(): React.ReactElement {
   return (
-    <Suspense fallback={<div className="p-8 text-center">Načítám...</div>}>
+    <Suspense fallback={<div className="p-8 text-center">…</div>}>
       <CliAuthContent />
     </Suspense>
   );

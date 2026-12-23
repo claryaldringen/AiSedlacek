@@ -1,10 +1,12 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslations } from 'next-intl';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/infrastructure/api-client';
+import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
+import { useDialogEscape } from '@/lib/use-dialog-escape';
 
 interface CollectionContextDialogProps {
   isOpen: boolean;
@@ -37,27 +39,57 @@ export function CollectionContextDialog({
   const [merging, setMerging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Formulář se nastavuje jen při otevření (nebo přepnutí svazku). Rodič seznam
+  // svazků pravidelně znovu načítá a `initialContextUrls` je pokaždé nové pole –
+  // reset při každé změně props mazal rozepsaný kontext i vložený text.
+  const initialRef = useRef({ context: initialContext, urls: initialContextUrls });
+  initialRef.current = { context: initialContext, urls: initialContextUrls };
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const openedForRef = useRef<string | null>(null);
+  // Obsah (ne identita) dat ze serveru – mění se jen při skutečné změně kontextu.
+  const incomingKey = JSON.stringify([initialContext, initialContextUrls]);
+
   useEffect(() => {
-    if (isOpen) {
-      setContext(initialContext);
-      setContextUrls(initialContextUrls);
+    if (!isOpen) {
+      openedForRef.current = null;
+      return;
+    }
+    const initial = initialRef.current;
+    if (openedForRef.current !== collectionId) {
+      openedForRef.current = collectionId;
+      setContext(initial.context);
+      setContextUrls(initial.urls);
       setUrlInput('');
       setTextInput('');
-      setEditing(!initialContext);
+      setEditing(!initial.context);
       setError(null);
+    } else if (!editingRef.current) {
+      // Kontext se změnil na serveru (doběhlé generování) a uživatel ho
+      // needituje – ukázat aktuální; rozepsaná pole zůstávají.
+      setContext(initial.context);
+      setContextUrls(initial.urls);
     }
-  }, [isOpen, initialContext, initialContextUrls]);
+  }, [isOpen, collectionId, incomingKey]);
+
+  // Escape nezavírá dialog s rozepsaným textem ani během ukládání/stahování.
+  const hasDraft =
+    (editing && context !== initialContext) || textInput.trim() !== '' || urlInput.trim() !== '';
+  useDialogEscape(isOpen && !hasDraft && !saving && !fetching && !merging, onClose);
 
   const handleSave = useCallback(async () => {
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch(`/api/collections/${collectionId}`, {
+      const res = await apiFetch(`/api/collections/${collectionId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ context, contextUrls }),
       });
-      if (!res.ok) throw new Error(t('savingFailed'));
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: unknown };
+        throw new Error(typeof data.error === 'string' ? data.error : t('savingFailed'));
+      }
       onSaved(context, contextUrls);
       setEditing(false);
     } catch (err) {
@@ -139,15 +171,26 @@ export function CollectionContextDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-xl bg-white shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="collection-context-dialog-title"
+        className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-xl bg-white shadow-2xl"
+      >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-800">{t('contextDialogTitle')}</h2>
+            <h2
+              id="collection-context-dialog-title"
+              className="text-base font-semibold text-slate-800"
+            >
+              {t('contextDialogTitle')}
+            </h2>
             <p className="text-xs text-slate-400">{collectionName}</p>
           </div>
           <button
             onClick={onClose}
+            aria-label={t('closeContext')}
             className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
           >
             <svg
@@ -210,7 +253,9 @@ export function CollectionContextDialog({
             />
           ) : context ? (
             <div className="prose prose-sm prose-stone max-w-none">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{context}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
+                {context}
+              </ReactMarkdown>
             </div>
           ) : (
             <p className="text-center text-sm text-slate-400">{t('noContext')}</p>
@@ -289,6 +334,7 @@ export function CollectionContextDialog({
                     onClick={() => handleRemoveUrl(sourceUrl)}
                     className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-red-500"
                     title={t('removeSource')}
+                    aria-label={t('removeSource')}
                   >
                     <svg
                       className="h-3.5 w-3.5"

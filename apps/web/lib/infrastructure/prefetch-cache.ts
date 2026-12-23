@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { safeFetch, readBodyWithLimit } from './safe-fetch';
+import { getMaxFileSizeBytes } from './upload-limits';
 
 /**
  * In-memory prefetch cache for URL imports.
@@ -19,7 +20,7 @@ const pending = new Map<string, Promise<CacheEntry | null>>();
 
 const TTL_MS = 10 * 60 * 1000; // 10 minutes
 // Per entry: import-url rejects anything above MAX_FILE_SIZE_MB anyway.
-const MAX_ENTRY_BYTES = parseInt(process.env['MAX_FILE_SIZE_MB'] ?? '20', 10) * 1024 * 1024;
+const MAX_ENTRY_BYTES = getMaxFileSizeBytes();
 const MAX_TOTAL_BYTES = 200 * 1024 * 1024; // cap whole cache to bound memory
 // Downloads in progress are not counted in MAX_TOTAL_BYTES, so bound them by
 // count (≤ MAX_IN_FLIGHT × MAX_ENTRY_BYTES buffered at once). Prefetch is only

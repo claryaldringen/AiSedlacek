@@ -281,7 +281,7 @@ function BillingContent(): React.JSX.Element {
   // Helpers
   // ---------------------------------------------------------------------------
 
-  const formatTokens = (n: number): string => n.toLocaleString('cs-CZ');
+  const formatTokens = (n: number): string => n.toLocaleString(locale);
 
   const formatTokensCompact = (n: number): string => {
     const abs = Math.abs(n);
@@ -291,7 +291,7 @@ function BillingContent(): React.JSX.Element {
   };
 
   const formatDate = (iso: string): string =>
-    new Date(iso).toLocaleString('cs-CZ', {
+    new Date(iso).toLocaleString(locale, {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',

@@ -5,6 +5,7 @@ import { notFound } from 'next/navigation';
 import { SessionProvider } from 'next-auth/react';
 import { BuildInfo } from '@/components/BuildInfo';
 import { routing } from '@/i18n/routing';
+import { getBaseUrl } from '@/lib/base-url';
 
 type Props = {
   children: React.ReactNode;
@@ -15,7 +16,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { locale } = await params;
   const t = await getTranslations({ locale, namespace: 'metadata' });
   return {
-    title: { default: t('title'), template: '%s — AiSedlacek' },
+    title: { default: t('title'), template: '%s – AiSedlacek' },
     description: t('description'),
     openGraph: {
       type: 'website',
@@ -29,7 +30,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       title: t('title'),
       description: t('description'),
     },
-    metadataBase: new URL(process.env.NEXTAUTH_URL ?? 'https://aisedlacek.cz'),
+    metadataBase: new URL(getBaseUrl()),
   };
 }
 

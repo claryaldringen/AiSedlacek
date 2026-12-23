@@ -1,12 +1,16 @@
 import type { MetadataRoute } from 'next';
 import { prisma } from '@/lib/infrastructure/db';
+import { routing } from '@/i18n/routing';
+import { getBaseUrl } from '@/lib/base-url';
 
-const locales = ['en', 'cs'] as const;
+// Bez toho je sitemap statický soubor z buildu – nově zveřejněné svazky by se
+// do něj dostaly až s dalším nasazením (a při buildu bez DB vůbec).
+export const revalidate = 3600;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const baseUrl = process.env.NEXTAUTH_URL ?? 'https://aisedlacek.cz';
+  const baseUrl = getBaseUrl();
 
-  const entries: MetadataRoute.Sitemap = locales.map((locale) => ({
+  const entries: MetadataRoute.Sitemap = routing.locales.map((locale) => ({
     url: `${baseUrl}/${locale}`,
     lastModified: new Date(),
     changeFrequency: 'weekly',
@@ -14,16 +18,18 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }));
 
   try {
-    const publicSlugs = await prisma.publicSlug.findMany({
-      where: { targetType: 'collection' },
-      select: { slug: true, createdAt: true },
+    // Jen svazky, které jsou právě veřejné – záznam slugu může přežít zrušení sdílení.
+    const collections = await prisma.collection.findMany({
+      where: { isPublic: true, slug: { not: null } },
+      select: { slug: true, updatedAt: true },
     });
 
-    for (const ps of publicSlugs) {
-      for (const locale of locales) {
+    for (const collection of collections) {
+      if (!collection.slug) continue;
+      for (const locale of routing.locales) {
         entries.push({
-          url: `${baseUrl}/${locale}/view/${ps.slug}`,
-          lastModified: ps.createdAt,
+          url: `${baseUrl}/${locale}/view/${encodeURIComponent(collection.slug)}`,
+          lastModified: collection.updatedAt,
           changeFrequency: 'monthly',
           priority: 0.8,
         });

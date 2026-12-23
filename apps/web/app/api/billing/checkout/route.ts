@@ -3,6 +3,10 @@ import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { prisma } from '@/lib/infrastructure/db';
+import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
+
+const MIN_AMOUNT_CZK = 100;
+const MAX_AMOUNT_CZK = 10_000;
 
 export async function POST(request: Request): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -11,9 +15,21 @@ export async function POST(request: Request): Promise<NextResponse> {
   if (authResult.error) return authResult.error;
   const { userId } = authResult;
 
-  const { amountCzk } = (await request.json()) as { amountCzk: number };
+  const body = await readJsonBody(request);
+  if (!body.ok) return bodyErrorResponse(body.error, t);
 
-  if (!amountCzk || amountCzk < 100 || amountCzk > 10000) {
+  // Celé koruny – desetinná částka by dala neceločíselné `unit_amount` (chyba
+  // Stripe) a řetězec „500“ by prošel porovnáním, ale do názvu položky šel jako text.
+  const amountCzk =
+    typeof body.value === 'object' && body.value !== null
+      ? (body.value as { amountCzk?: unknown }).amountCzk
+      : undefined;
+  if (
+    typeof amountCzk !== 'number' ||
+    !Number.isInteger(amountCzk) ||
+    amountCzk < MIN_AMOUNT_CZK ||
+    amountCzk > MAX_AMOUNT_CZK
+  ) {
     return NextResponse.json({ error: t('invalidPaymentAmount') }, { status: 400 });
   }
 
@@ -51,7 +67,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ url: checkoutSession.url });
   } catch (e) {
     console.error('Stripe checkout error:', e);
-    const message = e instanceof Error ? e.message : t('serverError');
-    return NextResponse.json({ error: message }, { status: 500 });
+    // Chyba Stripe (ID požadavku, detail klíče) jen do logu.
+    return NextResponse.json({ error: t('serverError') }, { status: 500 });
   }
 }

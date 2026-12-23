@@ -1,9 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { useTranslations } from 'next-intl';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { apiFetch } from '@/lib/infrastructure/api-client';
+import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
 
 interface Version {
   id: string;
@@ -20,9 +22,20 @@ interface Version {
 interface VersionHistoryProps {
   documentId: string;
   onRestore?: (field: string, content: string) => void;
+  /**
+   * Změna hodnoty znovu načte seznam (rodič ji zvýší po každém uložení textu
+   * a po doběhlé retranslaci) – jinak by nová verze byla vidět až po znovuotevření
+   * dokumentu.
+   */
+  refreshKey?: number;
 }
 
-export function VersionHistory({ documentId, onRestore }: VersionHistoryProps): React.JSX.Element {
+export function VersionHistory({
+  documentId,
+  onRestore,
+  refreshKey = 0,
+}: VersionHistoryProps): React.JSX.Element {
+  const te = useTranslations('errors');
   const t = useTranslations('versionHistory');
 
   const sourceLabel = (source: string): string => {
@@ -65,27 +78,56 @@ export function VersionHistory({ documentId, onRestore }: VersionHistoryProps): 
   const [unavailable, setUnavailable] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/documents/${documentId}/versions`);
-      setUnavailable(res.status === 404);
-      if (res.ok) {
-        setVersions((await res.json()) as Version[]);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, [documentId]);
+  // Chyba serveru nebo sítě – dřív se ukázala jako „žádná historie“.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  // Dokument, jehož verze jsou právě ve stavu – při obnově (refreshKey) zůstane
+  // seznam viditelný, „Načítám“ se ukáže jen při prvním načtení a změně dokumentu.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    setLoading(true);
+    void (async () => {
+      try {
+        const res = await apiFetch(`/api/documents/${documentId}/versions`);
+        const data = res.ok ? ((await res.json()) as Version[]) : null;
+        if (cancelled) return;
+        setUnavailable(res.status === 404);
+        setLoadFailed(!res.ok && res.status !== 404);
+        if (data) {
+          setVersions(data);
+          setLoadedFor(documentId);
+        }
+      } catch {
+        if (!cancelled) setLoadFailed(true);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [documentId, refreshKey, retry]);
 
-  if (loading) {
+  const hasList = loadedFor === documentId;
+
+  if (loading && !hasList) {
     return <p className="py-4 text-center text-xs text-slate-400">{t('loading')}</p>;
+  }
+
+  if (loadFailed && !hasList) {
+    return (
+      <div className="py-4 text-center text-xs" role="alert">
+        <p className="text-red-600">{t('loadFailed')}</p>
+        <button
+          onClick={() => setRetry((n) => n + 1)}
+          className="mt-2 rounded border border-slate-200 px-2.5 py-1 text-slate-600 hover:bg-slate-50"
+        >
+          {te('tryAgain')}
+        </button>
+      </div>
+    );
   }
 
   if (unavailable) {
@@ -101,6 +143,11 @@ export function VersionHistory({ documentId, onRestore }: VersionHistoryProps): 
 
   return (
     <div className="space-y-4">
+      {loadFailed && (
+        <p className="text-xs text-red-600" role="alert">
+          {t('loadFailed')}
+        </p>
+      )}
       {fields.map((field) => {
         const fieldVersions = versions.filter((v) => v.field === field);
         return (
@@ -149,7 +196,12 @@ export function VersionHistory({ documentId, onRestore }: VersionHistoryProps): 
                       <div className="border-t border-slate-100">
                         <div className="max-h-60 overflow-y-auto p-3">
                           <div className="prose prose-stone prose-xs max-w-none">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{v.content}</ReactMarkdown>
+                            <ReactMarkdown
+                              remarkPlugins={[remarkGfm]}
+                              components={SAFE_MARKDOWN_COMPONENTS}
+                            >
+                              {v.content}
+                            </ReactMarkdown>
                           </div>
                         </div>
                         {onRestore && (

@@ -139,8 +139,8 @@ ${collection.context}`;
   const metadata = {
     title: typeof parsed.title === 'string' ? parsed.title : null,
     author: typeof parsed.author === 'string' ? parsed.author : null,
-    yearFrom: typeof parsed.yearFrom === 'number' ? parsed.yearFrom : null,
-    yearTo: typeof parsed.yearTo === 'number' ? parsed.yearTo : null,
+    yearFrom: Number.isInteger(parsed.yearFrom) ? (parsed.yearFrom as number) : null,
+    yearTo: Number.isInteger(parsed.yearTo) ? (parsed.yearTo as number) : null,
     librarySignature: typeof parsed.librarySignature === 'string' ? parsed.librarySignature : null,
     abstract: typeof parsed.abstract === 'string' ? parsed.abstract : null,
   };

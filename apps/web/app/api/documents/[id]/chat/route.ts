@@ -10,6 +10,7 @@ import { insufficientCreditResponse } from '@/lib/infrastructure/credit';
 import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
 import { withSharpLimit } from '@/lib/infrastructure/sharp-limit';
 import {
   LLM_MAX_TOKENS,
@@ -59,6 +60,10 @@ Tyto bloky vlož do své odpovědi na místě, kde je přirozené. Můžeš komb
 Pokud uživatel žádá jen informaci (ne opravu), odpověz normálně bez update bloků.
 Odpovídej v jazyce, kterým píše uživatel.`;
 
+// 100 000 znaků konverzace (MAX_TOTAL_CHARS) je v UTF-8 nejvýš ~400 kB; 1 MiB
+// nechává rezervu na JSON a escapování.
+const MAX_BODY_BYTES = 1024 * 1024;
+
 export async function POST(request: NextRequest, { params }: RouteContext): Promise<Response> {
   const t = await getApiTranslations(request, 'api');
 
@@ -68,12 +73,11 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   const { id } = await params;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: t('invalidJson') }, { status: 400 });
-  }
+  // Tělo se stropem – limit znaků níže se dřív kontroloval až po načtení
+  // libovolně velkého JSON do paměti.
+  const parsedBody = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!parsedBody.ok) return bodyErrorResponse(parsedBody.error, t);
+  const body = parsedBody.value;
 
   const { messages } = (body as { messages?: ChatMessage[] }) ?? {};
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -260,6 +264,7 @@ ${glossaryText}`;
       };
 
       let streamedChars = 0;
+      let lastSnapshot: Anthropic.Message | undefined;
       try {
         const messageStream = client.messages.stream({
           model: TEXT_MODEL,
@@ -271,6 +276,11 @@ ${glossaryText}`;
         });
         anthropicStream = messageStream;
 
+        // Poslední snapshot zprávy: když stream skončí bez `message_stop`, SDK
+        // `currentMessage` vynuluje a spotřeba by se neúčtovala (stejně to řeší OCR).
+        messageStream.on('streamEvent', (_event, snapshot) => {
+          lastSnapshot = snapshot;
+        });
         messageStream.on('text', (text) => {
           streamedChars += text.length;
           send({ type: 'text', text });
@@ -298,7 +308,7 @@ ${glossaryText}`;
         // message_delta; dokud nepřišel, odhadneme ho z odeslaného textu (4 znaky
         // na token – spíš podhodnocuje, uživatel nezaplatí víc, než spotřeboval).
         // Bez snapshotu (chyba před message_start) žádná spotřeba nevznikla.
-        const partial = anthropicStream?.currentMessage;
+        const partial = anthropicStream?.currentMessage ?? lastSnapshot;
         // Částečná spotřeba, kterou se podařilo vyúčtovat – klient ji přičte k ceně
         let partialCharge: Record<string, unknown> = {};
         if (partial && !charged) {

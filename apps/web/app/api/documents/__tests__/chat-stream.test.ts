@@ -294,6 +294,28 @@ describe('POST /api/documents/[id]/chat – streaming', () => {
     );
   });
 
+  it('charges usage from the last stream snapshot when the SDK has already cleared currentMessage', async () => {
+    // Stream skončil bez message_stop: SDK snapshot vynuluje, ale výstup vznikl.
+    const res = await chat(post(), ctx);
+    const reader = res.body!.getReader();
+
+    for (const cb of fake.listeners.streamEvent ?? []) {
+      cb({}, { model: 'claude-sonnet-4-6', usage: { input_tokens: 1500, output_tokens: 300 } });
+    }
+    fake.currentMessage = undefined;
+    fake.fail(new Error('stream ended without producing a Message with role=assistant'));
+    await readEvents(reader);
+
+    expect(mockDeduct).toHaveBeenCalledWith(
+      'user-1',
+      1500,
+      300,
+      'Chat s dokumentem doc-1 (přerušeno)',
+      expect.any(String),
+      'claude-sonnet-4-6',
+    );
+  });
+
   it('charges nothing when the API fails before message_start', async () => {
     const res = await chat(post(), ctx);
     const reader = res.body!.getReader();

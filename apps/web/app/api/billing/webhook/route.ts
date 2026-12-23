@@ -8,7 +8,15 @@ import { readTextBody } from '@/lib/infrastructure/read-body';
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+  const secretKey = process.env.STRIPE_SECRET_KEY;
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  // Bez konfigurace by `new Stripe(undefined)` vyhodilo neošetřenou výjimku (500
+  // se stack trace v logu při každém pokusu). 503 = Stripe doručení zopakuje.
+  if (!secretKey || !webhookSecret) {
+    console.error('[stripe-webhook] STRIPE_SECRET_KEY nebo STRIPE_WEBHOOK_SECRET není nastaven');
+    return NextResponse.json({ error: 'Stripe is not configured' }, { status: 503 });
+  }
+  const stripe = new Stripe(secretKey);
   const sig = request.headers.get('stripe-signature');
 
   if (!sig) {
@@ -25,7 +33,7 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   let event: Stripe.Event;
   try {
-    event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET!);
+    event = stripe.webhooks.constructEvent(body, sig, webhookSecret);
   } catch {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
   }
@@ -77,6 +85,25 @@ export async function POST(request: Request): Promise<NextResponse> {
       // and stable across webhook retries (payment_intent can be null), so a
       // redelivered event won't double-credit.
       referenceId: session.id,
+    });
+  }
+
+  // Vratka a spor: kredit se automaticky neodebírá (mohl být už utracen a zůstatek
+  // nesmí do minusu) – jen stopa v logu pro ruční dořešení.
+  if (event.type === 'charge.refunded') {
+    const charge = event.data.object as Stripe.Charge;
+    console.warn('[stripe-webhook] Platba byla vrácena – kredit zkontrolovat ručně', {
+      chargeId: charge.id,
+      paymentIntent: charge.payment_intent,
+      amountRefunded: charge.amount_refunded,
+    });
+  } else if (event.type === 'charge.dispute.created') {
+    const dispute = event.data.object as Stripe.Dispute;
+    console.warn('[stripe-webhook] Spor o platbu (chargeback) – kredit zkontrolovat ručně', {
+      disputeId: dispute.id,
+      chargeId: dispute.charge,
+      paymentIntent: dispute.payment_intent,
+      amount: dispute.amount,
     });
   }
 
