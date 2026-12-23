@@ -158,7 +158,7 @@ ověřenou IP). Nahrání stránky ze souboru, URL i CLI jde přes společný `i
 │   ├── worker/                 # zpracování ProcessingJob (handlers/, lib/)
 │   └── cli/                    # `ais` – login, upload, list, pull, push, diff, prompt, submit, …
 ├── packages/
-│   ├── db/                     # Prisma schéma + migrace, billing, versioning, client
+│   ├── db/                     # Prisma schéma + migrace, billing, versioning, ocr-result, client
 │   ├── ocr/                    # volání Claude (process.ts), parsování (parse.ts), příprava obrázků, limity sharp (image-limits.ts)
 │   └── shared/                 # typy, prompty, modely (models.ts), jazyky, rozhraní storage/email,
 │                               # LocalStorageProvider (local-storage.ts), detekce formátu obrázku (image-format.ts)
@@ -238,13 +238,20 @@ Cílový stav (nový kód ho dodržuje; známé výjimky níže jsou dluh, ne vz
 - API routes a worker handlery volají Prismu napřímo; sdílená logika patří do `packages/*`,
   ne do kopie ve webu i workeru.
 
-Známé výjimky (zatím neodstraněné):
-
-- **Aplikace OCR výsledku na dokument s verzemi dvakrát:** reparse
-  (`apps/web/app/api/documents/[id]/reparse/route.ts`) a regenerate ve workeru
-  (`apps/worker/src/lib/processing-helpers.ts`).
+Známé výjimky: žádné (poslední odstraněna 2026-12).
 
 Sdílený kód, který se nesmí znovu kopírovat (dřív výjimky):
+
+- **Zápis výsledku OCR do existujícího dokumentu** – `applyOcrResultToDocument`
+  (`packages/db/src/ocr-result.ts`, `@ai-sedlacek/db/ocr-result`; klient Prismy dostává parametrem):
+  v jedné transakci uloží předchozí `transcription`, `context`, `translation:<jazyk>` a vlastní kontext
+  překladu `context:<jazyk>` jako verze `ai_regenerate`, přepíše dokument, překlad a glosář a při kolizi
+  čísla verze transakci zopakuje. Volá ho regenerace ve workeru (`regenerateDocumentResult` – s `processing`,
+  tj. s metadaty a cenou nového zpracování) i reparse (bez `processing` – metadata ani účtování se nemění).
+  Jazyk překladu a ověření vlastníka zůstávají u volajícího. Zděděné rozdíly obou volajících jsou parametry
+  (`versionModel`, `versionEmptyContext`, `maxAttempts`) – sjednocení je vědomá změna chování, ne refaktor.
+  Výsledný stav hlídají `reparse-state.test.ts` (web), `regenerate-document-result.test.ts` (worker)
+  a `ocr-result*.test.ts` (db, integrační proti PostgreSQL).
 
 - **Klient Claude a textová volání** – `packages/ocr/src/claude.ts` (`@ai-sedlacek/ocr/claude`, bez sharp,
   Prismy a billingu): jediné místo, které vytváří klienta SDK (`createClaudeClient`, ve workeru
