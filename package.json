@@ -1,6 +1,7 @@
 {
   "name": "ai-sedlacek",
   "private": true,
+  "license": "MIT",
   "workspaces": [
     "apps/*",
     "packages/*"
