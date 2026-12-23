@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
 import type {
   BetaFallbackBlock,
   BetaFallbackMessageIterationUsage,
@@ -17,6 +16,12 @@ import {
   estimateInputTokens,
   reservationCredits,
 } from '@ai-sedlacek/shared';
+import {
+  createClaudeClient,
+  estimatePartialOutputTokens,
+  messageText,
+  watchStream,
+} from './claude';
 import { parseOcrJson, parseOcrJsonBatchChecked } from './parse';
 import { prepareImage } from './prepare-image';
 import type { ImageMediaType, ProcessingMode, StructuredOcrResult } from './types';
@@ -183,10 +188,12 @@ export function partialUsage(snapshot: BetaMessage, maxTokens: number): OcrParti
   return {
     model: respondingModel(snapshot),
     inputTokens: snapshot.usage.input_tokens,
-    outputTokens: Math.min(
+    outputTokens: estimatePartialOutputTokens({
+      reportedOutputTokens: snapshot.usage.output_tokens,
+      generatedChars,
+      charsPerToken: CHARS_PER_TOKEN,
       maxTokens,
-      Math.max(snapshot.usage.output_tokens, Math.ceil(generatedChars / CHARS_PER_TOKEN)),
-    ),
+    }),
   };
 }
 
@@ -262,11 +269,6 @@ export function respondingModel(message: BetaMessage): string {
   return last?.type === 'fallback_message' && last.model ? last.model : message.model;
 }
 
-/** Text odpovědi – jen textové bloky (odpověď Opus 5.5 začíná bloky `thinking`). */
-function responseText(message: BetaMessage): string {
-  return message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
-}
-
 /**
  * Streamovaný OCR požadavek na `OCR_MODEL`. Opus 5.5 má thinking vždy zapnutý
  * (řídí se `effort`) a odmítá `temperature`. Při odmítnutí bezpečnostním
@@ -281,7 +283,7 @@ async function streamOcrRequest(params: {
   maxTokens: number;
   onText: (text: string) => void;
 }): Promise<{ message: BetaMessage; text: string; declinedAttempts: OcrAttemptUsage[] }> {
-  const client = new Anthropic();
+  const client = createClaudeClient();
   let streamed = '';
   const stream = client.beta.messages.stream({
     model: OCR_MODEL,
@@ -296,46 +298,30 @@ async function streamOcrRequest(params: {
     streamed += text;
     params.onText(text);
   });
-  // Poslední snapshot zprávy se drží i mimo stream: když spojení skončí řádně,
-  // ale bez `message_stop`, SDK snapshot při ukončení requestu vynuluje
-  // (`currentMessage` je pak undefined) a `finalMessage()` odmítne – spotřeba
-  // přitom vznikla. SDK snapshot průběžně mutuje, odkaz tak nese poslední stav.
-  let lastSnapshot: BetaMessage | undefined;
-  // Idle timeout: stream, který déle než OCR_STREAM_IDLE_TIMEOUT_MS nepošle žádný
-  // event, se ukončí. `abort()` odmítne `finalMessage()` – zpracuje se níže jako
-  // přerušení (spotřeba ze snapshotu se vyúčtuje, kompletní stránky se uloží).
-  let idleTimedOut = false;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  const armIdleTimer = (): void => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      idleTimedOut = true;
-      console.warn(
-        `[Claude] Stream bez události ${OCR_STREAM_IDLE_TIMEOUT_MS / 1000} s – ukončuji spojení`,
-      );
-      stream.abort();
-    }, OCR_STREAM_IDLE_TIMEOUT_MS);
-    idleTimer.unref?.();
-  };
-  stream.on('streamEvent', (_event, snapshot) => {
-    lastSnapshot = snapshot;
-    armIdleTimer();
+  // Hlídač drží poslední snapshot (když spojení skončí řádně, ale bez
+  // `message_stop`, SDK `currentMessage` vynuluje a `finalMessage()` odmítne –
+  // spotřeba přitom vznikla) a ukončí stream, který déle než
+  // OCR_STREAM_IDLE_TIMEOUT_MS nepošle žádný event. `abort()` odmítne
+  // `finalMessage()` – zpracuje se níže jako přerušení (spotřeba ze snapshotu
+  // se vyúčtuje, kompletní stránky se uloží).
+  const watch = watchStream<BetaMessage>(stream, {
+    idleTimeoutMs: OCR_STREAM_IDLE_TIMEOUT_MS,
+    logTag: '[Claude]',
   });
-  armIdleTimer();
   let message: BetaMessage;
   try {
     const final = await stream.finalMessage();
     // Účtování, log i `Document.model` berou model, který zprávu opravdu vytvořil.
     message = { ...final, model: respondingModel(final) };
   } catch (rawErr) {
-    const err = idleTimedOut
+    const err = watch.idleTimedOut
       ? new Error(`OCR stream idle timeout (${OCR_STREAM_IDLE_TIMEOUT_MS / 1000} s)`, {
           cause: rawErr,
         })
       : rawErr;
     // Chyba uprostřed generování: spotřebu ze snapshotu přibalit k chybě, ať ji
     // volající vyúčtuje. Bez snapshotu (chyba před message_start) nic nevzniklo.
-    const snapshot = stream.currentMessage ?? lastSnapshot;
+    const snapshot = stream.currentMessage ?? watch.lastSnapshot;
     if (!snapshot) throw err;
     const usage = partialUsage(snapshot, params.maxTokens);
     // Odmítnuté pokusy fallbacku nese snapshot až po message_delta (usage.iterations)
@@ -354,9 +340,9 @@ async function streamOcrRequest(params: {
         error: err instanceof Error ? err.message : String(err),
       }),
     );
-    throw new OcrStreamInterruptedError(err, usage, streamed || responseText(snapshot), declined);
+    throw new OcrStreamInterruptedError(err, usage, streamed || messageText(snapshot), declined);
   } finally {
-    clearTimeout(idleTimer);
+    watch.stop();
   }
   // Diagnostika fallbacku nesmí zahodit hotový (Anthropicu už zaplacený) výstup.
   let declined: OcrAttemptUsage[] = [];
@@ -379,7 +365,7 @@ async function streamOcrRequest(params: {
       declined,
     );
   }
-  return { message, text: streamed || responseText(message), declinedAttempts: declined };
+  return { message, text: streamed || messageText(message), declinedAttempts: declined };
 }
 
 export async function processWithClaude(
