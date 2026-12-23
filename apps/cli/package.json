@@ -31,6 +31,7 @@
     "ora": "^8"
   },
   "devDependencies": {
+    "@ai-sedlacek/shared": "*",
     "eslint": "^9",
     "prettier": "^3",
     "tsup": "^8",

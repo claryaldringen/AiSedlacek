@@ -163,6 +163,8 @@ describe('POST /api/auth/[...nextauth] – body size limit', () => {
   // stav (#state), takže `new NextRequest(request, …)` v produkci shodil každé
   // přihlášení (Google, heslo) i odhlášení na 500.
   it('works with the Proxy-wrapped request that Next passes to route handlers', async () => {
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'g-id');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'g-secret');
     mockNextAuthPost.mockResolvedValue(new Response(null, { status: 302 }));
     const form = 'csrfToken=abc&callbackUrl=%2Fcs%2Fworkspace';
     const raw = new NextRequest('http://localhost/api/auth/signin/google', {
@@ -186,6 +188,18 @@ describe('POST /api/auth/[...nextauth] – body size limit', () => {
     expect(forwarded.headers.get('content-type')).toBe('application/x-www-form-urlencoded');
     expect(forwarded.cookies.get('authjs.csrf-token')?.value).toBe('abc');
     expect(await forwarded.text()).toBe(form);
+    vi.unstubAllEnvs();
+  });
+
+  it('vypnutý OAuth poskytovatel dostane 404 a do Auth.js se nedostane', async () => {
+    vi.stubEnv('GITHUB_CLIENT_ID', '');
+    vi.stubEnv('GITHUB_CLIENT_SECRET', '');
+    const res = await nextAuthPost(
+      new NextRequest('http://localhost/api/auth/signin/github', { method: 'POST', body: 'x=1' }),
+    );
+    vi.unstubAllEnvs();
+    expect(res.status).toBe(404);
+    expect(mockNextAuthPost).not.toHaveBeenCalled();
   });
 });
 

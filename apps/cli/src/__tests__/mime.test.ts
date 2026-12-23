@@ -31,6 +31,8 @@ describe('detectImageMimeType', () => {
       detectImageMimeType(Uint8Array.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65])),
     ).toBeNull();
     expect(detectImageMimeType(Uint8Array.from([0xff, 0xd8]))).toBeNull();
+    // GIF je obrázek, ale upload stránky ho nepřijímá
+    expect(detectImageMimeType(new TextEncoder().encode('GIF89a..'))).toBeNull();
     // RIFF bez WEBP (např. WAV) není obrázek
     expect(
       detectImageMimeType(Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56])),

@@ -6,7 +6,8 @@ export {
   parseOcrJsonBatchChecked,
 } from './parse';
 export type { OcrBatchParseResult } from './parse';
-export { prepareImage, MAX_INPUT_PIXELS } from './prepare-image';
+export { prepareImage } from './prepare-image';
+export { MAX_INPUT_PIXELS, untrustedSharpOptions, sharpForUntrustedInput } from './image-limits';
 export {
   SYSTEM_PROMPT,
   BATCH_MAX_OUTPUT_TOKENS,

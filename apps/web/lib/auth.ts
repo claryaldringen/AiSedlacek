@@ -4,9 +4,11 @@ import { PrismaAdapter } from '@auth/prisma-adapter';
 import Google from 'next-auth/providers/google';
 import GitHub from 'next-auth/providers/github';
 import Credentials from 'next-auth/providers/credentials';
+import type { Provider } from 'next-auth/providers';
 import bcrypt from 'bcryptjs';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/infrastructure/db';
+import { oauthCredentials } from '@/lib/oauth-providers';
 import {
   rateLimit,
   releaseRateLimit,
@@ -179,6 +181,25 @@ export async function authorizeCredentials(
   return { id: user.id, name: user.name, email: user.email, image: user.image };
 }
 
+/**
+ * OAuth poskytovatelé, kteří mají v prostředí oba klíče. Poskytovatel bez klíčů
+ * se neregistruje – jinak ho Auth.js přijme a každý pokus o přihlášení skončí
+ * v logu chybou `"client.client_id" must be a string`. Přihlašovací stránka
+ * se řídí stejným seznamem (`enabledOAuthProviders`).
+ */
+function oauthProviders(): Provider[] {
+  const providers: Provider[] = [];
+  const google = oauthCredentials('google');
+  if (google) {
+    providers.push(Google({ ...google, allowDangerousEmailAccountLinking: true }));
+  }
+  const github = oauthCredentials('github');
+  if (github) {
+    providers.push(GitHub({ ...github }));
+  }
+  return providers;
+}
+
 /** Jak často se u session ověřuje, že nebyla zneplatněna změnou hesla. */
 const SESSION_RECHECK_MS = 60 * 1000;
 
@@ -189,15 +210,7 @@ const nextAuth = NextAuth({
     signIn: '/login',
   },
   providers: [
-    Google({
-      clientId: process.env['GOOGLE_CLIENT_ID'],
-      clientSecret: process.env['GOOGLE_CLIENT_SECRET'],
-      allowDangerousEmailAccountLinking: true,
-    }),
-    GitHub({
-      clientId: process.env['GITHUB_CLIENT_ID'],
-      clientSecret: process.env['GITHUB_CLIENT_SECRET'],
-    }),
+    ...oauthProviders(),
     Credentials({
       name: 'Email',
       credentials: {

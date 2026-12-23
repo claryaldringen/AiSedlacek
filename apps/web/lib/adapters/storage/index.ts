@@ -1,5 +1,5 @@
 import type { IStorageProvider } from '@ai-sedlacek/shared';
-import { LocalStorageProvider } from './local-storage';
+import { LocalStorageProvider } from '@ai-sedlacek/shared/local-storage';
 
 let cached: IStorageProvider | null = null;
 

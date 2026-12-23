@@ -7,6 +7,14 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./local-storage": {
+      "types": "./src/local-storage.ts",
+      "default": "./src/local-storage.ts"
+    },
+    "./image-format": {
+      "types": "./src/image-format.ts",
+      "default": "./src/image-format.ts"
     }
   },
   "scripts": {
@@ -21,6 +29,7 @@
     "typescript-eslint": "^8",
     "prettier": "^3",
     "typescript": "^5",
-    "vitest": "^5"
+    "vitest": "^5",
+    "@types/node": "^22"
   }
 }

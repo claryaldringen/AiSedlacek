@@ -21,6 +21,7 @@ Jazyky překladu: `cs`, `en`, `de`, `fr`, `la` (`TRANSLATION_LANGUAGES` v `packa
 - **Monorepo:** Turborepo – `apps/web`, `apps/worker`, `apps/cli`, `packages/db`, `packages/ocr`, `packages/shared`
 - **Web:** Next.js 15 (App Router, standalone), React 19, Tailwind CSS v4, next-intl (`en` výchozí, `cs`)
 - **Auth:** NextAuth v5 (JWT session) – Google, GitHub, e-mail + heslo s ověřením e-mailu; API tokeny pro CLI (Bearer).
+  OAuth poskytovatel se registruje a nabízí na přihlašovací stránce, jen když má oba klíče (`apps/web/lib/oauth-providers.ts`).
   Ověření e-mailu se dokončuje až přihlášením heslem (odkaz z e-mailu vede na `/login?verifyToken=…`, samotné otevření nic nemění);
   reset hesla a propojení OAuth s neověřeným účtem ruší staré session (`User.passwordChangedAt`) i API tokeny
 - **Worker:** Node + `tsx`, polling DB fronty `ProcessingJob` á 3 s, max. 5 souběžných jobů; na SIGTERM nechá doběhnout
@@ -148,7 +149,7 @@ ověřenou IP). Nahrání stránky ze souboru, URL i CLI jde přes společný `i
 │   │   ├── hooks/              # useProcessingJob, useJobPolling, useDesktopSelection, …
 │   │   ├── lib/auth.ts         # NextAuth konfigurace
 │   │   ├── lib/pricing.ts      # zobrazení ceny v UI (výpočet ze shared/pricing.ts)
-│   │   ├── lib/adapters/       # storage (local-storage), email (resend, console)
+│   │   ├── lib/adapters/       # storage (getStorage nad sdíleným LocalStorageProvider), email (resend, console)
 │   │   ├── lib/infrastructure/ # authz, billing, safe-fetch, image-validation, rate-limit, versioning, …
 │   │   ├── i18n/, messages/    # next-intl (en, cs)
 │   │   └── middleware.ts       # locale + přesměrování nepřihlášených (API je mimo middleware)
@@ -156,8 +157,9 @@ ověřenou IP). Nahrání stránky ze souboru, URL i CLI jde přes společný `i
 │   └── cli/                    # `ais` – login, upload, list, pull, push, diff, prompt, submit, …
 ├── packages/
 │   ├── db/                     # Prisma schéma + migrace, billing, versioning, client
-│   ├── ocr/                    # volání Claude (process.ts), parsování (parse.ts), příprava obrázků
-│   └── shared/                 # typy, prompty, modely (models.ts), jazyky, rozhraní storage/email
+│   ├── ocr/                    # volání Claude (process.ts), parsování (parse.ts), příprava obrázků, limity sharp (image-limits.ts)
+│   └── shared/                 # typy, prompty, modely (models.ts), jazyky, rozhraní storage/email,
+│                               # LocalStorageProvider (local-storage.ts), detekce formátu obrázku (image-format.ts)
 ├── ops/backup/                 # skript a systemd timer pro zálohy DB a uploadů
 ├── docs/                       # deployment, caddy-uploads, prompty, OCR enginy, plány
 ├── deploy.sh                   # deploy na VPS (build → pg_dump → migrate deploy → pm2 restart)
@@ -240,17 +242,23 @@ Známé výjimky (zatím neodstraněné):
   `apps/web/app/api/collections/[id]/fetch-context/route.ts`,
   `apps/web/app/api/collections/[id]/extract-metadata/route.ts` a `apps/worker/src/lib/llm.ts`
   (klient v `apps/worker/src/lib/anthropic.ts`).
-- **Kopie `LocalStorageProvider`:** `apps/web/lib/adapters/storage/local-storage.ts`
-  a `apps/worker/src/lib/local-storage.ts`.
-- **`MAX_INPUT_PIXELS` a sharp limity dvakrát:** `apps/web/lib/infrastructure/image-validation.ts`
-  a `packages/ocr/src/prepare-image.ts`.
 - **Prompty mimo `packages/shared/src/prompts.ts`:** systémový prompt OCR je v `packages/ocr/src/process.ts`,
   prompty chatu, kontextů a metadat u svých rout a handlerů.
-- **Detekce formátu obrázku dvakrát:** `apps/cli/src/lib/mime.ts`
-  a `apps/web/lib/infrastructure/image-validation.ts` (CLI se publikuje samostatně).
 - **Aplikace OCR výsledku na dokument s verzemi dvakrát:** reparse
   (`apps/web/app/api/documents/[id]/reparse/route.ts`) a regenerate ve workeru
   (`apps/worker/src/lib/processing-helpers.ts`).
+
+Sdílený kód, který se nesmí znovu kopírovat (dřív výjimky):
+
+- **`LocalStorageProvider`** – `packages/shared/src/local-storage.ts`, import jen přes
+  `@ai-sedlacek/shared/local-storage` ze serverového kódu (používá `fs`; do `index.ts` balíčku
+  nepatří, ten berou i klientské komponenty).
+- **`MAX_INPUT_PIXELS` a volby sharp pro nedůvěryhodný vstup** – `packages/ocr/src/image-limits.ts`
+  (`@ai-sedlacek/ocr/image-limits`); každé volání sharp nad daty uživatele přes `sharpForUntrustedInput`.
+- **Detekce formátu obrázku z magic bytes** – `packages/shared/src/image-format.ts`
+  (`@ai-sedlacek/shared/image-format`), používá ji web i CLI. CLI se vydává samostatně: tsup soubor
+  přibalí do `dist/bin.js`, proto musí zůstat bez závislostí a `@ai-sedlacek/shared` smí být v
+  `apps/cli/package.json` jen v `devDependencies` (hlídá `apps/cli/src/__tests__/packaging.test.ts`).
 
 ---
 

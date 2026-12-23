@@ -66,7 +66,7 @@ vi.mock('@auth/prisma-adapter', () => ({
 }));
 
 const mockStorageDelete = vi.fn();
-vi.mock('@/lib/adapters/storage/local-storage', () => ({
+vi.mock('@ai-sedlacek/shared/local-storage', () => ({
   LocalStorageProvider: class {
     delete = (...args: unknown[]) => mockStorageDelete(...args);
   },

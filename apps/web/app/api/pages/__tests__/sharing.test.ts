@@ -45,7 +45,7 @@ vi.mock('@/lib/auth', () => ({
   requireUserId: vi.fn().mockResolvedValue('test-user-id'),
 }));
 
-vi.mock('@/lib/adapters/storage/local-storage', () => ({
+vi.mock('@ai-sedlacek/shared/local-storage', () => ({
   LocalStorageProvider: class {
     delete = vi.fn().mockResolvedValue(undefined);
   },

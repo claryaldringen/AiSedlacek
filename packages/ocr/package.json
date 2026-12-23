@@ -7,6 +7,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./image-limits": {
+      "types": "./src/image-limits.ts",
+      "default": "./src/image-limits.ts"
     }
   },
   "scripts": {
