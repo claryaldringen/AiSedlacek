@@ -10,14 +10,17 @@ import { notifyCreditsChanged } from '@/lib/credits-events';
 import {
   INCOMPLETE_CHAT_USAGE,
   chatUsageFromEvent,
+  isChatRefusal,
+  isChatTruncated,
+  markLastAnswerTruncated,
+  messagesAfterChatError,
+  toChatRequestMessages,
+  type ChatPanelMessage,
   type ChatStreamEvent,
   type ChatTokenUsage,
 } from '@/lib/chat-usage';
 
-interface ChatMessage {
-  role: 'user' | 'assistant';
-  content: string;
-}
+type ChatMessage = ChatPanelMessage;
 
 interface ProposedUpdate {
   field: 'transcription' | 'translation' | 'context';
@@ -230,6 +233,8 @@ export function DocumentChat({
     // neznáme a cena chatu se označí jako neúplná.
     let streamStarted = false;
     let finalEventSeen = false;
+    // Model odpověď odmítl – rozepsaný text se zahodí (žádný návrh úpravy z něj).
+    let refused = false;
 
     try {
       // apiFetch posílá x-locale – hláška 402 (nedostatek kreditu) i chyby přijdou
@@ -237,7 +242,10 @@ export function DocumentChat({
       const res = await apiFetch(`/api/documents/${documentId}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: allMessages, translationLanguage }),
+        body: JSON.stringify({
+          messages: toChatRequestMessages(allMessages),
+          translationLanguage,
+        }),
         signal: abortController.signal,
       });
 
@@ -280,17 +288,20 @@ export function DocumentChat({
               return updated;
             });
           } else if (data.type === 'error') {
+            refused = isChatRefusal(data);
             throw new Error(data.error ?? t('unknownError'));
+          } else if (isChatTruncated(data)) {
+            // Odeslaný text zůstává, jen se u něj ukáže poznámka o zkrácení
+            setMessages((prev) => markLastAnswerTruncated(prev));
           }
         }
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
       const errorMessage = err instanceof Error ? err.message : t('unknownError');
-      setMessages((prev) => [
-        ...prev.filter((m) => m.content !== ''),
-        { role: 'assistant', content: t('errorMessage', { message: errorMessage }) },
-      ]);
+      setMessages((prev) =>
+        messagesAfterChatError(prev, t('errorMessage', { message: errorMessage }), refused),
+      );
     } finally {
       // Server spotřebu přerušené odpovědi naúčtoval, ale její výši neznáme
       if (streamStarted && !finalEventSeen) reportUsage(INCOMPLETE_CHAT_USAGE);
@@ -571,6 +582,11 @@ const MessageBubble = memo(function MessageBubble({
           <div className="rounded-lg bg-stone-100 px-4 py-2.5">
             <span className="inline-block h-4 w-1 animate-pulse bg-stone-400" />
           </div>
+        )}
+        {message.truncated && (
+          <p className="px-1 text-xs text-amber-700" role="status">
+            {t('truncated')}
+          </p>
         )}
       </div>
     </div>

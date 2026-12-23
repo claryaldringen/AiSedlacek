@@ -10,6 +10,7 @@ import { NextRequest } from 'next/server';
 interface Snapshot {
   model: string;
   usage: { input_tokens: number; output_tokens: number };
+  stop_reason?: string;
 }
 
 class FakeMessageStream {
@@ -231,6 +232,90 @@ describe('POST /api/documents/[id]/chat – streaming', () => {
       expect.stringMatching(/^chat:doc-1:/),
       'claude-sonnet-4-6',
     );
+  });
+
+  it('refusal: spotřebu vyúčtuje jako obvykle a klient dostane lokalizovanou chybu s vyúčtováním', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockDeduct.mockResolvedValue(900);
+    const res = await chat(post(), ctx);
+    const reader = res.body!.getReader();
+
+    fake.emitText('<update field="context">\nrozepsaný návrh\n</update>');
+    fake.finish({
+      model: 'claude-sonnet-5-6',
+      usage: { input_tokens: 1200, output_tokens: 30 },
+      stop_reason: 'refusal',
+    });
+    const events = await readEvents(reader);
+
+    expect(events.at(-1)).toEqual({
+      type: 'error',
+      error:
+        'Model na tuto zprávu odmítl odpovědět – zkuste dotaz formulovat jinak. Spotřeba odpovědi byla vyúčtována.',
+      reason: 'refusal',
+      usage: { inputTokens: 1200, outputTokens: 30, model: 'claude-sonnet-5-6' },
+      chargedCredits: 900,
+    });
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    // Účtování beze změny: jednou, plná spotřeba, model z odpovědi, běžný popis
+    expect(mockDeduct).toHaveBeenCalledTimes(1);
+    expect(mockDeduct).toHaveBeenCalledWith(
+      'user-1',
+      1200,
+      30,
+      'Chat s dokumentem doc-1',
+      expect.stringMatching(/^chat:doc-1:/),
+      'claude-sonnet-5-6',
+    );
+    expect(mockRelease).not.toHaveBeenCalled();
+    // Log bez obsahu dokumentu a odpovědi
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('rozepsaný návrh');
+    warn.mockRestore();
+  });
+
+  it('max_tokens: text zůstává, done nese truncated a spotřeba se vyúčtuje', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockDeduct.mockResolvedValue(7000);
+    const res = await chat(post(), ctx);
+    const reader = res.body!.getReader();
+
+    fake.emitText('Dlouhá odpověď, která se neveš');
+    fake.finish({
+      model: 'claude-sonnet-5-6',
+      usage: { input_tokens: 1200, output_tokens: 8000 },
+      stop_reason: 'max_tokens',
+    });
+    const events = await readEvents(reader);
+
+    expect(events).toEqual([
+      { type: 'text', text: 'Dlouhá odpověď, která se neveš' },
+      {
+        type: 'done',
+        usage: { inputTokens: 1200, outputTokens: 8000, model: 'claude-sonnet-5-6' },
+        chargedCredits: 7000,
+        truncated: true,
+      },
+    ]);
+    expect(mockDeduct).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('end_turn: done bez pole truncated (tvar události se nemění)', async () => {
+    const res = await chat(post(), ctx);
+    fake.finish({
+      model: 'claude-sonnet-5-6',
+      usage: { input_tokens: 10, output_tokens: 5 },
+      stop_reason: 'end_turn',
+    });
+    const events = await readEvents(res.body!.getReader());
+
+    expect(events).toEqual([
+      {
+        type: 'done',
+        usage: { inputTokens: 10, outputTokens: 5, model: 'claude-sonnet-5-6' },
+        chargedCredits: 0,
+      },
+    ]);
   });
 
   it('aborts the model stream and charges partial usage when the client disconnects', async () => {
