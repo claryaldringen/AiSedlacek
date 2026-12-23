@@ -179,6 +179,53 @@ describe('kontext svazku – běžící job s jinými parametry', () => {
     expect(await res.json()).toMatchObject({ code: 'job_running', jobId: 'job-running' });
   });
 
+  it.each([
+    ['běžící job v en, požadavek v cs', { language: 'en' }, 'cs'],
+    ['běžící job v cs, požadavek v en', { language: 'cs' }, 'en'],
+    ['starý job bez jazyka (= cs), požadavek v en', {}, 'en'],
+  ])(
+    'generování ze stejných stránek v jiném jazyce (%s): 409 bez jobId',
+    async (_n, extra, locale) => {
+      running({ collectionId: 'col-1', pageIds: ['p1'], userId: 'user-1', ...extra });
+
+      const res = await generateContext(
+        new NextRequest('http://localhost/api/collections/col-1/generate-context', {
+          method: 'POST',
+          body: JSON.stringify({ pageIds: ['p1'] }),
+          headers: { 'Content-Type': 'application/json', 'x-locale': locale },
+        }),
+        ctx,
+      );
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'job_running_other' });
+      expect(mockJobCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['starý job bez jazyka (= cs), požadavek v cs', {}, 'cs'],
+    ['jazyk mimo seznam v datech jobu (= cs), požadavek v cs', { language: 'pl' }, 'cs'],
+    ['běžící job v en, požadavek v en', { language: 'en' }, 'en'],
+  ])(
+    'generování ze stejných stránek ve stejném jazyce (%s): sleduje běžící job',
+    async (_n, extra, locale) => {
+      running({ collectionId: 'col-1', pageIds: ['p1'], userId: 'user-1', ...extra });
+
+      const res = await generateContext(
+        new NextRequest('http://localhost/api/collections/col-1/generate-context', {
+          method: 'POST',
+          body: JSON.stringify({ pageIds: ['p1'] }),
+          headers: { 'Content-Type': 'application/json', 'x-locale': locale },
+        }),
+        ctx,
+      );
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'job_running', jobId: 'job-running' });
+    },
+  );
+
   it('překlad kontextu do jiného jazyka: 409 bez jobId', async () => {
     running({ collectionId: 'col-1', targetLanguage: 'de', userId: 'user-1' });
 

@@ -43,10 +43,12 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
   // Stejná akce nad svazkem už běží → 409 s jejím jobId (před kontrolou kreditu,
   // jinak by běžící job svou rezervací vyvolal zavádějící credit_busy); běží-li
   // generování z jiných stránek, 409 bez jobId s hláškou „počkejte“
+  const language = contextLanguageFromRequest(request);
   const running = await runningJobConflict(t, userId, {
     type: 'generate-context',
     collectionId: id,
     pageIds,
+    language,
   });
   if (running) return running;
 
@@ -71,7 +73,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         pageIds,
         userId,
         // Kontext se vygeneruje v jazyce rozhraní uživatele (a uloží se s ním)
-        language: contextLanguageFromRequest(request),
+        language,
       }),
       totalPages: 2, // context generation + metadata extraction
       completedPages: 0,
