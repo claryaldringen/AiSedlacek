@@ -6,6 +6,28 @@ SCHEMA="packages/db/prisma/schema.prisma"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/aisedlacek}"
 cd "$APP_DIR"
 
+# Zámek proti souběžnému běhu: dva deploye naráz by si přepisovaly node_modules
+# a .next a mohly by pustit migrace proti rozestavěnému kódu. Zámek drží otevřený
+# deskriptor 9 – uvolní se sám při skončení skriptu (i po pádu). Re-exec nové verze
+# skriptu (níže) deskriptor dědí, proto zámek znovu nezískává (DEPLOY_LOCK_HELD).
+# Dlouho běžící potomci (PM2 démon) ho dědit nesmí – viz no_lock.
+LOCK_FILE="${DEPLOY_LOCK_FILE:-/var/lock/aisedlacek-deploy.lock}"
+if [ -n "${DEPLOY_LOCK_HELD:-}" ] && { : >&9; } 2>/dev/null; then
+  : # zámek drží deskriptor zděděný od předchozí verze skriptu
+elif command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    echo "CHYBA: jiný deploy právě běží (zámek $LOCK_FILE) – počkej, až skončí." >&2
+    exit 1
+  fi
+else
+  echo "VAROVÁNÍ: příkaz flock chybí – deploy běží bez zámku proti souběžnému spuštění." >&2
+  exec 9>/dev/null
+fi
+# Spustí příkaz bez deskriptoru zámku: proces, který deploy přežije (PM2 démon
+# spuštěný z `pm2 restart`, démon turba), by jinak zámek držel i po skončení deploye.
+no_lock() { "$@" 9>&-; }
+
 # Rollback: DEPLOY_REF=<commit> ./deploy.sh nasadí konkrétní commit (detached).
 # Bez DEPLOY_REF se nasazuje aktuální main.
 DEPLOY_REF="${DEPLOY_REF:-}"
@@ -35,7 +57,7 @@ if [ -z "${DEPLOY_REEXEC:-}" ]; then
   if [ "$(sha256sum deploy.sh)" != "$self_before" ]; then
     if grep -q 'DEPLOY_REEXEC' deploy.sh; then
       echo "=== deploy.sh changed – continuing with the new version ==="
-      exec env DEPLOY_REEXEC=1 DEPLOY_REF="$DEPLOY_REF" PREV_HEAD="$PREV_HEAD" \
+      exec env DEPLOY_REEXEC=1 DEPLOY_LOCK_HELD=1 DEPLOY_REF="$DEPLOY_REF" PREV_HEAD="$PREV_HEAD" \
         bash "$APP_DIR/deploy.sh" "$@"
     fi
     echo "=== target deploy.sh is older – continuing with the current one ==="
@@ -46,7 +68,16 @@ if [ -z "${DEPLOY_REEXEC:-}" ]; then
 fi
 PREV_HEAD="${PREV_HEAD:-$(git rev-parse HEAD)}"
 
-DATABASE_URL="$(grep -E '^DATABASE_URL=' .env | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//')"
+# `|| true`: chybějící řádek nesmí skript (set -e + pipefail) ukončit beze slova.
+if [ ! -r .env ]; then
+  echo "CHYBA: soubor $APP_DIR/.env chybí nebo ho nelze číst (docs/deployment.md – Proměnné prostředí)." >&2
+  exit 1
+fi
+DATABASE_URL="$(grep -E '^DATABASE_URL=' .env | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true)"
+if [ -z "$DATABASE_URL" ]; then
+  echo "CHYBA: v $APP_DIR/.env chybí DATABASE_URL – bez něj nelze zkontrolovat migrace ani zálohovat DB." >&2
+  exit 1
+fi
 DB_SCHEMA="$(sed -n 's/.*[?&]schema=\([^&]*\).*/\1/p' <<<"$DATABASE_URL")"
 DB_SCHEMA="${DB_SCHEMA:-public}"
 
@@ -217,10 +248,10 @@ ls -1t "$BACKUP_DIR"/pre-deploy-*.dump 2>/dev/null | tail -n +11 | xargs -r rm -
 
 echo "=== Installing dependencies ==="
 # npm ci zajišťuje reprodukovatelné buildy z package-lock.json (supply-chain bezpečnost)
-npm ci
+no_lock npm ci
 
 echo "=== Generating Prisma client ==="
-npx prisma generate --schema="$SCHEMA"
+no_lock npx prisma generate --schema="$SCHEMA"
 
 # Build před migrací: když build selže, databáze zůstane netknutá. Běžící
 # aplikace ale může být rozbitá (npm ci už přepsal node_modules a build
@@ -228,23 +259,44 @@ npx prisma generate --schema="$SCHEMA"
 # Pokud už proběhla migrace, starý kód poběží proti novému schématu – pak je
 # skutečný rollback obnova pre-deploy dumpu (pg_restore).
 echo "=== Building web app ==="
-npx turbo build --filter=@ai-sedlacek/web
+no_lock npx turbo build --filter=@ai-sedlacek/web
 
 echo "=== Copying static assets to standalone ==="
-cp -r apps/web/.next/static apps/web/.next/standalone/apps/web/.next/static
-cp -r apps/web/public apps/web/.next/standalone/apps/web/public 2>/dev/null || true
-cp -r apps/web/.next/standalone/node_modules apps/web/.next/standalone/apps/web/node_modules 2>/dev/null || true
+# `next build` adresář standalone pokaždé vytváří znovu, cíle proto neexistují.
+# Chyby kopírování se neskrývají: web bez statických souborů by po restartu běžel
+# rozbitý (bez JS/CSS) – raději skončit ještě před migrací a restartem.
+STANDALONE_WEB="apps/web/.next/standalone/apps/web"
+cp -R apps/web/.next/static "$STANDALONE_WEB/.next/static"
+if [ -d apps/web/public ] && [ ! -e "$STANDALONE_WEB/public" ]; then
+  cp -R apps/web/public "$STANDALONE_WEB/public"
+fi
+# Kopie node_modules vedle server.js (od 2026-04, „cesty pro standalone monorepo
+# build“). Node závislosti najde i o dvě úrovně výš ve standalone/node_modules,
+# takže je kopie nejspíš zbytečná (~90 MB) – ponechána, dokud se start webu bez ní
+# neověří na serveru. Když Next do cíle sám vytrasoval nehoistované balíčky,
+# nekopíruje se (dřív by `cp -r` vytvořil jen zanořené node_modules/node_modules).
+if [ ! -e "$STANDALONE_WEB/node_modules" ]; then
+  cp -R apps/web/.next/standalone/node_modules "$STANDALONE_WEB/node_modules"
+fi
 
 echo "=== Running database migrations ==="
 # Migrace leží vedle schématu v packages/db/prisma/migrations. (Do 2026-10 byly
 # v apps/web/prisma/migrations a tento příkaz žádné nenašel – neaplikoval nic.)
-npx prisma migrate deploy --schema="$SCHEMA"
+no_lock npx prisma migrate deploy --schema="$SCHEMA"
 
 echo "=== Restarting PM2 processes ==="
+# Jen informativně: restart zasáhne rozpracované joby workeru (jak se s nimi worker
+# při ukončení vypořádá, popisuje docs/deployment.md – Ukončení workeru při deployi).
+# Selhání dotazu deploy nezastaví.
+running_jobs="$(psql_q "SELECT count(*) FROM \"$DB_SCHEMA\".\"ProcessingJob\" WHERE status = 'running'" 2>/dev/null || true)"
+if [[ "$running_jobs" =~ ^[0-9]+$ ]] && [ "$running_jobs" -gt 0 ]; then
+  echo "VAROVÁNÍ: v DB běží $running_jobs job(ů) (ProcessingJob.status = 'running') – restart workeru je zasáhne." >&2
+  echo "  Po deployi zkontroluj: pm2 logs ai-sedlacek-worker --lines 50" >&2
+fi
 # --update-env: bez něj PM2 při restartu ponechá staré proměnné z env bloků
 # ecosystem.config.cjs (např. NODE_ENV workeru).
-pm2 restart ecosystem.config.cjs --update-env
+no_lock pm2 restart ecosystem.config.cjs --update-env
 git rev-parse HEAD >"$DEPLOYED_HEAD_FILE"
 
 echo "=== Done ==="
-pm2 status
+no_lock pm2 status

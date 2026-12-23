@@ -60,8 +60,13 @@ export const uploadCommand = new Command('upload')
         }
       } catch (e: unknown) {
         spinner.stop();
-        output.error((e as Error).message);
-        process.exit(1);
+        // Chyba dávky nesmí přeskočit zbylé dávky ani lokální soubory – exit kód
+        // se nastaví až na konci podle počtu chyb.
+        output.error(
+          `  URL ${start + 1}–${start + batch.length}: ${(e as Error).message} – dávka NEBYLA nahrána`,
+        );
+        spinner.start();
+        totalErrors += batch.length;
       }
     }
 

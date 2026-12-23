@@ -10,12 +10,13 @@ export const showCommand = new Command('show')
     const { api } = requireAuth();
 
     try {
-      const page = await api.get(`/api/pages/${pageId}`);
+      const page = await api.get(`/api/pages/${encodeURIComponent(pageId)}`);
 
       console.log(chalk.bold(`\n=== ${page.displayName ?? page.filename} ===`));
       console.log(`Status: ${output.statusBadge(page.status)}`);
       console.log(`ID: ${page.id}`);
-      if (page.collection) console.log(`Kolekce: ${page.collection.name}`);
+      // API vrací jen ID kolekce (název ne) – hodí se pro `ais list -c <id>`.
+      if (page.collectionId) console.log(`Kolekce: ${page.collectionId}`);
       // URL skenu — agent ho stáhne (<server><imageUrl>) a sám provede rozpoznání.
       if (page.imageUrl) console.log(`Obrázek: ${page.imageUrl}`);
       console.log();

@@ -11,7 +11,6 @@ const api = vi.hoisted(() => ({
   patchJson: vi.fn(),
   delete: vi.fn(),
   postFormData: vi.fn(),
-  getRaw: vi.fn(),
 }));
 const auth = vi.hoisted(() => ({ getToken: vi.fn(), deleteToken: vi.fn() }));
 
@@ -86,6 +85,23 @@ describe('ais upload', () => {
     expect(sizes).toEqual([50, 50, 20]);
     expect(api.postJson.mock.calls.flatMap((c) => (c[1] as { urls: string[] }).urls)).toEqual(urls);
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it('continues with remaining URL batches and local files when one batch fails', async () => {
+    const urls = Array.from({ length: 60 }, (_, i) => `https://example.org/${i}.png`);
+    const file = path.join(tmpDir, 'scan.png');
+    fs.writeFileSync(file, PNG);
+    api.postJson
+      .mockRejectedValueOnce(new Error('Server vrátil 502'))
+      .mockResolvedValueOnce({ pages: [{ id: 'p-url', filename: '50.png' }], errors: [] });
+    api.postFormData.mockResolvedValue({ pages: [{ id: 'p1', filename: 'scan.png' }], errors: [] });
+
+    await uploadCommand.parseAsync([...urls, file], { from: 'user' });
+
+    expect(api.postJson).toHaveBeenCalledTimes(2);
+    expect(api.postFormData).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(1);
+    expect(errors.join('\n')).toContain('Server vrátil 502');
   });
 
   it('does not send unsupported files and exits with an error', async () => {

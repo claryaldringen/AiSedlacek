@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import * as readline from 'node:readline/promises';
 import { requireAuth } from '../lib/require-auth.js';
 import * as output from '../lib/output.js';
 
@@ -22,7 +23,9 @@ export const collectionsCommand = new Command('collections')
         workspaceId = home.id;
       }
 
-      const data = await api.get(`/api/collections?workspaceId=${workspaceId}`);
+      const data = await api.get(
+        `/api/collections?workspaceId=${encodeURIComponent(workspaceId as string)}`,
+      );
       const collections = data.collections ?? data;
 
       if (collections.length === 0) {
@@ -70,14 +73,48 @@ collectionsCommand
   .command('delete')
   .description('Smazat kolekci')
   .argument('<id>', 'ID kolekce')
-  .action(async (id: string) => {
+  .option('-y, --yes', 'Smazat bez potvrzení (nutné v neinteraktivním režimu)')
+  .addHelpText(
+    'after',
+    `
+Smaže kolekci včetně jejího kontextu a veřejného odkazu. Stránky kolekce se
+nemažou – zůstanou mezi stránkami mimo kolekce (\`ais list\`).
+`,
+  )
+  .action(async (id: string, options: { yes?: boolean }) => {
     const { api } = requireAuth();
 
+    if (!options.yes) {
+      // Bez terminálu se není koho zeptat – skript/agent musí smazání potvrdit výslovně.
+      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        output.error(
+          'Smazání kolekce vyžaduje potvrzení – v neinteraktivním režimu přidejte --yes.',
+        );
+        process.exit(1);
+      }
+      if (!(await confirmDelete(id))) {
+        output.info('Zrušeno – kolekce nebyla smazána.');
+        return;
+      }
+    }
+
     try {
-      await api.delete(`/api/collections/${id}`);
+      await api.delete(`/api/collections/${encodeURIComponent(id)}`);
       output.success(`Kolekce ${id} smazána.`);
     } catch (e: unknown) {
       output.error((e as Error).message);
       process.exit(1);
     }
   });
+
+async function confirmDelete(id: string): Promise<boolean> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await rl.question(
+      `Opravdu smazat kolekci ${id}? Stránky zůstanou mimo kolekce. [a/N] `,
+    );
+    return /^(a|ano|y|yes)$/i.test(answer.trim());
+  } finally {
+    rl.close();
+  }
+}

@@ -8,3 +8,8 @@ EnvironmentFile=-/etc/default/aisedlacek-backup
 ExecStart=/usr/local/bin/aisedlacek-backup
 # Zaseknutý běh (síť, off-site cíl) nesmí blokovat další noci včetně lokálního dumpu.
 TimeoutStartSec=4h
+# Selhání (nenulový kód, timeout) jasně do journalu s prioritou err – jinak se o něm
+# bez heartbeat monitoru (BACKUP_HEARTBEAT_URL, docs/deployment.md – Zálohy) nikdo
+# nedozví. Kontrola: journalctl -u aisedlacek-backup.service -p err --since -7d
+# ($$ = doslovný dolar pro shell; <3> = priorita err.)
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != "success" ]; then echo "<3>ZALOHA AISEDLACEK SELHALA (vysledek: $$SERVICE_RESULT, kod: $$EXIT_STATUS) - podrobnosti: journalctl -u aisedlacek-backup.service"; fi'

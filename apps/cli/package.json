@@ -20,6 +20,9 @@
     "format": "prettier --write src/",
     "test": "vitest run"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "chalk": "^5",
     "cli-table3": "^0.6",

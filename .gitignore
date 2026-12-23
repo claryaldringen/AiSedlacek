@@ -7,11 +7,15 @@ dist/
 tmp/
 *.tsbuildinfo
 coverage/
-*.traineddata
-.vercel
 .superpowers/
-.wrangler/
 .env*.local
+
+# Nahrané skeny (UPLOAD_DIR) – uživatelská data, nikdy do gitu
+uploads/
+
+# OS a editor
+.DS_Store
+.idea/
 
 # CLI workspace
 .ais-workspace/

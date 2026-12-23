@@ -21,10 +21,16 @@ export function getToken(): string | null {
 export function saveToken(token: string): void {
   const dir = getConfigDir();
   // Adresář jen pro vlastníka (0o700), soubor s tokenem jen pro čtení/zápis vlastníkem (0o600).
+  // `mode` u mkdir/writeFile platí jen při vytvoření – existující adresář nebo soubor
+  // (např. ze starší verze CLI, po obnově ze zálohy) by si nechal širší práva, proto
+  // je po zápisu nastavujeme výslovně.
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(getAuthPath(), JSON.stringify({ token }, null, 2), {
+  const authPath = getAuthPath();
+  fs.writeFileSync(authPath, JSON.stringify({ token }, null, 2), {
     mode: 0o600,
   });
+  fs.chmodSync(authPath, 0o600);
+  fs.chmodSync(dir, 0o700);
 }
 
 export function deleteToken(): void {

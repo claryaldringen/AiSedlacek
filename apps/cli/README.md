@@ -1,6 +1,6 @@
 # ai-sedlacek-cli
 
-CLI klient pro [čtečku starých textů](https://aisedlacek.com) — webovou aplikaci pro OCR a překlad
+CLI klient pro [čtečku starých textů](https://aisedlacek.com) – webovou aplikaci pro OCR a překlad
 historických rukopisů (stará horní němčina, staročeština, latina).
 
 ## Instalace
@@ -20,25 +20,26 @@ npx ai-sedlacek-cli --help
 ```bash
 ais login                       # přihlášení přes prohlížeč
 ais upload obrazek.jpg          # nahrát stránku ke zpracování
-ais list                        # seznam stránek
+ais list                        # stránky mimo kolekce (kolekce: ais list -c <collectionId>)
 ais show <pageId>               # zobrazit transkripci, překlad, kontext, glosář
 ```
 
 ## Příkazy
 
-| Příkaz                    | Popis                                                                             |
-| ------------------------- | --------------------------------------------------------------------------------- |
-| `ais login`               | Přihlášení k serveru přes browser OAuth flow                                      |
-| `ais logout`              | Odhlášení a revokace API tokenu                                                   |
-| `ais whoami`              | Zobrazit přihlášeného uživatele                                                   |
-| `ais upload <sources...>` | Nahrát obrázky (URL nebo lokální cesty)                                           |
-| `ais list`                | Seznam stránek (volitelně filtrovaných podle kolekce)                             |
-| `ais show <pageId>`       | Detail stránky včetně transkripce a překladů                                      |
-| `ais pull [pageIds...]`   | Stáhnout dokumenty do lokálního workspace pro editaci                             |
-| `ais push [pageIds...]`   | Nahrát lokální změny zpět na server                                               |
-| `ais diff [pageIds...]`   | Zobrazit lokální změny oproti serveru                                             |
-| `ais collections`         | Správa kolekcí (list, create, delete)                                             |
-| `ais prompt [--mode]`     | Zobrazit system prompt používaný pro OCR (transcribe+translate, translate, batch) |
+| Příkaz                    | Popis                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ais login`               | Přihlášení přes prohlížeč; autorizační adresa se vždy vypíše i do terminálu                                      |
+| `ais logout`              | Odhlášení a revokace API tokenu                                                                                  |
+| `ais whoami`              | Zobrazit přihlášeného uživatele                                                                                  |
+| `ais upload <sources...>` | Nahrát obrázky (URL, lokální cesty nebo `.txt` se seznamem URL), volitelně do kolekce `-c <id>`                  |
+| `ais list [-c <id>]`      | Seznam stránek kolekce; bez `-c` jen stránky nezařazené do žádné kolekce                                         |
+| `ais show <pageId>`       | Detail stránky (ID kolekce, adresa skenu, transkripce, překlady, kontext, glosář)                                |
+| `ais pull [pageIds...]`   | Stáhnout dokumenty do lokálního workspace pro editaci                                                            |
+| `ais push [pageIds...]`   | Nahrát lokální změny zpět na server                                                                              |
+| `ais diff [pageIds...]`   | Zobrazit soubory změněné lokálně od posledního `pull`/`push` (server se nekontaktuje)                            |
+| `ais collections`         | Seznam kolekcí; `create <name>` kolekci založí, `delete <id>` smaže (po potvrzení, `--yes` ho přeskočí)          |
+| `ais prompt [--mode]`     | Zobrazit system prompt používaný pro OCR (transcribe+translate, translate, batch)                                |
+| `ais submit <pageId>`     | Uložit hotový výsledek rozpoznání (JSON ze souboru `-f` nebo ze stdin) k čekající stránce – nevolá žádné LLM API |
 
 Detailní nápovědu k libovolnému příkazu zobrazíš přes `ais <command> --help`.
 
@@ -52,7 +53,12 @@ Konfigurační soubor: `~/.config/ai-sedlacek/config.json`
 }
 ```
 
-Po `ais login` se do stejného adresáře uloží i API token.
+Po `ais login` se do stejného adresáře uloží i API token (`auth.json`, práva jen pro vlastníka).
+
+`ais login` vypíše autorizační adresu do terminálu a zkusí otevřít prohlížeč. Prohlížeč musí
+běžet na stejném počítači jako CLI – po přihlášení přesměruje na `http://127.0.0.1:<port>/callback`.
+Na vzdáleném stroji bez prohlížeče si port předej tunelem (`ssh -L <port>:127.0.0.1:<port> …`)
+a vypsanou adresu otevři u sebe.
 
 Od verze 0.3.0 se token při `ais login` nepředává přes adresu v prohlížeči: prohlížeč
 předá na lokální callback jen jednorázový, krátce platný kód a CLI ho vymění za token
@@ -63,7 +69,8 @@ a CLI token předaný přes adresu nepřijme.
 
 `ais pull` stahuje dokumenty do `.ais-workspace/` v aktuální složce. V něm můžeš transkripci nebo
 překlad upravit ve svém oblíbeném editoru a změny pak vrátit přes `ais push`. `ais diff` ukáže,
-co se změnilo proti verzi na serveru.
+které soubory jsi lokálně změnil od posledního `ais pull` (resp. `ais push`) – se serverem se
+neporovnává; změnu na serveru odhalí až `ais push` (konflikt).
 
 - Dokument může mít překlady ve více jazycích. `ais pull` uloží do `translation.md` původní
   (nejstarší) překlad, jiný jazyk zvolíš přes `ais pull <pageId> --lang en`. Zvolený jazyk si
@@ -74,6 +81,19 @@ co se změnilo proti verzi na serveru.
 - Workspace stažené starší verzí CLI jazyk překladu neznají – pokud má dokument víc překladů,
   zadej ho při odeslání: `ais push <pageId> --lang cs`.
 
+## Rozpoznání bez placeného API (agentní tok)
+
+AI agent může stránku přečíst sám a do aplikace jen uložit hotový výsledek:
+
+```bash
+ais prompt                        # system prompt, podle kterého pracovat
+ais list -c <collectionId>        # stránky se statusem pending
+ais show <pageId>                 # řádek „Obrázek:“ = adresa skenu (<server><imageUrl>)
+ais submit <pageId> -f out.json   # uloží výsledek, stránka přejde do stavu done
+```
+
+Formát JSON popisuje `ais submit --help` (`transcription` a `translation` jsou povinné).
+
 ## Požadavky
 
 - Node.js 22+
@@ -81,4 +101,4 @@ co se změnilo proti verzi na serveru.
 
 ## Licence
 
-MIT — viz [LICENSE](https://github.com/claryaldringen/AiSedlacek/blob/main/LICENSE).
+MIT

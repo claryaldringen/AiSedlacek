@@ -17,7 +17,6 @@ export type ApiClient = {
   patchJson(path: string, data: unknown): Promise<ApiResponse>;
   delete(path: string): Promise<ApiResponse>;
   postFormData(path: string, formData: FormData): Promise<ApiResponse>;
-  getRaw(path: string): Promise<Response>;
 };
 
 /** Jazyk chybových hlášek serveru – výstup CLI je česky (hlavička x-locale). */
@@ -121,14 +120,6 @@ export function createApiClient(serverUrl: string, token: string): ApiClient {
         method: 'POST',
         body: formData,
         headers: {},
-      });
-    },
-
-    // Surová odpověď bez kontroly stavu – volající MUSÍ sám ověřit `res.ok`.
-    getRaw(path: string): Promise<Response> {
-      const url = `${serverUrl}${path}`;
-      return fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
       });
     },
   };

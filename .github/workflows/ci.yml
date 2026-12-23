@@ -17,6 +17,26 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Prázdná PostgreSQL pro integrační test billingu (zámky a souběh rezervací
+    # kreditu – packages/db/src/__tests__/billing.integration.test.ts). Stejná
+    # major verze jako produkce.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: aisedlacek_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d aisedlacek_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # Jen pro službu výše – žádné tajemství.
+      CI_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/aisedlacek_test
     steps:
       # Akce pinované na commit SHA (tag lze přesunout); komentář = odpovídající tag.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -26,13 +46,32 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          # Stejná major verze jako produkce (.nvmrc). CLI se vydává na Node 22
+          # (publish-cli.yml, engines >=22).
+          node-version: 24
           cache: npm
+
+      # Produkční skripty neběží v žádném testu – aspoň syntaxe (bash -n bere jeden soubor).
+      - name: Syntaxe shell skriptů
+        run: |
+          for f in deploy.sh ops/backup/*.sh; do
+            bash -n "$f"
+          done
 
       - run: npm ci
 
-      # typecheck/lint/test závisí na ^build → packages/db build = prisma generate
+      # Migrace se tím ověří proti prázdné DB (stejný příkaz jako deploy.sh).
+      - name: Migrace do testovací databáze
+        run: npx prisma migrate deploy --schema=packages/db/prisma/schema.prisma
+        env:
+          DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+
+      # typecheck/lint/test závisí na ^build → packages/db build = prisma generate.
+      # BILLING_IT_DATABASE_URL zapíná integrační test billingu (jinak se přeskočí);
+      # do tasku ji pouští turbo.json (@ai-sedlacek/db#test → env).
       - run: npx turbo typecheck lint format:check test
+        env:
+          BILLING_IT_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
 
       # Chyby, které odhalí jen `next build` (hranice server/client, Suspense,
       # neplatné exporty rout), by na produkci shodily web až po smazání .next.
