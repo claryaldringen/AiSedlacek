@@ -6,7 +6,6 @@ import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/infrastructure/api-client';
-import { BANK_ACCOUNT, MAX_QR_AMOUNT_CZK, buildSpayd } from '@/lib/bank-transfer';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -26,9 +25,8 @@ interface BalanceResponse {
   balance: number;
   /** Kredit rezervovaný pro právě běžící placené akce (BIL-1). */
   reserved?: number;
-  variableSymbol: number;
   tokensPer100Czk: number;
-  fioEnabled: boolean;
+  bankTransferEnabled: boolean;
   transactions: TokenTransaction[];
 }
 
@@ -36,13 +34,29 @@ interface CheckoutResponse {
   url: string;
 }
 
-interface FioCheckResponse {
+/** Platba převodem / QR kódem – platební požadavek založený v Účtárně. */
+interface BankPayment {
+  id: string;
+  status: 'pending' | 'paid' | 'expired' | 'cancelled';
+  /** Požadovaná částka v haléřích. */
+  amountCzk: number;
+  paidAmountCzk: number | null;
+  variableSymbol: string;
+  account: string;
+  iban: string;
+  /** Řetězec QR Platby – jen u čekající platby. */
+  spayd: string | null;
+  expiresAt: string;
+  createdAt: string;
+  paidAt: string | null;
+}
+
+interface BankCheckResponse {
   credited: number;
+  incomplete: boolean;
   balance: number;
+  requests: BankPayment[];
   error?: string;
-  retryAfterSeconds?: number;
-  /** Za kolik sekund projde další ověření (limit uživatele). */
-  nextCheckInSeconds?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -50,6 +64,11 @@ interface FioCheckResponse {
 // ---------------------------------------------------------------------------
 
 const PRESET_AMOUNTS = [200, 500, 1000, 2000];
+/** Meze jednoho dobití v Kč – server je vynucuje stejně (karta i převod). */
+const MIN_AMOUNT_CZK = 100;
+const MAX_AMOUNT_CZK = 10_000;
+/** Jak často se stránka sama ptá na stav čekající platby převodem. */
+const BANK_POLL_INTERVAL_MS = 20_000;
 
 // ---------------------------------------------------------------------------
 // Component
@@ -71,9 +90,8 @@ function BillingContent(): React.JSX.Element {
   // Data state
   const [balance, setBalance] = useState<number | null>(null);
   const [reserved, setReserved] = useState(0);
-  const [variableSymbol, setVariableSymbol] = useState<number | null>(null);
   const [tokensPer100Czk, setTokensPer100Czk] = useState<number>(0);
-  const [fioEnabled, setFioEnabled] = useState(false);
+  const [bankEnabled, setBankEnabled] = useState(false);
   const [transactions, setTransactions] = useState<TokenTransaction[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -82,12 +100,15 @@ function BillingContent(): React.JSX.Element {
   const [customAmount, setCustomAmount] = useState('');
   const [checkoutLoading, setCheckoutLoading] = useState(false);
 
-  // FIO state
-  const [fioAmount, setFioAmount] = useState('100');
+  // Bank transfer state
+  const [bankAmount, setBankAmount] = useState('500');
+  const [bankPayments, setBankPayments] = useState<BankPayment[]>([]);
+  const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [fioChecking, setFioChecking] = useState(false);
-  const [fioResult, setFioResult] = useState<{ credited: number; balance: number } | null>(null);
-  const [fioCountdown, setFioCountdown] = useState(0);
+  const [bankCreating, setBankCreating] = useState(false);
+  const [bankCancelling, setBankCancelling] = useState(false);
+  const [bankChecking, setBankChecking] = useState(false);
+  const [bankResult, setBankResult] = useState<{ credited: number; balance: number } | null>(null);
 
   // Success/cancel banner
   const [banner, setBanner] = useState<{ type: 'success' | 'cancelled'; message: string } | null>(
@@ -105,9 +126,8 @@ function BillingContent(): React.JSX.Element {
       const data = (await res.json()) as BalanceResponse;
       setBalance(data.balance);
       setReserved(data.reserved ?? 0);
-      setVariableSymbol(data.variableSymbol);
       setTokensPer100Czk(data.tokensPer100Czk);
-      setFioEnabled(data.fioEnabled);
+      setBankEnabled(data.bankTransferEnabled);
       setTransactions(data.transactions);
     } catch {
       // ignore
@@ -137,58 +157,35 @@ function BillingContent(): React.JSX.Element {
   }, [searchParams, loadBalance, t]);
 
   // ---------------------------------------------------------------------------
-  // QR code generation
+  // Bank transfer: selected payment + QR code
   // ---------------------------------------------------------------------------
 
-  // QR Platba se skládá i kreslí v prohlížeči – server nepotřebuje obecný
-  // generátor QR kódů (dřív /api/billing/qr kreslil libovolný text komukoli).
-  const qrMessage = t('qrMessage');
+  const pendingPayments = bankPayments.filter((p) => p.status === 'pending');
+  const closedPayments = bankPayments.filter((p) => p.status !== 'pending');
+  const activePayment =
+    pendingPayments.find((p) => p.id === selectedPaymentId) ?? pendingPayments[0] ?? null;
+  const hasPendingPayment = pendingPayments.length > 0;
+
+  // QR Platbu skládá Účtárna (`payment.spayd`), kreslí se v prohlížeči – obrázek
+  // QR z Účtárny vyžaduje její API klíč a ten do prohlížeče nesmí.
+  const activeSpayd = activePayment?.spayd ?? null;
   useEffect(() => {
-    if (!variableSymbol) return;
-    const spayd = buildSpayd({
-      amountCzk: parseInt(fioAmount, 10) || 0,
-      variableSymbol,
-      message: qrMessage,
-    });
-    if (!spayd) {
+    if (!activeSpayd) {
       setQrDataUrl(null);
       return;
     }
-
     let cancelled = false;
-    // Krátká prodleva, ať se při psaní částky nekreslí kód po každé číslici.
-    const timer = setTimeout(() => {
-      QRCode.toDataURL(spayd, { width: 200, margin: 2 })
-        .then((url) => {
-          if (!cancelled) setQrDataUrl(url);
-        })
-        .catch(() => {
-          if (!cancelled) setQrDataUrl(null);
-        });
-    }, 150);
+    QRCode.toDataURL(activeSpayd, { width: 200, margin: 2, errorCorrectionLevel: 'M' })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [variableSymbol, fioAmount, qrMessage]);
-
-  // ---------------------------------------------------------------------------
-  // FIO countdown timer
-  // ---------------------------------------------------------------------------
-
-  useEffect(() => {
-    if (fioCountdown <= 0) return;
-    const timer = setInterval(() => {
-      setFioCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [fioCountdown]);
+  }, [activeSpayd]);
 
   // ---------------------------------------------------------------------------
   // Handlers
@@ -220,62 +217,127 @@ function BillingContent(): React.JSX.Element {
     }
   };
 
+  const loadBankPayments = useCallback(async (): Promise<void> => {
+    try {
+      const res = await apiFetch('/api/billing/bank-payments');
+      if (!res.ok) return;
+      const data = (await res.json()) as { requests: BankPayment[] };
+      setBankPayments(data.requests);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   /**
-   * Ověří převody ve výpisu Fio. Tiché ověření (při otevření stránky) nehlásí
-   * chyby ani prázdný výsledek – běžný převod z jiné banky dorazí třeba až další
-   * pracovní den a uživatel se pro kredit nemusí vracet ke tlačítku.
+   * Ověří stav plateb převodem v Účtárně. Tiché ověření (při otevření stránky
+   * a průběžně, dokud nějaká platba čeká) nehlásí chyby ani prázdný výsledek –
+   * převod z jiné banky dorazí třeba až další pracovní den.
    */
-  const runFioCheck = useCallback(
+  const runBankCheck = useCallback(
     async (silent: boolean): Promise<void> => {
-      setFioChecking(true);
-      if (!silent) setFioResult(null);
+      if (!silent) {
+        setBankChecking(true);
+        setBankResult(null);
+      }
       try {
-        const res = await apiFetch('/api/billing/fio-check', { method: 'POST' });
-        const data = (await res.json()) as FioCheckResponse;
-
-        if (res.status === 429 && data.retryAfterSeconds) {
-          setFioCountdown(data.retryAfterSeconds);
-          return;
-        }
+        const res = await apiFetch('/api/billing/bank-payments/check', { method: 'POST' });
+        // Limit četnosti: jiné ověření právě proběhlo, stav je čerstvý.
+        if (res.status === 429) return;
+        const data = (await res.json()) as BankCheckResponse;
         if (!res.ok) {
-          // Část plateb se mohla připsat i při chybě zápisu – obnovit zůstatek.
-          if (data.error === 'credit_failed') void loadBalance();
-          if (!silent) {
-            // Server vrací jen kódy chyb – text je vždy v jazyce UI.
-            setBanner({
-              type: 'cancelled',
-              message: res.status === 502 ? t('bankUnavailable') : t('verificationError'),
-            });
-          }
+          if (!silent) setBanner({ type: 'cancelled', message: t('verificationError') });
           return;
         }
 
-        if (!silent || data.credited > 0) {
-          setFioResult({ credited: data.credited, balance: data.balance });
-        }
+        setBankPayments(data.requests);
         setBalance(data.balance);
-        // Tlačítko ukáže, kdy půjde ověřit znovu – i po tichém ověření při otevření.
-        if (data.nextCheckInSeconds) setFioCountdown(data.nextCheckInSeconds);
+        if (!silent || data.credited > 0) {
+          setBankResult({ credited: data.credited, balance: data.balance });
+        }
+        if (!silent && data.incomplete) {
+          setBanner({ type: 'cancelled', message: t('bankUnavailable') });
+        }
         // Historie transakcí se mění jen s novou platbou.
         if (data.credited > 0) void loadBalance();
       } catch {
         if (!silent) setBanner({ type: 'cancelled', message: t('serverError') });
       } finally {
-        setFioChecking(false);
+        if (!silent) setBankChecking(false);
       }
     },
     [loadBalance, t],
   );
 
-  const handleFioCheck = (): Promise<void> => runFioCheck(false);
-
-  // Při otevření stránky ověřit převody samy (jednou za návštěvu).
-  const autoFioCheckDone = useRef(false);
+  // Při otevření stránky načíst platby a jednou je ověřit (webhook nemusel dorazit).
+  const bankInitDone = useRef(false);
   useEffect(() => {
-    if (!fioEnabled || autoFioCheckDone.current) return;
-    autoFioCheckDone.current = true;
-    void runFioCheck(true);
-  }, [fioEnabled, runFioCheck]);
+    if (!bankEnabled || bankInitDone.current) return;
+    bankInitDone.current = true;
+    void loadBankPayments().then(() => runBankCheck(true));
+  }, [bankEnabled, loadBankPayments, runBankCheck]);
+
+  // Dokud nějaká platba čeká, ptát se průběžně – jen ve viditelné záložce.
+  useEffect(() => {
+    if (!bankEnabled || !hasPendingPayment) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void runBankCheck(true);
+    }, BANK_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [bankEnabled, hasPendingPayment, runBankCheck]);
+
+  const bankAmountCzk = /^\d+$/.test(bankAmount.trim()) ? parseInt(bankAmount, 10) : 0;
+  const bankAmountValid = bankAmountCzk >= MIN_AMOUNT_CZK && bankAmountCzk <= MAX_AMOUNT_CZK;
+
+  const handleCreateBankPayment = async (): Promise<void> => {
+    if (!bankAmountValid) return;
+    setBankCreating(true);
+    setBankResult(null);
+    try {
+      const res = await apiFetch('/api/billing/bank-payments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amountCzk: bankAmountCzk }),
+      });
+      const data = (await res.json()) as { request?: BankPayment; error?: string };
+      if (!res.ok || !data.request) {
+        setBanner({ type: 'cancelled', message: data.error ?? t('checkoutError') });
+        return;
+      }
+      const created = data.request;
+      setBankPayments((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      setSelectedPaymentId(created.id);
+    } catch {
+      setBanner({ type: 'cancelled', message: t('serverError') });
+    } finally {
+      setBankCreating(false);
+    }
+  };
+
+  const handleCancelBankPayment = async (id: string): Promise<void> => {
+    setBankCancelling(true);
+    setBankResult(null);
+    try {
+      const res = await apiFetch(`/api/billing/bank-payments/${encodeURIComponent(id)}/cancel`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as { request?: BankPayment; error?: string };
+      if (!res.ok || !data.request) {
+        setBanner({ type: 'cancelled', message: data.error ?? t('serverError') });
+        return;
+      }
+      const updated = data.request;
+      setBankPayments((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      if (updated.status === 'paid') {
+        // Platba dorazila dřív než zrušení – kredit je připsaný.
+        setBanner({ type: 'success', message: t('transferPaidMeanwhile') });
+        void loadBalance();
+      }
+    } catch {
+      setBanner({ type: 'cancelled', message: t('serverError') });
+    } finally {
+      setBankCancelling(false);
+    }
+  };
 
   // ---------------------------------------------------------------------------
   // Helpers
@@ -298,6 +360,29 @@ function BillingContent(): React.JSX.Element {
       hour: '2-digit',
       minute: '2-digit',
     });
+
+  const formatDay = (iso: string): string =>
+    new Date(iso).toLocaleDateString(locale, { day: 'numeric', month: 'numeric', year: 'numeric' });
+
+  /** Částka v haléřích jako Kč – celé koruny bez desetinných míst. */
+  const formatCzk = (halere: number): string =>
+    (halere / 100).toLocaleString(locale, {
+      minimumFractionDigits: halere % 100 === 0 ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+
+  const bankStatusLabel = (status: BankPayment['status']): string => {
+    switch (status) {
+      case 'pending':
+        return t('transferPending');
+      case 'paid':
+        return t('transferPaid');
+      case 'expired':
+        return t('transferExpired');
+      case 'cancelled':
+        return t('transferCancelled');
+    }
+  };
 
   const typeLabel = (type: TokenTransaction['type']): string => {
     switch (type) {
@@ -539,8 +624,8 @@ function BillingContent(): React.JSX.Element {
           </div>
         </div>
 
-        {/* FIO bank transfer section */}
-        {fioEnabled && (
+        {/* Bank transfer / QR payment section (přes Účtárnu) */}
+        {bankEnabled && (
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-5 py-3">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-700">
@@ -560,128 +645,217 @@ function BillingContent(): React.JSX.Element {
                 {t('bankTransfer')}
               </h2>
             </div>
-            <div className="px-5 py-4">
-              <div className="flex flex-col gap-6 sm:flex-row">
-                {/* QR code */}
-                <div className="flex flex-col items-center gap-3">
-                  <div className="flex items-center gap-2">
-                    <label htmlFor="fio-amount" className="text-sm text-slate-500">
-                      {t('amount')}
-                    </label>
-                    <input
-                      id="fio-amount"
-                      type="number"
-                      min={1}
-                      max={MAX_QR_AMOUNT_CZK}
-                      value={fioAmount}
-                      onChange={(e) => setFioAmount(e.target.value)}
-                      className="w-24 rounded-lg border border-slate-200 px-2 py-1 text-center text-sm text-slate-700 outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
-                    />
-                    <span className="text-sm text-slate-400">{t('currency')}</span>
-                  </div>
-                  {qrDataUrl ? (
-                    <img
-                      src={qrDataUrl}
-                      alt={t('qrPayment')}
-                      className="h-[200px] w-[200px] rounded-lg border border-slate-100"
-                    />
-                  ) : (
-                    <div className="flex h-[200px] w-[200px] items-center justify-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-400">
-                      {(parseInt(fioAmount, 10) || 0) > MAX_QR_AMOUNT_CZK
-                        ? t('amountTooHigh', { max: MAX_QR_AMOUNT_CZK.toLocaleString(locale) })
-                        : t('enterAmount')}
-                    </div>
-                  )}
-                </div>
-
-                {/* Account details */}
-                <div className="flex-1 space-y-3">
-                  <div>
-                    <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                      {t('accountNumber')}
-                    </p>
-                    <p className="mt-0.5 font-mono text-sm text-slate-700">{BANK_ACCOUNT.number}</p>
-                  </div>
-                  {variableSymbol && (
-                    <div>
-                      <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                        {t('variableSymbol')}
-                      </p>
-                      <p className="mt-0.5 font-mono text-lg font-semibold text-slate-800">
-                        {variableSymbol}
-                      </p>
-                    </div>
-                  )}
-                  <p className="text-xs text-slate-400">{t('bankInstructions')}</p>
-
-                  {/* Verify button */}
-                  <div className="flex items-center gap-3">
+            <div className="space-y-5 px-5 py-4">
+              {/* New payment */}
+              <div>
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {PRESET_AMOUNTS.map((amount) => (
                     <button
-                      onClick={() => void handleFioCheck()}
-                      disabled={fioChecking || fioCountdown > 0}
-                      className="flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      key={amount}
+                      onClick={() => setBankAmount(String(amount))}
+                      className={[
+                        'rounded-lg border px-4 py-2 text-sm font-medium transition-colors',
+                        bankAmountCzk === amount
+                          ? 'border-blue-500 bg-blue-50 text-blue-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50',
+                      ].join(' ')}
                     >
-                      {fioChecking ? (
-                        <>
-                          <svg className="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                            <circle
-                              className="opacity-25"
-                              cx="12"
-                              cy="12"
-                              r="10"
-                              stroke="currentColor"
-                              strokeWidth="4"
-                            />
-                            <path
-                              className="opacity-75"
-                              fill="currentColor"
-                              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                            />
-                          </svg>
-                          {t('verifying')}
-                        </>
-                      ) : fioCountdown > 0 ? (
-                        <>{t('verifyWithCountdown', { countdown: fioCountdown })}</>
-                      ) : (
-                        <>
-                          <svg
-                            className="h-4 w-4"
-                            fill="none"
-                            viewBox="0 0 24 24"
-                            stroke="currentColor"
-                            strokeWidth={2}
-                          >
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182"
-                            />
-                          </svg>
-                          {t('verifyPayment')}
-                        </>
-                      )}
+                      {amount} {t('currency')}
                     </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="bank-amount" className="text-sm text-slate-500">
+                    {t('amount')}
+                  </label>
+                  <input
+                    id="bank-amount"
+                    type="number"
+                    inputMode="numeric"
+                    min={MIN_AMOUNT_CZK}
+                    max={MAX_AMOUNT_CZK}
+                    step={1}
+                    value={bankAmount}
+                    onChange={(e) => setBankAmount(e.target.value)}
+                    className="w-28 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 outline-none transition-colors focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
+                  />
+                  <span className="text-sm text-slate-400">{t('currency')}</span>
+                  <button
+                    onClick={() => void handleCreateBankPayment()}
+                    disabled={bankCreating || !bankAmountValid}
+                    className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {bankCreating
+                      ? t('creatingTransfer')
+                      : bankAmountValid
+                        ? t('createTransfer', {
+                            amount: bankAmountCzk,
+                            tokens: formatTokensCompact(
+                              Math.floor((bankAmountCzk / 100) * tokensPer100Czk),
+                            ),
+                          })
+                        : t('createTransferShort')}
+                  </button>
+                </div>
+                {!bankAmountValid && (
+                  <p className="mt-2 text-xs text-slate-400">
+                    {t('transferAmountRange', {
+                      min: MIN_AMOUNT_CZK.toLocaleString(locale),
+                      max: MAX_AMOUNT_CZK.toLocaleString(locale),
+                    })}
+                  </p>
+                )}
+              </div>
 
-                    {/* FIO result */}
-                    {fioResult && (
-                      <span className="text-sm">
-                        {fioResult.credited > 0 ? (
-                          <span className="text-green-600">
-                            {t('paymentsCredited', {
-                              credited: fioResult.credited,
-                              balance: formatTokens(fioResult.balance),
-                            })}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500">
-                            {t('noNewPayments', { balance: formatTokens(fioResult.balance) })}
-                          </span>
-                        )}
+              {/* Pending payments */}
+              {activePayment && (
+                <div className="border-t border-slate-100 pt-4">
+                  {pendingPayments.length > 1 && (
+                    <div className="mb-4 flex flex-wrap gap-2">
+                      {pendingPayments.map((payment) => (
+                        <button
+                          key={payment.id}
+                          onClick={() => setSelectedPaymentId(payment.id)}
+                          className={[
+                            'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                            payment.id === activePayment.id
+                              ? 'border-blue-500 bg-blue-50 text-blue-700'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
+                          ].join(' ')}
+                        >
+                          {formatCzk(payment.amountCzk)} {t('currency')} · {payment.variableSymbol}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-6 sm:flex-row">
+                    {/* QR code */}
+                    <div className="flex flex-col items-center gap-2">
+                      {qrDataUrl ? (
+                        <img
+                          src={qrDataUrl}
+                          alt={t('qrPayment')}
+                          className="h-[200px] w-[200px] rounded-lg border border-slate-100"
+                        />
+                      ) : (
+                        <div className="h-[200px] w-[200px] animate-pulse rounded-lg border border-dashed border-slate-200 bg-slate-50" />
+                      )}
+                      <span className="flex items-center gap-2 text-xs text-amber-700">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" />
+                        {t('transferPending')}
                       </span>
-                    )}
+                    </div>
+
+                    {/* Payment details */}
+                    <div className="flex-1 space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                            {t('accountNumber')}
+                          </p>
+                          <p className="mt-0.5 font-mono text-sm text-slate-700">
+                            {activePayment.account}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                            {t('transferAmount')}
+                          </p>
+                          <p className="mt-0.5 font-mono text-sm font-semibold text-slate-800">
+                            {formatCzk(activePayment.amountCzk)} {t('currency')}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                            {t('variableSymbol')}
+                          </p>
+                          <p className="mt-0.5 font-mono text-lg font-semibold text-slate-800">
+                            {activePayment.variableSymbol}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                            {t('validUntilLabel')}
+                          </p>
+                          <p className="mt-0.5 text-sm text-slate-700">
+                            {formatDay(activePayment.expiresAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-400">{t('bankInstructions')}</p>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          onClick={() => void runBankCheck(false)}
+                          disabled={bankChecking}
+                          className="flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {bankChecking ? t('verifying') : t('verifyPayment')}
+                        </button>
+                        <button
+                          onClick={() => void handleCancelBankPayment(activePayment.id)}
+                          disabled={bankCancelling}
+                          className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {bankCancelling ? t('cancellingTransfer') : t('cancelTransfer')}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
+
+              {/* Check result */}
+              {bankResult && (
+                <p className="text-sm">
+                  {bankResult.credited > 0 ? (
+                    <span className="text-green-600">
+                      {t('paymentsCredited', {
+                        credited: bankResult.credited,
+                        balance: formatTokens(bankResult.balance),
+                      })}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">
+                      {t('noNewPayments', { balance: formatTokens(bankResult.balance) })}
+                    </span>
+                  )}
+                </p>
+              )}
+
+              {/* Recently closed payments */}
+              {closedPayments.length > 0 && (
+                <div className="border-t border-slate-100 pt-3">
+                  <p className="mb-2 text-xs font-medium uppercase tracking-wider text-slate-400">
+                    {t('recentTransfers')}
+                  </p>
+                  <ul className="space-y-1">
+                    {closedPayments.map((payment) => (
+                      <li
+                        key={payment.id}
+                        className="flex flex-wrap items-center gap-x-3 text-sm text-slate-500"
+                      >
+                        <span className="tabular-nums">{formatDay(payment.createdAt)}</span>
+                        <span className="font-medium tabular-nums text-slate-700">
+                          {formatCzk(payment.paidAmountCzk ?? payment.amountCzk)} {t('currency')}
+                        </span>
+                        <span className="font-mono text-xs">{payment.variableSymbol}</span>
+                        <span
+                          className={[
+                            'rounded-full px-2 py-0.5 text-xs font-medium',
+                            payment.status === 'paid'
+                              ? 'bg-green-50 text-green-700'
+                              : 'bg-slate-100 text-slate-500',
+                          ].join(' ')}
+                        >
+                          {bankStatusLabel(payment.status)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           </div>
         )}

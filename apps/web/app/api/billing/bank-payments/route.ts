@@ -1,0 +1,170 @@
+import { randomUUID } from 'node:crypto';
+import { NextResponse } from 'next/server';
+import { getAuthenticatedUserId } from '@/lib/infrastructure/auth-utils';
+import { getApiTranslations } from '@/lib/infrastructure/api-locale';
+import { prisma } from '@/lib/infrastructure/db';
+import { rateLimit } from '@/lib/infrastructure/rate-limit';
+import { bodyErrorResponse, readJsonBody } from '@/lib/infrastructure/read-body';
+import {
+  BANK_TOPUP_MAX_CZK,
+  BANK_TOPUP_MIN_CZK,
+  MAX_OPEN_REQUESTS,
+  PAYMENT_VALIDITY_MS,
+  REFERENCE_PREFIX,
+  listPaymentRequests,
+  toView,
+} from '@/lib/infrastructure/bank-payments';
+import {
+  cancelPaymentRequest,
+  createPaymentRequest,
+  getUctarnaConfig,
+  UctarnaError,
+  type CreatePaymentRequestInput,
+  type UctarnaConfig,
+  type UctarnaPaymentRequest,
+} from '@/lib/infrastructure/uctarna';
+
+/** Nejvýš tolik založených požadavků na uživatele za okno (každý spotřebuje jeden VS). */
+const CREATE_LIMIT = 5;
+const CREATE_WINDOW_MS = 10 * 60 * 1000;
+
+/** Přehled platebních požadavků uživatele (bez dotazu do Účtárny). */
+export async function GET(): Promise<NextResponse> {
+  const authResult = await getAuthenticatedUserId();
+  if (authResult.error) return authResult.error;
+  const { userId } = authResult;
+
+  return NextResponse.json({ requests: await listPaymentRequests(userId) });
+}
+
+/**
+ * Založení zopakuje jednou při výpadku spojení: `reference` je pro požadavek
+ * stálá a Účtárna podle ní vrátí tentýž požadavek, takže druhý pokus nezaloží
+ * duplicitu, ani když první ve skutečnosti prošel a ztratila se jen odpověď.
+ */
+async function createWithRetry(
+  config: UctarnaConfig,
+  input: CreatePaymentRequestInput,
+): Promise<UctarnaPaymentRequest> {
+  try {
+    return await createPaymentRequest(config, input);
+  } catch (err) {
+    if (err instanceof UctarnaError && err.kind === 'unavailable') {
+      return createPaymentRequest(config, input);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Založí platbu převodem: požadavek v Účtárně (ta přidělí variabilní symbol
+ * a složí QR Platbu) a lokální záznam, podle kterého se platba později připíše.
+ */
+export async function POST(request: Request): Promise<NextResponse> {
+  const t = await getApiTranslations(request, 'api');
+
+  const authResult = await getAuthenticatedUserId();
+  if (authResult.error) return authResult.error;
+  const { userId } = authResult;
+
+  const body = await readJsonBody(request);
+  if (!body.ok) return bodyErrorResponse(body.error, t);
+
+  // Celé koruny ve stejných mezích jako platba kartou.
+  const amountCzk =
+    typeof body.value === 'object' && body.value !== null
+      ? (body.value as { amountCzk?: unknown }).amountCzk
+      : undefined;
+  if (
+    typeof amountCzk !== 'number' ||
+    !Number.isInteger(amountCzk) ||
+    amountCzk < BANK_TOPUP_MIN_CZK ||
+    amountCzk > BANK_TOPUP_MAX_CZK
+  ) {
+    return NextResponse.json({ error: t('invalidPaymentAmount') }, { status: 400 });
+  }
+
+  const config = getUctarnaConfig();
+  if (!config) {
+    return NextResponse.json({ error: t('bankTransferNotConfigured') }, { status: 503 });
+  }
+
+  const now = new Date();
+  const open = await prisma.paymentRequest.count({
+    where: { userId, status: 'pending', expiresAt: { gt: now } },
+  });
+  if (open >= MAX_OPEN_REQUESTS) {
+    return NextResponse.json(
+      { error: t('tooManyPendingPayments', { max: MAX_OPEN_REQUESTS }) },
+      { status: 409 },
+    );
+  }
+
+  const limit = rateLimit(`bank-payment-create:${userId}`, CREATE_LIMIT, CREATE_WINDOW_MS);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: t('rateLimited'), retryAfterSeconds: limit.retryAfterSeconds },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } },
+    );
+  }
+
+  const amountHalere = amountCzk * 100;
+  const reference = `${REFERENCE_PREFIX}${randomUUID()}`;
+  const expiresAt = new Date(now.getTime() + PAYMENT_VALIDITY_MS);
+
+  let remote: UctarnaPaymentRequest;
+  try {
+    remote = await createWithRetry(config, {
+      reference,
+      amountHalere,
+      description: 'Dobití kreditu AI Sedláček',
+      expiresAt,
+      metadata: { userId },
+    });
+  } catch (err) {
+    console.error(
+      `[uctarna] Založení platby selhalo (uživatel ${userId}, ${amountCzk} Kč):`,
+      err instanceof UctarnaError ? err.message : err,
+    );
+    return NextResponse.json({ error: t('bankTransferUnavailable') }, { status: 502 });
+  }
+
+  if (
+    remote.reference !== reference ||
+    remote.amountHalere !== amountHalere ||
+    remote.currency !== 'CZK' ||
+    remote.status !== 'pending'
+  ) {
+    // Účtárna vrátila něco jiného, než o co šlo – takovou platbu uživateli neukazovat.
+    console.error(`[uctarna] Založený požadavek ${remote.id} neodpovídá zadání (${reference})`);
+    return NextResponse.json({ error: t('bankTransferUnavailable') }, { status: 502 });
+  }
+
+  try {
+    const created = await prisma.paymentRequest.create({
+      data: {
+        userId,
+        uctarnaId: remote.id,
+        reference,
+        amountCzk: amountHalere,
+        variableSymbol: remote.variableSymbol,
+        account: remote.payment.account,
+        iban: remote.payment.iban,
+        spayd: remote.payment.spayd,
+        status: 'pending',
+        expiresAt: remote.expiresAt ?? expiresAt,
+      },
+    });
+    console.log(
+      `[uctarna] Založen požadavek ${remote.id} (uživatel ${userId}, ${amountCzk} Kč, ` +
+        `VS ${remote.variableSymbol})`,
+    );
+    return NextResponse.json({ request: toView(created, now) }, { status: 201 });
+  } catch (err) {
+    // Bez lokálního záznamu by se platba neměla komu připsat – uživatel VS
+    // neuvidí a požadavek se v Účtárně zruší (při neúspěchu sám vyprší).
+    console.error(`[uctarna] Uložení požadavku ${remote.id} selhalo:`, err);
+    await cancelPaymentRequest(config, remote.id).catch(() => undefined);
+    return NextResponse.json({ error: t('serverError') }, { status: 500 });
+  }
+}
