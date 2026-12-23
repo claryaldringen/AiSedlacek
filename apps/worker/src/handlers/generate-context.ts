@@ -119,8 +119,8 @@ ${concatenated}`;
 
   const context = response.text;
 
-  // Kontext svazku nemá historii – přepsat ho smí jen kompletní, neprázdný
-  // výstup (DAT-2, stejně jako fetch-context ve webu).
+  // Přepsat kontext smí jen kompletní, neprázdný výstup (DAT-2, stejně jako
+  // fetch-context ve webu) – useknutý text by se jinak stal aktuálním kontextem.
   if (response.stopReason !== 'end_turn' || context.trim() === '') {
     throw new Error('Model nevrátil kompletní kontext – kontext svazku zůstal beze změny');
   }
@@ -219,6 +219,8 @@ ${context}`,
     baseContext,
     context,
     contextLanguage: 'cs',
+    source: 'ai_generate',
+    model: response.model,
     metadata,
   });
 

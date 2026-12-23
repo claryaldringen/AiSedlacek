@@ -5,6 +5,9 @@ import { NextRequest } from 'next/server';
 
 const mockCollectionFindUnique = vi.fn();
 const mockCollectionUpdate = vi.fn();
+const mockCollectionUpdateMany = vi.fn();
+const mockVersionFindFirst = vi.fn();
+const mockVersionCreate = vi.fn();
 const mockCreate = vi.fn();
 const mockCharges = vi.fn();
 const mockRunBilledCall = vi.fn();
@@ -20,14 +23,22 @@ const { FakeInsufficientCreditError } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@/lib/infrastructure/db', () => ({
-  prisma: {
+vi.mock('@/lib/infrastructure/db', () => {
+  const prisma = {
     collection: {
       findUnique: (...args: unknown[]) => mockCollectionFindUnique(...args),
       update: (...args: unknown[]) => mockCollectionUpdate(...args),
+      updateMany: (...args: unknown[]) => mockCollectionUpdateMany(...args),
     },
-  },
-}));
+    collectionVersion: {
+      findFirst: (...args: unknown[]) => mockVersionFindFirst(...args),
+      create: (...args: unknown[]) => mockVersionCreate(...args),
+    },
+    // Kontext se ukládá v transakci (writeCollectionContext) – klientem je mock prismy
+    $transaction: (cb: (tx: unknown) => unknown) => cb(prisma),
+  };
+  return { prisma };
+});
 
 vi.mock('@/lib/infrastructure/auth-utils', () => ({
   getAuthenticatedUserId: vi.fn().mockResolvedValue({ userId: 'user-1' }),
@@ -85,9 +96,13 @@ describe('POST /api/collections/[id]/fetch-context', () => {
       id: 'col-1',
       userId: 'user-1',
       context: 'Pečlivě sepsaný původní kontext',
+      contextLanguage: 'en',
       contextUrls: [],
     });
     mockCollectionUpdate.mockResolvedValue({});
+    mockCollectionUpdateMany.mockResolvedValue({ count: 1 });
+    mockVersionFindFirst.mockResolvedValue({ version: 2 });
+    mockVersionCreate.mockResolvedValue({});
     // Průchozí rezervace: zavolá model a předá vyúčtované položky
     mockRunBilledCall.mockImplementation(
       async (reserve: unknown, call: () => Promise<unknown>, usage: (r: unknown) => unknown[]) => {
@@ -106,7 +121,8 @@ describe('POST /api/collections/[id]/fetch-context', () => {
     expect(error).not.toContain('169.254');
     expect(error).not.toContain('blocked');
     expect(mockCreate).not.toHaveBeenCalled();
-    expect(mockCollectionUpdate).not.toHaveBeenCalled();
+    expect(mockCollectionUpdateMany).not.toHaveBeenCalled();
+    expect(mockVersionCreate).not.toHaveBeenCalled();
   });
 
   it('keeps the existing context when the model output was truncated', async () => {
@@ -115,7 +131,8 @@ describe('POST /api/collections/[id]/fetch-context', () => {
     const res = await POST(makeRequest({ text: 'Text z katalogu knihovny' }), ctx);
 
     expect(res.status).toBe(422);
-    expect(mockCollectionUpdate).not.toHaveBeenCalled();
+    expect(mockCollectionUpdateMany).not.toHaveBeenCalled();
+    expect(mockVersionCreate).not.toHaveBeenCalled();
     // Useknutý výstup se i tak vyúčtuje – spotřeba vznikla
     expect(mockCharges).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-1', amount: expect.any(Number) }),
@@ -131,7 +148,8 @@ describe('POST /api/collections/[id]/fetch-context', () => {
     expect(res.status).toBe(402);
     expect(await res.json()).toMatchObject({ code: 'insufficient_credit', required: 400_000 });
     expect(mockCreate).not.toHaveBeenCalled();
-    expect(mockCollectionUpdate).not.toHaveBeenCalled();
+    expect(mockCollectionUpdateMany).not.toHaveBeenCalled();
+    expect(mockVersionCreate).not.toHaveBeenCalled();
   });
 
   it('keeps the existing context when the model returned no text', async () => {
@@ -140,7 +158,8 @@ describe('POST /api/collections/[id]/fetch-context', () => {
     const res = await POST(makeRequest({ text: 'Text z katalogu knihovny' }), ctx);
 
     expect(res.status).toBe(422);
-    expect(mockCollectionUpdate).not.toHaveBeenCalled();
+    expect(mockCollectionUpdateMany).not.toHaveBeenCalled();
+    expect(mockVersionCreate).not.toHaveBeenCalled();
   });
 
   it('saves a complete context', async () => {
@@ -149,12 +168,10 @@ describe('POST /api/collections/[id]/fetch-context', () => {
     const res = await POST(makeRequest({ text: 'Text z katalogu knihovny' }), ctx);
 
     expect(res.status).toBe(200);
-    expect(mockCollectionUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'col-1' },
-        data: expect.objectContaining({ context: '# Kontext\n\nKompletní text' }),
-      }),
-    );
+    expect(mockCollectionUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'col-1', context: 'Pečlivě sepsaný původní kontext' },
+      data: { context: '# Kontext\n\nKompletní text', contextLanguage: 'cs', contextUrls: [] },
+    });
     // Tvar požadavku pro Sonnet 5.6: bez temperature, explicitní effort
     const params = mockCreate.mock.calls[0]![0];
     expect(params).not.toHaveProperty('temperature');
@@ -163,6 +180,46 @@ describe('POST /api/collections/[id]/fetch-context', () => {
       max_tokens: LLM_MAX_TOKENS.fetchContext,
       output_config: { effort: TEXT_EFFORT },
     });
+  });
+
+  it('předchozí kontext uloží do historie verzí se zdrojem ai_import a modelem z odpovědi', async () => {
+    mockCreate.mockResolvedValue({
+      ...(modelResponse('end_turn', '# Kontext\n\nKompletní text') as object),
+      model: 'claude-sonnet-5-6',
+    });
+
+    const res = await POST(makeRequest({ text: 'Text z katalogu knihovny' }), ctx);
+
+    expect(res.status).toBe(200);
+    expect(mockVersionCreate).toHaveBeenCalledTimes(1);
+    expect(mockVersionCreate).toHaveBeenCalledWith({
+      data: {
+        collectionId: 'col-1',
+        version: 3,
+        content: 'Pečlivě sepsaný původní kontext',
+        contextLanguage: 'en',
+        contextUrls: [],
+        source: 'ai_import',
+        model: 'claude-sonnet-5-6',
+      },
+    });
+  });
+
+  it('první kontext svazku (předchozí prázdný) verzi nevytvoří', async () => {
+    mockCollectionFindUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      context: '',
+      contextLanguage: null,
+      contextUrls: [],
+    });
+    mockCreate.mockResolvedValue(modelResponse('end_turn', '# Kontext'));
+
+    const res = await POST(makeRequest({ text: 'Text z katalogu knihovny' }), ctx);
+
+    expect(res.status).toBe(200);
+    expect(mockCollectionUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mockVersionCreate).not.toHaveBeenCalled();
   });
 
   // Druhé volání (metadata z uloženého kontextu, na pozadí) – také s rezervací
@@ -235,7 +292,9 @@ describe('POST /api/collections/[id]/fetch-context', () => {
       await vi.waitFor(() => expect(mockRunBilledCall).toHaveBeenCalledTimes(2));
       // Jen jedno volání modelu (kontext) a jen jeden zápis do svazku (kontext)
       expect(mockCreate).toHaveBeenCalledTimes(1);
-      expect(mockCollectionUpdate).toHaveBeenCalledTimes(1);
+      expect(mockCollectionUpdateMany).toHaveBeenCalledTimes(1);
+      // …zápis metadat (collection.update) neproběhl
+      expect(mockCollectionUpdate).not.toHaveBeenCalled();
     });
   });
 

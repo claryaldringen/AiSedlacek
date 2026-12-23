@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     },
     documentVersion: { findFirst: vi.fn(), create: vi.fn() },
     collection: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    collectionVersion: { findFirst: vi.fn(), create: vi.fn() },
     page: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
@@ -49,6 +50,8 @@ beforeEach(() => {
   mocks.prisma.documentVersion.create.mockResolvedValue({});
   mocks.prisma.document.update.mockResolvedValue({});
   mocks.prisma.collection.updateMany.mockResolvedValue({ count: 1 });
+  mocks.prisma.collectionVersion.findFirst.mockResolvedValue(null);
+  mocks.prisma.collectionVersion.create.mockResolvedValue({});
   mocks.prisma.processingJob.updateMany.mockResolvedValue({ count: 1 });
   resetBillingMock();
   mocks.createVersion.mockResolvedValue(undefined);
@@ -149,7 +152,7 @@ describe('deterministické referenceId odečtů (BIL-3)', () => {
   });
 });
 
-// DAT-2 / R-11: kontext svazku nemá historii – useknutý výstup ho nesmí přepsat.
+// DAT-2 / R-11: useknutý výstup nesmí kontext svazku přepsat (ani vytvořit verzi).
 describe('kontext svazku se nepřepíše neúplným výstupem modelu', () => {
   it('translate-context při max_tokens nechá kontext beze změny (ale účtuje)', async () => {
     mocks.prisma.collection.findUnique.mockResolvedValue({
@@ -446,6 +449,17 @@ describe('kontext svazku – souběžná ruční úprava během jobu', () => {
         abstract: 'Popis',
       },
     });
+    // Předchozí kontext jde do historie verzí – se zdrojem a modelem změny
+    expect(mocks.prisma.collectionVersion.create).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.collectionVersion.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        collectionId: 'col-1',
+        version: 1,
+        content: 'Původní kontext',
+        source: 'ai_generate',
+        model: 'claude-sonnet-4-6',
+      }),
+    });
     expect(mocks.prisma.processingJob.updateMany).toHaveBeenCalledWith({
       where: { id: 'job-g', status: 'running' },
       data: { status: 'completed', currentStep: 'Hotovo', completedPages: 2 },
@@ -467,6 +481,8 @@ describe('kontext svazku – souběžná ruční úprava během jobu', () => {
     expect(warn.mock.calls.some((c) => String(c[1]).includes('# Nový kontext'))).toBe(false);
     warn.mockRestore();
     expect(mocks.prisma.processingJob.updateMany).not.toHaveBeenCalled();
+    // Zápis neproběhl → žádná verze
+    expect(mocks.prisma.collectionVersion.create).not.toHaveBeenCalled();
     // Spotřeba obou volání se účtuje
     expect(charges()).toHaveLength(2);
   });
@@ -506,7 +522,19 @@ describe('kontext svazku – souběžná ruční úprava během jobu', () => {
       where: { id: 'col-1', context: 'Původní kontext' },
       data: { context: 'Translated context', contextLanguage: 'en' },
     });
+    // Originál (s původním jazykem) zůstává v historii verzí
+    expect(mocks.prisma.collectionVersion.create).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.collectionVersion.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        collectionId: 'col-1',
+        content: 'Původní kontext',
+        contextLanguage: 'cs',
+        source: 'ai_translate',
+        model: 'claude-sonnet-4-6',
+      }),
+    });
 
+    mocks.prisma.collectionVersion.create.mockClear();
     mocks.prisma.processingJob.updateMany.mockClear();
     mocks.prisma.collection.updateMany.mockResolvedValue({ count: 0 });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -515,6 +543,7 @@ describe('kontext svazku – souběžná ruční úprava během jobu', () => {
     );
     warn.mockRestore();
     expect(mocks.prisma.processingJob.updateMany).not.toHaveBeenCalled();
+    expect(mocks.prisma.collectionVersion.create).not.toHaveBeenCalled();
   });
 
   it('translate-context odmítne svazek jiného uživatele', async () => {

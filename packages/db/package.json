@@ -15,6 +15,10 @@
     "./versioning": {
       "types": "./src/versioning.ts",
       "default": "./src/versioning.ts"
+    },
+    "./collection-versioning": {
+      "types": "./src/collection-versioning.ts",
+      "default": "./src/collection-versioning.ts"
     }
   },
   "scripts": {
