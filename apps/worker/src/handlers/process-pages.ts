@@ -59,6 +59,7 @@ import {
   buildOcrUserPrompt,
   buildTranslateDocumentPrompt,
   isRefusalBilled,
+  isTranslationLanguage,
   ocrUserPrompt,
   type TranslationLanguage,
 } from '@ai-sedlacek/shared';
@@ -365,7 +366,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
         page.document.translations.length > 0
           ? await loadTranslationSource(page.document.id)
           : null;
-      const sourceTranslation = source?.translations[0];
+      const sourceTranslation = source ? pickTranslationSource(source.translations) : undefined;
       if (source && sourceTranslation) {
         // Placený krok – zrušený job ani ukončovaný worker ho už nespouští
         const stop = await jobInterruption(jobId);
@@ -503,9 +504,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
       // jazyka se poznamená u stránky i v jobu.
       let translationError: string | null = null;
       if (!hasTargetTranslation) {
-        const sourceTranslation = existingByHash.translations[0] as
-          | { language: string; text: string }
-          | undefined;
+        const sourceTranslation = pickTranslationSource(existingByHash.translations);
         if (sourceTranslation) {
           try {
             await translateExistingDocument(
@@ -1207,9 +1206,22 @@ function declinedAttemptCharges(
 }
 
 /**
+ * Překlad, ze kterého se dokument překládá do dalšího jazyka: nejstarší překlad
+ * v jazyce ze seznamu jazyků překladu (typicky ten z OCR). Překlad pod historickým
+ * kódem mimo seznam se přeskočí, pokud má dokument vedle něj platný; když platný
+ * není žádný, vrátí se nejstarší a `translateExistingDocument` na něm skončí
+ * chybou stránky (bez rezervace a volání). `oldestFirst` = seřazeno od nejstaršího.
+ */
+export function pickTranslationSource<T extends { language: string }>(
+  oldestFirst: readonly T[],
+): T | undefined {
+  return oldestFirst.find((tr) => isTranslationLanguage(tr.language)) ?? oldestFirst[0];
+}
+
+/**
  * Zdroj pro překlad existujícího dokumentu do dalšího jazyka: kontext, glosář
- * a nejstarší překlad (ten z OCR). Načítá se až pro stránku, která se opravdu
- * překládá – ne pro každou stránku jobu.
+ * a překlady od nejstaršího (zdroj z nich vybere `pickTranslationSource`).
+ * Načítá se až pro stránku, která se opravdu překládá – ne pro každou stránku jobu.
  */
 async function loadTranslationSource(documentId: string): Promise<{
   id: string;
@@ -1226,7 +1238,6 @@ async function loadTranslationSource(documentId: string): Promise<{
       translations: {
         select: { language: true, text: true },
         orderBy: { createdAt: 'asc' },
-        take: 1,
       },
     },
   });

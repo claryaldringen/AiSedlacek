@@ -339,7 +339,8 @@ export async function findDedupSourceDocument(
       outputTokens: { gt: 0 },
     },
     orderBy: { createdAt: 'desc' },
-    include: { translations: true, glossary: true },
+    // Překlady od nejstaršího – z nich se vybírá zdroj pro překlad do dalšího jazyka
+    include: { translations: { orderBy: { createdAt: 'asc' } }, glossary: true },
   });
 }
 

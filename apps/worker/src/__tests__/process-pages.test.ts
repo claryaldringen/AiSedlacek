@@ -155,7 +155,8 @@ beforeEach(() => {
   mocks.prisma.document.findUnique.mockImplementation(
     async ({ where }: { where: { id: string } }) => {
       const doc = [...pages.values()].find((p) => p.document?.id === where.id)?.document;
-      return doc ? { ...doc, translations: doc.translations.slice(0, 1) } : null;
+      // Překlady tak, jak je vrátí DB: od nejstaršího (pořadí ve fixture)
+      return doc ?? null;
     },
   );
   mocks.prisma.processingJob.updateMany.mockResolvedValue({ count: 1 });
@@ -2028,7 +2029,11 @@ describe('processPages – dotazy přípravy jobu', () => {
     const query = mocks.prisma.document.findUnique.mock.calls[0]![0];
     expect(query.where).toEqual({ id: 'doc-p2' });
     expect(query.select.rawResponse).toBeUndefined();
-    expect(query.select.translations).toMatchObject({ take: 1, orderBy: { createdAt: 'asc' } });
+    // Od nejstaršího, bez `take` – zdrojem je nejstarší překlad v podporovaném jazyce
+    expect(query.select.translations).toEqual({
+      select: { language: true, text: true },
+      orderBy: { createdAt: 'asc' },
+    });
   });
 
   it('průměrný výstup odhaduje z posledních dokumentů uživatele, ne z celé tabulky', async () => {
@@ -2272,6 +2277,65 @@ describe('processPages – přesné znění promptů (charakterizace)', () => {
       await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
 
       expect(sentToTranslation()).toMatchSnapshot();
+    });
+
+    it('nejstarší překlad pod historickým kódem (cs-CZ), vedle něj platný: zdrojem je platný', async () => {
+      addPage('p1', {
+        document: {
+          id: 'doc-1',
+          context: 'kontext',
+          translations: [
+            { language: 'cs-CZ', text: 'Starý překlad pod historickým kódem.' },
+            { language: 'cs', text: 'Český překlad.' },
+            { language: 'en', text: 'English translation.' },
+          ],
+          glossary: [],
+        },
+      });
+
+      await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
+
+      expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+      const [{ messages }] = mocks.createMessage.mock.calls[0] as [
+        { messages: { content: string }[] },
+      ];
+      expect(messages[0]!.content).toContain('from Czech to German');
+      expect(messages[0]!.content).toContain('=== TRANSLATION ===\nČeský překlad.');
+      expect(messages[0]!.content).not.toContain('cs-CZ');
+      const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+      expect(lastJobUpdate.data.errors).toEqual([]);
+    });
+
+    it('kopie stránky (dedup): zdroj překladu se bere z překladů od nejstaršího platného', async () => {
+      addPage('p1');
+      mocks.prisma.document.findFirst.mockResolvedValue({
+        id: 'doc-src',
+        hash: 'h',
+        rawResponse: null,
+        transcription: 't',
+        detectedLanguage: 'la',
+        context: 'kontext',
+        model: 'claude-opus-4-6',
+        inputTokens: 10,
+        outputTokens: 10,
+        processingTimeMs: 1,
+        translations: [
+          { language: 'cs-CZ', text: 'Historický kód.' },
+          { language: 'en', text: 'English translation.' },
+        ],
+        glossary: [],
+      });
+
+      await processPages({ ...baseJob, language: 'de', pageIds: ['p1'] });
+
+      expect(mocks.prisma.document.findFirst.mock.calls[0]![0].include.translations).toEqual({
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+      const [{ messages }] = mocks.createMessage.mock.calls[0] as [
+        { messages: { content: string }[] },
+      ];
+      expect(messages[0]!.content).toContain('from English to German');
     });
 
     it('zdrojový překlad pod kódem mimo seznam (pl): stránka skončí chybou bez volání a odečtu', async () => {
