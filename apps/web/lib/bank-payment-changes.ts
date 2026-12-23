@@ -21,16 +21,20 @@ export function countNewlyPaid(
  *
  * Samotný návrat nic neznamená – na tu adresu vede i odkaz „zpět“ bez
  * zaplacení a potvrzení od brány chodí se zpožděním. „Zaplaceno“ proto říká
- * jen stav ze serveru; do té doby `processing`. Platba, kterou přehled
+ * jen stav ze serveru; do té doby `processing` – ale jen po dobu rychlého
+ * ověřování (`verifying`). Pak `unconfirmed`: neutrální „zatím nepotvrzeno“,
+ * protože uživatel platbu mohl u brány zrušit. Platba, kterou přehled
  * uživatele nezná (cizí nebo smyšlené id), nedá nic.
  */
 export function cardReturnState(
   payments: ReadonlyArray<{ id: string; status: string }>,
   returnedId: string | null,
-): 'paid' | 'processing' | null {
+  verifying: boolean,
+): 'paid' | 'processing' | 'unconfirmed' | null {
   if (!returnedId) return null;
   const payment = payments.find((p) => p.id === returnedId);
   if (!payment) return null;
   if (payment.status === 'paid') return 'paid';
-  return payment.status === 'pending' ? 'processing' : null;
+  if (payment.status !== 'pending') return null;
+  return verifying ? 'processing' : 'unconfirmed';
 }

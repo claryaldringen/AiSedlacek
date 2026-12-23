@@ -343,9 +343,12 @@
     "topUpUnavailable": "Payments are temporarily turned off. Please try again later or contact us.",
     "orByTransfer": "or by bank transfer / QR code",
     "cardPaid": "Card payment of CZK {amount} was received and tokens have been credited. Thank you.",
-    "cardProcessing": "We are verifying your card payment. As soon as the payment gateway confirms it, tokens are credited automatically – usually within a minute. If you did not finish the payment, you can pay again by card or by bank transfer.",
+    "cardProcessing": "We are verifying your card payment. As soon as the payment gateway confirms it, tokens are credited automatically – usually within a minute.",
     "transferManual": "Handled manually",
-    "transferManualHint": "We received the payment marked \"Handled manually\", but it could not be credited automatically. We will get in touch, or write to us."
+    "transferManualHint": "We received the payment marked \"Handled manually\", but it could not be credited automatically. We will get in touch, or write to us.",
+    "cardUnconfirmed": "The card payment has not been confirmed yet. If you paid, tokens will be credited automatically; otherwise you can pay again by card or by bank transfer.",
+    "loadError": "Could not load your account status.",
+    "retryLoad": "Try again"
   },
   "errors": {
     "notFound": "Page not found",

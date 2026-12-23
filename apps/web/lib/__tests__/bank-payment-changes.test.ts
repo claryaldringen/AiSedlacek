@@ -38,18 +38,24 @@ describe('cardReturnState – návrat z platby kartou', () => {
   ];
 
   it('návrat před potvrzením brány: „zpracovává se“, nikdy „zaplaceno“', () => {
-    expect(cardReturnState(payments, 'p1')).toBe('processing');
+    expect(cardReturnState(payments, 'p1', true)).toBe('processing');
+  });
+
+  it('po skončení rychlého ověřování neutrální „zatím nepotvrzeno“ (platba mohla být zrušena)', () => {
+    expect(cardReturnState(payments, 'p1', false)).toBe('unconfirmed');
+    expect(cardReturnState(payments, 'p2', false)).toBe('paid');
+    expect(cardReturnState(payments, 'p3', false)).toBeNull();
   });
 
   it('zaplaceno až podle stavu ze serveru', () => {
-    expect(cardReturnState(payments, 'p2')).toBe('paid');
+    expect(cardReturnState(payments, 'p2', true)).toBe('paid');
   });
 
   it('neznámé (cizí) id, zrušená nebo ručně řešená platba ani chybějící parametr nic neukážou', () => {
-    expect(cardReturnState(payments, 'cizi')).toBeNull();
-    expect(cardReturnState(payments, 'p3')).toBeNull();
-    expect(cardReturnState(payments, 'p4')).toBeNull();
-    expect(cardReturnState(payments, null)).toBeNull();
-    expect(cardReturnState([], 'p1')).toBeNull();
+    expect(cardReturnState(payments, 'cizi', true)).toBeNull();
+    expect(cardReturnState(payments, 'p3', true)).toBeNull();
+    expect(cardReturnState(payments, 'p4', true)).toBeNull();
+    expect(cardReturnState(payments, null, true)).toBeNull();
+    expect(cardReturnState([], 'p1', true)).toBeNull();
   });
 });

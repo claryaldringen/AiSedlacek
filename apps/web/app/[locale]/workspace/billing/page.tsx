@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
-import { Link } from '@/i18n/navigation';
+import { Link, usePathname, useRouter } from '@/i18n/navigation';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import QRCode from 'qrcode';
@@ -96,7 +96,11 @@ function BillingContent(): React.JSX.Element {
   const [balance, setBalance] = useState<number | null>(null);
   const [reserved, setReserved] = useState(0);
   const [tokensPer100Czk, setTokensPer100Czk] = useState<number>(0);
-  const [bankEnabled, setBankEnabled] = useState(false);
+  /** `null` = zatím nenačteno (nebo načtení selhalo) – to není „dobíjení vypnuté“. */
+  const [bankEnabled, setBankEnabled] = useState<boolean | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const router = useRouter();
+  const pathname = usePathname();
   const [transactions, setTransactions] = useState<TokenTransaction[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -137,15 +141,19 @@ function BillingContent(): React.JSX.Element {
   const loadBalance = useCallback(async (): Promise<void> => {
     try {
       const res = await apiFetch('/api/billing/balance');
-      if (!res.ok) return;
+      if (!res.ok) {
+        setLoadFailed(true);
+        return;
+      }
       const data = (await res.json()) as BalanceResponse;
+      setLoadFailed(false);
       setBalance(data.balance);
       setReserved(data.reserved ?? 0);
       setTokensPer100Czk(data.tokensPer100Czk);
       setBankEnabled(data.topUpEnabled);
       setTransactions(data.transactions);
     } catch {
-      // ignore
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -303,13 +311,21 @@ function BillingContent(): React.JSX.Element {
       setSelectedPaymentId(returned);
       setCardReturnId(returned);
       setFastPollUntil(Date.now() + CARD_RETURN_FAST_POLL_MS);
+      // Parametr z adresy pryč: reload ani záložka už ověřování nezačnou znovu.
+      router.replace(pathname, { scroll: false });
     }
     void loadBankPayments().then(() => runBankCheck(true));
-  }, [bankEnabled, loadBankPayments, runBankCheck, searchParams]);
+  }, [bankEnabled, loadBankPayments, runBankCheck, searchParams, router, pathname]);
 
   // Dokud nějaká platba čeká, ptát se průběžně – jen ve viditelné záložce.
   // Po návratu z platby kartou chvíli častěji.
   useEffect(() => {
+    // Rychlé dotazování má konec, i když zrovna žádná platba nečeká.
+    if (fastPollUntil !== null && (!bankEnabled || !hasPendingPayment)) {
+      const left = Math.max(0, fastPollUntil - Date.now());
+      const stop = setTimeout(() => setFastPollUntil(null), left);
+      return () => clearTimeout(stop);
+    }
     if (!bankEnabled || !hasPendingPayment) return;
     const timer = setInterval(
       () => {
@@ -325,7 +341,7 @@ function BillingContent(): React.JSX.Element {
   const cardReturnPayment = cardReturnId
     ? (bankPayments.find((p) => p.id === cardReturnId) ?? null)
     : null;
-  const cardReturn = cardReturnState(bankPayments, cardReturnId);
+  const cardReturn = cardReturnState(bankPayments, cardReturnId, fastPollUntil !== null);
 
   const bankAmountCzk = /^\d+$/.test(bankAmount.trim()) ? parseInt(bankAmount, 10) : 0;
   const bankAmountValid = bankAmountCzk >= MIN_AMOUNT_CZK && bankAmountCzk <= MAX_AMOUNT_CZK;
@@ -566,7 +582,23 @@ function BillingContent(): React.JSX.Element {
         </div>
 
         {/* Bez Účtárny nejde dobíjet ničím – říct to, ne ukázat prázdnou stránku. */}
-        {!loading && !bankEnabled && (
+        {/* Nenačtený stav není „dobíjení vypnuté“ – ukázat chybu a nabídnout opakování. */}
+        {!loading && loadFailed && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">
+            <p>{t('loadError')}</p>
+            <button
+              onClick={() => {
+                setLoading(true);
+                void loadBalance();
+              }}
+              className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-50"
+            >
+              {t('retryLoad')}
+            </button>
+          </div>
+        )}
+
+        {!loading && bankEnabled === false && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-800">
             <p className="font-medium">{t('topUpUnavailableTitle')}</p>
             <p className="mt-1">{t('topUpUnavailable')}</p>
@@ -670,6 +702,11 @@ function BillingContent(): React.JSX.Element {
                 <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
                   <span className="mt-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
                   <span>{t('cardProcessing')}</span>
+                </p>
+              )}
+              {cardReturn === 'unconfirmed' && (
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                  {t('cardUnconfirmed')}
                 </p>
               )}
 

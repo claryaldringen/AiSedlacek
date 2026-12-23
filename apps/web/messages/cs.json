@@ -343,9 +343,12 @@
     "topUpUnavailable": "Platby jsou dočasně vypnuté. Zkuste to prosím později, nebo nás kontaktujte.",
     "orByTransfer": "nebo převodem / QR kódem",
     "cardPaid": "Platba kartou {amount} Kč byla přijata a tokeny připsány. Děkujeme.",
-    "cardProcessing": "Platbu kartou ověřujeme. Jakmile ji platební brána potvrdí, tokeny se připíšou samy – obvykle do minuty. Pokud jste platbu nedokončili, můžete zaplatit znovu kartou nebo převodem.",
+    "cardProcessing": "Platbu kartou ověřujeme. Jakmile ji platební brána potvrdí, tokeny se připíšou samy – obvykle do minuty.",
     "transferManual": "Řeší se ručně",
-    "transferManualHint": "Platbu označenou „Řeší se ručně“ jsme přijali, ale nešla připsat automaticky. Ozveme se vám, nebo nám napište."
+    "transferManualHint": "Platbu označenou „Řeší se ručně“ jsme přijali, ale nešla připsat automaticky. Ozveme se vám, nebo nám napište.",
+    "cardUnconfirmed": "Platba kartou zatím není potvrzená. Pokud jste zaplatili, tokeny se připíšou samy; jinak můžete zaplatit znovu kartou nebo převodem.",
+    "loadError": "Stav účtu se nepodařilo načíst.",
+    "retryLoad": "Zkusit znovu"
   },
   "errors": {
     "notFound": "Stránka nenalezena",

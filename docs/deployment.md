@@ -571,12 +571,36 @@ se neposílá a uživatel po platbě zůstane na stránce Účtárny.
 
 **Dočasný Stripe webhook** – `/api/billing/webhook` zůstává jen kvůli platbám rozpracovaným
 v okamžiku nasazení (Checkout session platí 24 h). V následující verzi odstranit: routu,
-balíček `stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` a endpoint ve Stripe dashboardu.
+balíček `stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` a endpoint ve Stripe
+dashboardu – **až po ověřeném provozu karty přes Účtárnu** (aspoň jedna skutečná platba
+kartou připsaná touto cestou). Do té doby jsou klíče a endpoint i cestou zpět (níže).
+
+**Rollback / výpadek Účtárny**
+
+Po nasazení této verze nejde bez funkční Účtárny dobít ničím (stránka dobíjení hlásí
+„Dobíjení teď není dostupné“, resp. založení platby končí chybou). Krátký výpadek stačí
+přečkat – čekající platby se připíšou po obnovení (webhook Účtárna opakuje, stránka se ptá
+sama). Když Účtárna nejde zprovoznit, cesta zpět na vlastní Stripe Checkout:
+
+```bash
+cd /opt/AiSedlacek && DEPLOY_REF=<commit mainu před touto verzí> ./deploy.sh
+```
+
+`deploy.sh` commit nasadí jako detached HEAD (`git log --oneline origin/main` ukáže, který
+to je). Migrace `add_payment_request` jen přidává tabulku `PaymentRequest` – starý kód ji
+ignoruje, databáze se nevrací. `STRIPE_*` klíče i endpoint ve Stripe zůstaly, takže starý
+Checkout běží hned. Platby mezitím zaplacené přes Účtárnu (převodem i kartou) se **nepřipíšou,
+dokud běží starý kód** – připíšou se po opětovném nasazení této verze (`./deploy.sh`):
+ověřením ze stránky dobíjení nebo opakovaným webhookem. Proměnné `UCTARNA_*` v `.env` nechat.
+Starý kód čte `FIO_API_TOKEN` – převod přes Fio se s rollbackem nevrací, pokud už byl token
+smazán (viz níže).
 
 **Zapnutí**
 
-Minimální verze Účtárny: commit `6f99526` („aplikace se dozví skutečně zaplacenou částku“)
-nebo novější – starší neposílá `paidAmount` a zaplacené požadavky by se nepřipsaly
+Minimální verze Účtárny: commit `b295818` („platby kartou přes Stripe a služby z EU v DPH“)
+nebo novější – od něj API přijímá `returnUrl` a vrací `payment.cardUrl`. Starší verze
+(od `6f99526`, která posílá `paidAmount`) stačí jen na převod: tlačítko karty se neukáže.
+Verze před `6f99526` neposílá `paidAmount` a zaplacené požadavky by se nepřipsaly
 (log „zaplacený, ale bez zaplacené částky“).
 
 V Účtárně (na jejím serveru, v jejím adresáři):
@@ -597,6 +621,9 @@ UCTARNA_API_KEY=uct_aisedlacek_…
 UCTARNA_WEBHOOK_SECRET=<tajemství z příkazu webhook>
 # UCTARNA_PUBLIC_URL=https://<veřejná adresa Účtárny>   # nutné, je-li UCTARNA_URL loopback
 ```
+
+`FIO_API_TOKEN` se od 2026-12 nepoužívá: po ověřeném provozu ho z `.env` smazat a token ve
+Fio zrušit (AiSedlacek už výpis sám nečte).
 
 Pak deploy (migrace `add_payment_request` přidá tabulku `PaymentRequest`, nic nemaže) nebo
 u už nasazené verze `pm2 restart ai-sedlacek-web` (`.env` se čte při startu procesu). Ověření: na
