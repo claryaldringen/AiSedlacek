@@ -11,7 +11,9 @@ import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
   buildFixDocumentContextPrompt,
+  isTranslationLanguage,
   type JobErrorCode,
+  type TranslationLanguage,
 } from '@ai-sedlacek/shared';
 import { errorsKeepingReclaimMarkers } from '../lib/reclaim';
 import { isShuttingDown, requeueForShutdown } from '../lib/shutdown';
@@ -84,6 +86,23 @@ async function saveFixedContext(
   }
 }
 
+/**
+ * Jazyk, ve kterém je `Document.context`. Kontext dokumentu patří k překladu,
+ * který nemá vlastní `Translation.context` (ten vzniká až překladem dokumentu do
+ * dalšího jazyka; UI ukazuje `Translation.context || Document.context`). Jazyk
+ * jde určit, jen když je takový překlad právě jeden a je v jazyce ze seznamu
+ * jazyků překladu – jinak undefined (dokument bez překladu, po regeneraci do
+ * jiného jazyka dva kandidáti) a prompt zůstane bez pokynu k jazyku jako dřív.
+ */
+export function documentContextLanguage(
+  translations: readonly { language: string; context: string | null }[] | undefined,
+): TranslationLanguage | undefined {
+  const owners = (translations ?? []).filter((tr) => !tr.context);
+  if (owners.length !== 1) return undefined;
+  const language = owners[0]!.language;
+  return isTranslationLanguage(language) ? language : undefined;
+}
+
 export interface FixContextsJobData {
   collectionId: string;
   userId: string;
@@ -103,7 +122,15 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
       pages: {
         where: { status: 'done' },
         include: {
-          document: { select: { id: true, context: true, transcription: true } },
+          document: {
+            select: {
+              id: true,
+              context: true,
+              transcription: true,
+              // Podle překladů se určí jazyk kontextu dokumentu (documentContextLanguage)
+              translations: { select: { language: true, context: true } },
+            },
+          },
         },
         orderBy: { order: 'asc' },
       },
@@ -118,10 +145,21 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
     throw new Error('Svazek nemá kontext');
   }
 
-  const documents = collection.pages.filter((p) => p.document !== null).map((p) => p.document!);
+  const processed = collection.pages.filter((p) => p.document !== null).map((p) => p.document!);
 
-  if (documents.length === 0) {
+  if (processed.length === 0) {
     throw new Error('Žádné zpracované dokumenty');
+  }
+
+  // Dokument bez kontextu (prázdný, jen mezery) není co opravovat – model se pro
+  // něj nevolá, nic se nerezervuje ani neodečítá a do průběhu jobu se nepočítá.
+  // Když kontext nemá žádný dokument, job níže skončí jako hotový (0 z 0).
+  const documents = processed.filter((d) => (d.context ?? '').trim() !== '');
+  const withoutContext = processed.length - documents.length;
+  if (withoutContext > 0) {
+    console.log(
+      `[Worker:fix-contexts] Job ${jobId}: ${withoutContext} of ${processed.length} documents have no context – skipped without a model call`,
+    );
   }
 
   await prisma.processingJob.update({
@@ -188,6 +226,8 @@ export async function handleFixContexts(jobId: string, data: FixContextsJobData)
                 collectionContext: collection.context,
                 documentContext: doc.context,
                 transcription: doc.transcription,
+                // Oprava zůstane v jazyce kontextu dokumentu
+                language: documentContextLanguage(doc.translations),
               }),
             },
           ],

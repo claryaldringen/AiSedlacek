@@ -31,7 +31,7 @@ import { handleGenerateContext } from '../handlers/generate-context';
 import { handleFixContexts } from '../handlers/fix-contexts';
 import { resetBillingMock } from './billing-mock';
 import { resetShutdownForTests } from '../lib/shutdown';
-import { buildGenerateContextPrompt } from '@ai-sedlacek/shared';
+import { buildFixDocumentContextPrompt, buildGenerateContextPrompt } from '@ai-sedlacek/shared';
 
 interface SentMessage {
   system?: string;
@@ -322,7 +322,102 @@ describe('prompt opravy kontextů dokumentů – přesné znění', () => {
 
     await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
 
-    expect(sentPrompts()).toHaveLength(2);
+    // Dokument s prázdným kontextem se přeskočí bez volání modelu
+    expect(sentPrompts()).toHaveLength(1);
     expect(sentPrompts()).toMatchSnapshot();
+  });
+
+  function setFixDocument(
+    translations: { language: string; context: string | null }[],
+    transcription: string = TRANSCRIPTION,
+  ): void {
+    mocks.prisma.collection.findUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      name: 'Svazek',
+      context: '# Kronika\n\nRukopis z 15. století.',
+      pages: [
+        {
+          document: {
+            id: 'doc-1',
+            context: 'Chronicle of the 15th century, fol. 1r.',
+            transcription,
+            translations,
+          },
+        },
+      ],
+    });
+    mocks.createMessage.mockResolvedValue({
+      text: 'New context',
+      model: 'claude-test',
+      inputTokens: 100,
+      outputTokens: 50,
+      stopReason: 'end_turn',
+    });
+  }
+
+  /** Znění bez pokynu k jazyku – jako před zavedením jazyka kontextu. */
+  function promptWithoutLanguage(transcription: string = TRANSCRIPTION): string {
+    return buildFixDocumentContextPrompt({
+      collectionContext: '# Kronika\n\nRukopis z 15. století.',
+      documentContext: 'Chronicle of the 15th century, fol. 1r.',
+      transcription,
+    });
+  }
+
+  it('kontext dokumentu anglicky (jediný překlad en), přepis delší než 2 000 znaků', async () => {
+    const long = Array.from({ length: 300 }, (_, i) => `řádek ${i}`).join('\n');
+    setFixDocument([{ language: 'en', context: null }], long);
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(sentPrompts()).toHaveLength(1);
+    expect(sentPrompts()).toMatchSnapshot();
+    expect(sentPrompts()[0]!.messages[0]!.content).toBe(
+      `${promptWithoutLanguage(long)} Write it in English, the language of the current document context, whatever the language of these instructions and of the context of the work.`,
+    );
+  });
+
+  it.each([
+    ['de', 'German'],
+    ['fr', 'French'],
+    ['la', 'Latin'],
+  ])('kontext dokumentu v jazyce %s – pokyn k jazyku výstupu', async (language, name) => {
+    setFixDocument([
+      { language, context: null },
+      { language: 'cs', context: 'Přeložený kontext' },
+    ]);
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(sentPrompts()[0]!.messages[0]!.content).toBe(
+      `${promptWithoutLanguage()} Write it in ${name}, the language of the current document context, whatever the language of these instructions and of the context of the work.`,
+    );
+  });
+
+  it.each([
+    ['český kontext (jediný překlad cs)', [{ language: 'cs', context: null }]],
+    [
+      'český kontext, další překlad s vlastním kontextem',
+      [
+        { language: 'cs', context: null },
+        { language: 'en', context: 'Translated context' },
+      ],
+    ],
+    ['dokument bez překladu', []],
+    [
+      'jazyk nejde určit (dva překlady bez vlastního kontextu)',
+      [
+        { language: 'cs', context: null },
+        { language: 'de', context: null },
+      ],
+    ],
+    ['jazyk mimo seznam', [{ language: 'pl', context: null }]],
+  ])('%s → znění beze změny', async (_name, translations) => {
+    setFixDocument(translations);
+
+    await handleFixContexts('job-f', { collectionId: 'col-1', userId: 'user-1' });
+
+    expect(sentPrompts()[0]!.messages[0]!.content).toBe(promptWithoutLanguage());
   });
 });

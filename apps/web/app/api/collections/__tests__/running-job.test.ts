@@ -67,7 +67,7 @@ beforeEach(() => {
     id: 'col-1',
     userId: 'user-1',
     context: 'Kontext svazku',
-    pages: [{ id: 'p1' }],
+    pages: [{ id: 'p1', document: { context: 'Kontext stránky' } }],
   });
   mockCheckBalance.mockResolvedValue({
     balance: 1_000_000,
@@ -200,4 +200,48 @@ describe('kontext svazku – běžící job s jinými parametry', () => {
       expect(await res.json()).toEqual(OTHER_PARAMS);
     },
   );
+});
+
+// Oprava kontextů: dokument bez kontextu se neopravuje (worker pro něj model
+// nevolá), proto se nepočítá do průběhu a svazek bez jediného kontextu job nezaloží.
+describe('fix-document-contexts – dokumenty bez kontextu', () => {
+  it('do průběhu jobu jdou jen dokumenty s kontextem', async () => {
+    mockCollectionFindUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      context: 'Kontext svazku',
+      pages: [
+        { id: 'p1', document: { context: 'Kontext stránky' } },
+        { id: 'p2', document: { context: '' } },
+        { id: 'p3', document: { context: ' \n ' } },
+        { id: 'p4', document: { context: 'Další kontext' } },
+      ],
+    });
+
+    const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);
+
+    expect(res.status).toBe(200);
+    expect(mockJobCreate.mock.calls[0]![0].data.totalPages).toBe(2);
+  });
+
+  it('žádný dokument nemá kontext: 422 bez kontroly kreditu a bez jobu', async () => {
+    mockCollectionFindUnique.mockResolvedValue({
+      id: 'col-1',
+      userId: 'user-1',
+      context: 'Kontext svazku',
+      pages: [
+        { id: 'p1', document: { context: '' } },
+        { id: 'p2', document: { context: '   ' } },
+      ],
+    });
+
+    const res = await fixDocumentContexts(post('fix-document-contexts'), ctx);
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({
+      error: 'Žádný dokument svazku nemá kontext, který by šlo opravit',
+    });
+    expect(mockCheckBalance).not.toHaveBeenCalled();
+    expect(mockJobCreate).not.toHaveBeenCalled();
+  });
 });

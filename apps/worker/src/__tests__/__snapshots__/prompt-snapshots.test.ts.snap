@@ -34,6 +34,11 @@ Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.",
       },
     ],
   },
+]
+`;
+
+exports[`prompt opravy kontextů dokumentů – přesné znění > kontext dokumentu anglicky (jediný překlad en), přepis delší než 2 000 znaků 1`] = `
+[
   {
     "messages": [
       {
@@ -53,7 +58,7 @@ Pokud dokument nemá žádné specifické informace navíc oproti kontextu díla
 Rukopis z 15. století.
 
 === AKTUÁLNÍ KONTEXT DOKUMENTU ===
-
+Chronicle of the 15th century, fol. 1r.
 
 === TRANSKRIPCE DOKUMENTU (pro orientaci) ===
 řádek 0
@@ -269,7 +274,7 @@ Rukopis z 15. století.
 řádek 210
 
 
-Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.",
+Vrať POUZE nový kontext dokumentu v markdown, bez komentáře. Write it in English, the language of the current document context, whatever the language of these instructions and of the context of the work.",
         "role": "user",
       },
     ],

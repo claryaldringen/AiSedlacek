@@ -118,8 +118,17 @@ export function buildFixDocumentContextPrompt(params: {
   collectionContext: string;
   documentContext: string;
   transcription: string;
+  /**
+   * Jazyk kontextu dokumentu – výstup v něm má zůstat. Česky a neurčený jazyk:
+   * znění beze změny; jinak přibude výslovný pokyn k jazyku výstupu.
+   */
+  language?: TranslationLanguage;
 }): string {
-  const { collectionContext, documentContext, transcription } = params;
+  const { collectionContext, documentContext, transcription, language } = params;
+  const languageInstruction =
+    language === undefined || language === 'cs'
+      ? ''
+      : ` Write it in ${LANGUAGE_NAMES[language]}, the language of the current document context, whatever the language of these instructions and of the context of the work.`;
   return `Máš k dispozici kontext celého díla (svazku) a kontext jednoho konkrétního dokumentu (stránky) z tohoto díla. Kontext dokumentu byl vytvořen bez znalosti kontextu díla a může obsahovat obecné informace o díle, které patří spíše do kontextu svazku.
 
 Tvým úkolem je přepsat kontext dokumentu tak, aby:
@@ -139,7 +148,7 @@ ${documentContext}
 === TRANSKRIPCE DOKUMENTU (pro orientaci) ===
 ${transcription.slice(0, 2000)}
 
-Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.`;
+Vrať POUZE nový kontext dokumentu v markdown, bez komentáře.${languageInstruction}`;
 }
 
 /** Označení zdroje nových informací v promptu sloučení kontextu (a v popisu odečtu). */

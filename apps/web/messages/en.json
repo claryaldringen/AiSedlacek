@@ -464,6 +464,7 @@
     "invalidYear": "The year must be a whole number between {min} and {max}",
     "reparseFailed": "The stored model response could not be parsed again",
     "noProcessedDocuments": "No processed documents",
+    "noDocumentContexts": "No document in this volume has a context to fix",
     "pageAlreadyProcessed": "The page has already been processed",
     "pageArchived": "The page has been deleted",
     "transcriptionTranslationRequired": "transcription and translation are required",

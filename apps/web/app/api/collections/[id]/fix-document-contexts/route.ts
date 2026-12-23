@@ -33,7 +33,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     include: {
       pages: {
         where: { status: 'done', document: { isNot: null } },
-        select: { id: true },
+        select: { id: true, document: { select: { context: true } } },
       },
     },
   });
@@ -48,6 +48,15 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   if (collection.pages.length === 0) {
     return NextResponse.json({ error: t('noProcessedDocuments') }, { status: 422 });
+  }
+
+  // Opravují se jen dokumenty, které kontext mají – pro dokument bez kontextu
+  // worker model nevolá (stejná podmínka jako v handleFixContexts).
+  const documentsToFix = collection.pages.filter(
+    (p) => (p.document?.context ?? '').trim() !== '',
+  ).length;
+  if (documentsToFix === 0) {
+    return NextResponse.json({ error: t('noDocumentContexts') }, { status: 422 });
   }
 
   // Stejná akce nad svazkem už běží → 409 s jejím jobId (před kontrolou kreditu)
@@ -78,7 +87,7 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
         collectionId: id,
         userId,
       }),
-      totalPages: collection.pages.length,
+      totalPages: documentsToFix,
       completedPages: 0,
       pageIds: [],
       collectionId: id,

@@ -130,6 +130,22 @@ Při sloučení je výstup celý v cílovém jazyce i tehdy, když je existujíc
 kontextu jiný než `cs`. Prompt metadat se neměnil (česky, v routě `extract-metadata` česky nebo
 anglicky).
 
+## Oprava kontextů stránek
+
+Worker `fix-contexts` přepíše `Document.context` každé zpracované stránky svazku proti kontextu
+svazku (`buildFixDocumentContextPrompt`).
+
+- **Jazyk výstupu** zůstává jazykem kontextu stránky. `Document.context` patří k překladu, který
+  nemá vlastní `Translation.context` (ten vzniká až překladem dokumentu do dalšího jazyka). Je-li
+  takový překlad právě jeden a v jazyce z `TRANSLATION_LANGUAGES`, je to jazyk kontextu
+  (`documentContextLanguage` v `apps/worker/src/handlers/fix-contexts.ts`); pro jiný než český
+  přibude v promptu pokyn „Write it in <Language> …“. Pro češtinu a tam, kde jazyk určit nejde
+  (dokument bez překladu, dva překlady bez vlastního kontextu po regeneraci do jiného jazyka),
+  je znění beze změny.
+- **Dokument bez kontextu** (prázdný nebo jen mezery) se přeskočí bez volání modelu, bez rezervace
+  a bez odečtu a do průběhu jobu se nepočítá. Svazek, kde kontext nemá žádný dokument, routa
+  odmítne (422); job nad takovým svazkem skončí jako hotový.
+
 ## Chat nad dokumentem
 
 `CHAT_SYSTEM_PROMPT` + blok s aktuálním stavem dokumentu (`buildChatContextText`) před první

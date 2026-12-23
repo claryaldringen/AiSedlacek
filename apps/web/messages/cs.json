@@ -464,6 +464,7 @@
     "invalidYear": "Rok musí být celé číslo od {min} do {max}",
     "reparseFailed": "Uloženou odpověď modelu se nepodařilo znovu zpracovat",
     "noProcessedDocuments": "Žádné zpracované dokumenty",
+    "noDocumentContexts": "Žádný dokument svazku nemá kontext, který by šlo opravit",
     "pageAlreadyProcessed": "Stránka už byla zpracována",
     "pageArchived": "Stránka je smazaná",
     "transcriptionTranslationRequired": "transcription a translation jsou povinné",
