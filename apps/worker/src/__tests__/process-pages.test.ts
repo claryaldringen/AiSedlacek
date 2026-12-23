@@ -689,7 +689,11 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
       id: 'doc-1',
       transcription: 'starý přepis',
       context: 'starý kontext',
-      translations: existingDocument.translations,
+      model: 'claude-starý',
+      translations: [
+        { language: 'cs', text: 'starý překlad', model: 'claude-sonnet-starý' },
+        { language: 'en', text: 'old translation', model: 'claude-sonnet-starý' },
+      ],
     });
   });
 
@@ -713,7 +717,7 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
     // Jen překlad v jazyce výsledku – filtruje už dotaz
     expect(query.select.translations).toEqual({
       where: { language: 'cs' },
-      select: { text: true, context: true },
+      select: { text: true, context: true, model: true },
     });
     const versions = mocks.tx.documentVersion.createMany.mock.calls[0]![0].data as {
       field: string;
@@ -763,7 +767,8 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
     expect(mocks.prisma.translation.create).not.toHaveBeenCalled();
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1);
 
-    // Předchozí hodnoty jako verze ai_regenerate s novým modelem, čísla navazují
+    // Předchozí hodnoty jako verze ai_regenerate s modelem, který je vytvořil
+    // (ne s modelem nového zpracování), čísla navazují
     expect(mocks.tx.documentVersion.createMany).toHaveBeenCalledWith({
       data: [
         {
@@ -772,7 +777,7 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
           field: 'transcription',
           content: 'starý přepis',
           source: 'ai_regenerate',
-          model: 'claude-opus-4-6',
+          model: 'claude-starý',
         },
         {
           documentId: 'doc-1',
@@ -780,7 +785,7 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
           field: 'context',
           content: 'starý kontext',
           source: 'ai_regenerate',
-          model: 'claude-opus-4-6',
+          model: 'claude-starý',
         },
         {
           documentId: 'doc-1',
@@ -788,7 +793,7 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
           field: 'translation:cs',
           content: 'starý překlad',
           source: 'ai_regenerate',
-          model: 'claude-opus-4-6',
+          model: 'claude-sonnet-starý',
         },
       ],
     });

@@ -32,8 +32,6 @@ export interface ApplyOcrResultParams {
    * `result.translationLanguage` se tu nečte (výstup modelu není důvěryhodný).
    */
   language: string;
-  /** Model zapsaný k verzím předchozího obsahu. */
-  versionModel: string | undefined;
   /**
    * Zda se jako verze ukládá i PRÁZDNÝ předchozí kontext dokumentu, když se mění.
    * Regenerace ve workeru ano, reparse ne – historický rozdíl obou kopií,
@@ -62,7 +60,11 @@ export interface ApplyOcrResultParams {
  *  - předchozí `transcription`, `context` a `translation:<jazyk>` (jen pole, která
  *    se mění) a neprázdný vlastní kontext přepisovaného překladu (`context:<jazyk>`,
  *    i když se text překladu nemění – kontext se nuluje vždy) uloží jako verze se
- *    zdrojem `ai_regenerate`, s čísly navazujícími na poslední verzi dokumentu,
+ *    zdrojem `ai_regenerate`, s čísly navazujícími na poslední verzi dokumentu.
+ *    Verze nese model, který přepisovaný obsah vytvořil – ne model nového
+ *    zpracování: u `transcription` a `context` dosavadní `Document.model`,
+ *    u `translation:<jazyk>` a `context:<jazyk>` dosavadní `Translation.model`
+ *    (bez něj model dokumentu). Čte se ve stejné transakci jako obsah,
  *  - přepíše přepis, jazyk a kontext dokumentu (a metadata, viz `processing`),
  *  - upsertne překlad v jazyce `language`; jeho per-jazykový `context`
  *    a `glossaryJson` vynuluje, aby se zobrazil nový kontext a glosář dokumentu,
@@ -79,7 +81,7 @@ export async function applyOcrResultToDocument(
   db: Pick<PrismaClient, '$transaction'>,
   params: ApplyOcrResultParams,
 ): Promise<{ id: string }> {
-  const { documentId, result, language, versionModel, processing } = params;
+  const { documentId, result, language, processing } = params;
 
   for (let attempt = 1; ; attempt++) {
     try {
@@ -89,25 +91,45 @@ export async function applyOcrResultToDocument(
           select: {
             transcription: true,
             context: true,
-            translations: { where: { language }, select: { text: true, context: true } },
+            model: true,
+            translations: {
+              where: { language },
+              select: { text: true, context: true, model: true },
+            },
           },
         });
 
-        const previous: { field: string; content: string }[] = [];
+        // Verze nese model, který přepisovaný obsah vytvořil (ne model nového zpracování).
+        const documentModel = current.model ?? undefined;
+        const currentTranslation = current.translations[0];
+        const translationModel = currentTranslation?.model ?? documentModel;
+
+        const previous: { field: string; content: string; model: string | undefined }[] = [];
         if (current.transcription !== result.transcription) {
-          previous.push({ field: 'transcription', content: current.transcription });
+          previous.push({
+            field: 'transcription',
+            content: current.transcription,
+            model: documentModel,
+          });
         }
         if (current.context !== result.context && (params.versionEmptyContext || current.context)) {
-          previous.push({ field: 'context', content: current.context });
+          previous.push({ field: 'context', content: current.context, model: documentModel });
         }
-        const currentTranslation = current.translations[0];
         if (currentTranslation && currentTranslation.text !== result.translation) {
-          previous.push({ field: `translation:${language}`, content: currentTranslation.text });
+          previous.push({
+            field: `translation:${language}`,
+            content: currentTranslation.text,
+            model: translationModel,
+          });
         }
         // Vlastní kontext překladu se níže nuluje (zobrazí se nový kontext dokumentu).
         // Může nést ruční úpravu nebo placenou opravu (fix-contexts) – jde do historie.
         if (currentTranslation?.context) {
-          previous.push({ field: `context:${language}`, content: currentTranslation.context });
+          previous.push({
+            field: `context:${language}`,
+            content: currentTranslation.context,
+            model: translationModel,
+          });
         }
 
         if (previous.length > 0) {
@@ -124,7 +146,7 @@ export async function applyOcrResultToDocument(
               field: v.field,
               content: v.content,
               source: 'ai_regenerate',
-              model: versionModel,
+              model: v.model,
             })),
           });
         }

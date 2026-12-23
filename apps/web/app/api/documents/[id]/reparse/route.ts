@@ -66,19 +66,17 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     existing[0]?.language ??
     reported ??
     'cs';
-  const model = doc.model ?? undefined;
 
   // Stejný zápis jako regenerace ve workeru (applyOcrResultToDocument): verze
   // předchozího obsahu i zápis v jedné transakci – při selhání uprostřed nesmí
-  // zůstat verze bez změny ani nový přepis se starým překladem. Bez `processing`:
+  // zůstat verze bez změny ani nový přepis se starým překladem. Reparse přepisuje
+  // i ručně upravený obsah – předchozí stav jde do historie s modelem, který ho
+  // vytvořil (čte se v téže transakci). Bez `processing`:
   // metadata zpracování ani `chargedCredits` se nemění, reparse nic nestojí.
   await applyOcrResultToDocument(prisma, {
     documentId: id,
     result: parsed,
     language: lang,
-    // Reparse přepisuje i ručně upravený obsah – předchozí stav jde do historie
-    // s modelem uloženého dokumentu (žádné nové volání modelu neproběhlo).
-    versionModel: model,
     versionEmptyContext: false,
     maxAttempts: MAX_ATTEMPTS,
   });

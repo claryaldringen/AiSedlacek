@@ -94,7 +94,8 @@ describe('POST /api/documents/[id]/reparse', () => {
     mockTxDocFind.mockResolvedValue({
       transcription: 'Starý přepis',
       context: 'Ručně upravený kontext',
-      translations: [{ text: 'Starý překlad' }],
+      model: 'claude-opus-4-6',
+      translations: [{ text: 'Starý překlad', model: 'claude-sonnet-4-6' }],
     });
     mockTxVersionFindFirst.mockResolvedValue({ version: 4 });
     mockTranslationFindMany.mockResolvedValue([{ language: 'cs' }]);
@@ -119,15 +120,21 @@ describe('POST /api/documents/[id]/reparse', () => {
     ]);
     expect(opArgs('documentVersion.createMany')).toEqual({
       data: [
-        { field: 'transcription', content: 'Starý přepis', version: 5 },
-        { field: 'context', content: 'Ručně upravený kontext', version: 6 },
-        { field: 'translation:cs', content: 'Starý překlad', version: 7 },
-      ].map((v) => ({
-        documentId: 'doc-1',
-        source: 'ai_regenerate',
-        model: 'claude-opus-4-6',
-        ...v,
-      })),
+        // Model, který přepisovaný obsah vytvořil (u překladu model překladu)
+        { field: 'transcription', content: 'Starý přepis', version: 5, model: 'claude-opus-4-6' },
+        {
+          field: 'context',
+          content: 'Ručně upravený kontext',
+          version: 6,
+          model: 'claude-opus-4-6',
+        },
+        {
+          field: 'translation:cs',
+          content: 'Starý překlad',
+          version: 7,
+          model: 'claude-sonnet-4-6',
+        },
+      ].map((v) => ({ documentId: 'doc-1', source: 'ai_regenerate', ...v })),
     });
   });
 
@@ -144,7 +151,7 @@ describe('POST /api/documents/[id]/reparse', () => {
 
     expect(mockTxDocFind.mock.calls[0]![0].select.translations).toEqual({
       where: { language: 'cs' },
-      select: { text: true, context: true },
+      select: { text: true, context: true, model: true },
     });
     const { data } = opArgs('documentVersion.createMany') as {
       data: { field: string; content: string; source: string }[];

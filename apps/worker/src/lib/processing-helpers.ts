@@ -172,7 +172,8 @@ const REGENERATE_MAX_ATTEMPTS = 3;
  * Samotný zápis (verze předchozího obsahu, přepis dokumentu, překladu a glosáře
  * v jedné transakci, opakování při kolizi čísla verze) dělá sdílené
  * `applyOcrResultToDocument` (packages/db). Regenerace k němu dodává jazyk jobu
- * a metadata nového zpracování: verze nesou nový model, přepíše se rawResponse,
+ * a metadata nového zpracování: verze předchozího obsahu nesou model, který ho
+ * vytvořil (ne model nového zpracování), přepíše se rawResponse,
  * model, tokeny, čas a `chargedCredits` a nastaví se `batchId = jobId` (značka,
  * že tento job stránku už přegeneroval).
  */
@@ -190,7 +191,6 @@ export async function regenerateDocumentResult(
     documentId,
     result,
     language,
-    versionModel: metadata.model,
     versionEmptyContext: true,
     maxAttempts: REGENERATE_MAX_ATTEMPTS,
     processing: {

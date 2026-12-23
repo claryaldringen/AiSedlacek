@@ -254,7 +254,7 @@ beforeEach(() => {
 });
 
 describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)', () => {
-  it('změna všeho: předchozí hodnoty jako verze s modelem dokumentu, obsah přepsaný, metadata a účtování beze změny', async () => {
+  it('změna všeho: předchozí hodnoty jako verze s modelem, který je vytvořil, obsah přepsaný, metadata a účtování beze změny', async () => {
     const before = given();
 
     const res = await reparse();
@@ -266,7 +266,7 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
     expect(newVersions()).toEqual([
       [5, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-starý'],
       [6, 'context', 'starý kontext', 'ai_regenerate', 'claude-starý'],
-      [7, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-starý'],
+      [7, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
     // rawResponse, model, tokeny, čas, batchId ani chargedCredits se nemění
     expect(fake.state.store.document).toEqual({
@@ -320,7 +320,7 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
     await reparse();
 
     expect(newVersions()).toEqual([
-      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-starý'],
+      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
     expect(translation('cs')).toMatchObject({ text: 'nový překlad' });
   });
@@ -335,7 +335,7 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
     await reparse();
 
     expect(newVersions()).toEqual([
-      [5, 'context:cs', 'vlastní kontext překladu', 'ai_regenerate', 'claude-starý'],
+      [5, 'context:cs', 'vlastní kontext překladu', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
     expect(translation('cs')).toMatchObject({ context: null, glossaryJson: null });
   });
@@ -407,12 +407,25 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
     expect(fake.state.store.document['context']).toBe('nový kontext');
   });
 
-  it('dokument bez modelu: verze bez modelu', async () => {
+  it('dokument bez modelu: verze přepisu a kontextu bez modelu, verze překladu s modelem překladu', async () => {
     fake.state.store.document['model'] = null;
 
     await reparse();
 
-    expect(newVersions().map((v) => v[4])).toEqual([undefined, undefined, undefined]);
+    expect(newVersions().map((v) => v[4])).toEqual([undefined, undefined, 'claude-sonnet-starý']);
+  });
+
+  it('překlad bez modelu: verze překladu i jeho kontextu nese model dokumentu', async () => {
+    Object.assign(translation('cs')!, { model: null, context: 'vlastní kontext překladu' });
+
+    await reparse();
+
+    expect(newVersions().map((v) => [v[1], v[4]])).toEqual([
+      ['transcription', 'claude-starý'],
+      ['context', 'claude-starý'],
+      ['translation:cs', 'claude-starý'],
+      ['context:cs', 'claude-starý'],
+    ]);
   });
 
   it('dokument bez verzí: číslování začíná od 1', async () => {
@@ -442,7 +455,7 @@ describe('POST /api/documents/[id]/reparse – výsledný stav (charakterizace)'
       [5, 'translation:en', 'souběžná ruční úprava', 'manual_edit', undefined],
       [6, 'transcription', 'starý přepis', 'ai_regenerate', 'claude-starý'],
       [7, 'context', 'starý kontext', 'ai_regenerate', 'claude-starý'],
-      [8, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-starý'],
+      [8, 'translation:cs', 'starý překlad', 'ai_regenerate', 'claude-sonnet-starý'],
     ]);
   });
 

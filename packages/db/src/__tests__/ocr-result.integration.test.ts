@@ -117,7 +117,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      versionModel: 'nový-model',
       versionEmptyContext: true,
       maxAttempts: 3,
       processing: {
@@ -137,7 +136,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      versionModel: 'starý-model',
       versionEmptyContext: false,
       maxAttempts: 5,
     };
@@ -206,10 +204,11 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     const after = await load(id);
     expect(after.versions).toEqual([
       ...before.versions,
-      [3, 'transcription', 'starý přepis', 'ai_regenerate', 'nový-model'],
-      [4, 'context', 'starý kontext', 'ai_regenerate', 'nový-model'],
-      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'nový-model'],
-      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'nový-model'],
+      // Model, který přepisovaný obsah vytvořil – ne model nového zpracování
+      [3, 'transcription', 'starý přepis', 'ai_regenerate', 'starý-model'],
+      [4, 'context', 'starý kontext', 'ai_regenerate', 'starý-model'],
+      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'model-retranslace'],
+      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'model-retranslace'],
     ]);
     expect(after.doc).toMatchObject({
       id,
@@ -253,8 +252,8 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
     expect(after.versions.slice(2)).toEqual([
       [3, 'transcription', 'starý přepis', 'ai_regenerate', 'starý-model'],
       [4, 'context', 'starý kontext', 'ai_regenerate', 'starý-model'],
-      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'starý-model'],
-      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'starý-model'],
+      [5, 'translation:cs', 'starý překlad', 'ai_regenerate', 'model-retranslace'],
+      [6, 'context:cs', 'vlastní kontext českého překladu', 'ai_regenerate', 'model-retranslace'],
     ]);
     expect(after.doc).toMatchObject({
       transcription: 'nový přepis',
