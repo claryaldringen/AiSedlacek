@@ -117,7 +117,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      versionEmptyContext: true,
       maxAttempts: 3,
       processing: {
         rawResponse: 'nová odpověď',
@@ -136,7 +135,6 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       documentId,
       result,
       language: 'cs',
-      versionEmptyContext: false,
       maxAttempts: 5,
     };
   }
@@ -274,6 +272,21 @@ describe.skipIf(!url)('applyOcrResultToDocument proti PostgreSQL', () => {
       glossaryJson: null,
     });
     expect(after.en).toEqual(before.en);
+  });
+
+  it('prázdný předchozí kontext dokumentu: žádná prázdná verze, kontext se přepíše', async () => {
+    const id = await seedDocument();
+    await prisma.document.update({ where: { id }, data: { context: '' } });
+
+    await apply(prisma, regenerateParams(id));
+
+    const after = await load(id);
+    expect(after.versions.slice(2).map((v) => v[1])).toEqual([
+      'transcription',
+      'translation:cs',
+      'context:cs',
+    ]);
+    expect(after.doc.context).toBe('nový kontext');
   });
 
   it('opakované použití téhož výsledku: žádná další verze, glosář se nezdvojí', async () => {

@@ -376,12 +376,13 @@ describe('regenerateDocumentResult – výsledný stav (charakterizace)', () => 
     expect(translation('en')).toEqual(before.translations[1]);
   });
 
-  it('prázdný předchozí kontext dokumentu se i tak uloží jako (prázdná) verze', async () => {
+  it('prázdný předchozí kontext dokumentu se jako verze neukládá', async () => {
     fake.state.store.document['context'] = '';
 
     await regenerate({ transcription: 'starý přepis', translation: 'starý překlad' });
 
-    expect(newVersions()).toEqual([[5, 'context', '', 'ai_regenerate', 'claude-starý']]);
+    expect(newVersions()).toEqual([]);
+    expect(fake.state.store.document['context']).toBe('nový kontext');
   });
 
   it('překlad bez modelu: verze překladu nese dosavadní model dokumentu, ne nový', async () => {

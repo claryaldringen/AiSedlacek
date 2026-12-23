@@ -47,14 +47,12 @@ const reparse: ApplyOcrResultParams = {
   documentId: 'doc-1',
   result,
   language: 'cs',
-  versionEmptyContext: false,
   maxAttempts: 5,
 };
 
 /** Parametry regenerace: s metadaty nového zpracování. */
 const regenerate: ApplyOcrResultParams = {
   ...reparse,
-  versionEmptyContext: true,
   maxAttempts: 3,
   processing: {
     rawResponse: 'nová odpověď',
@@ -233,21 +231,20 @@ describe('applyOcrResultToDocument', () => {
   });
 
   it.each([
-    [true, [['context', '']]],
-    [false, []],
-  ])('prázdný předchozí kontext, versionEmptyContext=%s', async (versionEmptyContext, expected) => {
+    ['reparse', reparse],
+    ['regenerace', regenerate],
+  ])('prázdný předchozí kontext se jako verze neukládá (%s)', async (_name, params) => {
     findDocument.mockResolvedValue({
       transcription: 'nový přepis',
       context: '',
+      model: 'model-dokumentu',
       translations: [],
     });
 
-    await applyOcrResultToDocument(db, { ...reparse, versionEmptyContext });
+    await applyOcrResultToDocument(db, params);
 
-    const written = createVersions.mock.calls[0]?.[0].data ?? [];
-    expect(written.map((v: { field: string; content: string }) => [v.field, v.content])).toEqual(
-      expected,
-    );
+    expect(createVersions).not.toHaveBeenCalled();
+    expect(opArgs('document.update')).toMatchObject({ data: { context: 'nový kontext' } });
   });
 
   it('překlad v daném jazyce neexistuje: žádná verze překladu, čísla od 1 u dokumentu bez verzí', async () => {

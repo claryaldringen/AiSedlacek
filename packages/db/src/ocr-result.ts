@@ -32,12 +32,6 @@ export interface ApplyOcrResultParams {
    * `result.translationLanguage` se tu nečte (výstup modelu není důvěryhodný).
    */
   language: string;
-  /**
-   * Zda se jako verze ukládá i PRÁZDNÝ předchozí kontext dokumentu, když se mění.
-   * Regenerace ve workeru ano, reparse ne – historický rozdíl obou kopií,
-   * zachovaný do rozhodnutí vlastníka.
-   */
-  versionEmptyContext: boolean;
   /** Kolikrát se transakce nejvýš provede při kolizi čísla verze (P2002). */
   maxAttempts: number;
   /**
@@ -57,8 +51,8 @@ export interface ApplyOcrResultParams {
  * Společné pro regeneraci ve workeru a reparse ve webu.
  *
  * V jedné transakci:
- *  - předchozí `transcription`, `context` a `translation:<jazyk>` (jen pole, která
- *    se mění) a neprázdný vlastní kontext přepisovaného překladu (`context:<jazyk>`,
+ *  - předchozí `transcription`, `context` (jen neprázdný) a `translation:<jazyk>`
+ *    (jen pole, která se mění) a neprázdný vlastní kontext přepisovaného překladu (`context:<jazyk>`,
  *    i když se text překladu nemění – kontext se nuluje vždy) uloží jako verze se
  *    zdrojem `ai_regenerate`, s čísly navazujícími na poslední verzi dokumentu.
  *    Verze nese model, který přepisovaný obsah vytvořil – ne model nového
@@ -112,7 +106,8 @@ export async function applyOcrResultToDocument(
             model: documentModel,
           });
         }
-        if (current.context !== result.context && (params.versionEmptyContext || current.context)) {
+        // Prázdný předchozí kontext není co obnovovat – jako verze se neukládá.
+        if (current.context && current.context !== result.context) {
           previous.push({ field: 'context', content: current.context, model: documentModel });
         }
         if (currentTranslation && currentTranslation.text !== result.translation) {

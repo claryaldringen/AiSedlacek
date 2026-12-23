@@ -77,7 +77,6 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
     documentId: id,
     result: parsed,
     language: lang,
-    versionEmptyContext: false,
     maxAttempts: MAX_ATTEMPTS,
   });
 

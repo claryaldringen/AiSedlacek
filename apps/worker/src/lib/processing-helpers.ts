@@ -191,7 +191,6 @@ export async function regenerateDocumentResult(
     documentId,
     result,
     language,
-    versionEmptyContext: true,
     maxAttempts: REGENERATE_MAX_ATTEMPTS,
     processing: {
       rawResponse,
