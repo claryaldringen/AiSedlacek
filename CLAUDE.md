@@ -240,16 +240,23 @@ Cílový stav (nový kód ho dodržuje; známé výjimky níže jsou dluh, ne vz
 
 Známé výjimky (zatím neodstraněné):
 
-- **Přímá volání Claude mimo `packages/ocr`:** `apps/web/app/api/documents/[id]/chat/route.ts`,
-  `apps/web/app/api/collections/[id]/fetch-context/route.ts`,
-  `apps/web/app/api/collections/[id]/extract-metadata/route.ts` a `apps/worker/src/lib/llm.ts`
-  (klient v `apps/worker/src/lib/anthropic.ts`).
 - **Aplikace OCR výsledku na dokument s verzemi dvakrát:** reparse
   (`apps/web/app/api/documents/[id]/reparse/route.ts`) a regenerate ve workeru
   (`apps/worker/src/lib/processing-helpers.ts`).
 
 Sdílený kód, který se nesmí znovu kopírovat (dřív výjimky):
 
+- **Klient Claude a textová volání** – `packages/ocr/src/claude.ts` (`@ai-sedlacek/ocr/claude`, bez sharp,
+  Prismy a billingu): jediné místo, které vytváří klienta SDK (`createClaudeClient`, ve workeru
+  `sharedClaudeClient`), staví textový požadavek (`createTextMessage` nestreamovaně, `openTextStream` /
+  `streamTextMessage` streamem), čte text jen z bloků `text`, hlídá limit ticha streamu (`watchStream`)
+  a přerušený stream převádí na spotřebu k vyúčtování (`LlmStreamInterruptedError`). OCR požadavek staví
+  `packages/ocr/src/process.ts` nad stejným klientem a hlídačem. Routy a handlery SDK nevolají – předají
+  model a `effort` z `models.ts`, limit z `llm-limits.ts` a zprávy; rezervace, vyúčtování a vyhodnocení
+  `stopReason` zůstávají u nich. `@anthropic-ai/sdk` se mimo `packages/ocr` importuje jen kvůli třídě
+  chyby `APIError` (`apps/web/lib/infrastructure/llm-errors.ts`, `apps/worker/src/lib/job-error.ts`).
+  Celý objekt požadavku pro každé místo volání hlídají `llm-request-params.test.ts` (web),
+  `llm-request.test.ts` (worker) a `request-params.test.ts` (OCR).
 - **Texty promptů** – všechny (systémové i šablony zpráv pro OCR, retranslaci, kontexty, metadata a chat)
   jsou v `packages/shared/src/prompts/` (vstup `index.ts`, export přes `@ai-sedlacek/shared`); routy
   a handlery jen volají `build…Prompt()`. Znění promptu je chování produktu: přesný text odeslaný do API

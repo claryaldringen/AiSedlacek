@@ -55,6 +55,7 @@ process-pages.ts (worker)
   → processWithClaudeBatch(images, userPrompt, { previousContext, mode, language })
        → prepareImage() pro každý obrázek dávky
        → client.beta.messages.stream() – OCR_MODEL, effort, serverový fallback
+         (klient a hlídač streamu z packages/ocr/src/claude.ts)
        → parseOcrJsonBatchChecked() – JSONL → výsledky podle imageIndex
   → vyúčtování skutečné spotřeby (TokenTransaction), uvolnění zbytku rezervace
   → uložení Document + Translation + GlossaryEntry + DocumentVersion
@@ -68,6 +69,21 @@ Model `TEXT_MODEL` z `packages/shared/src/models.ts` (aktuálně Sonnet 5.6 s `e
 thinking je vždy zapnutý a počítá se do výstupu). Limity výstupu
 jsou na jednom místě v `packages/shared/src/llm-limits.ts` (`LLM_MAX_TOKENS`) – podle nich
 se počítá i rezervace kreditu.
+
+SDK volá jediné místo – `packages/ocr/src/claude.ts` (`@ai-sedlacek/ocr/claude`); routy
+a handlery mu předají model, limit, `effort` a zprávy a samy řeší účtování:
+
+| Místo volání                        | Funkce                         | Volání SDK             | Klient                               | Limit ticha streamu            | Výstup přerušeného streamu                  |
+| ----------------------------------- | ------------------------------ | ---------------------- | ------------------------------------ | ------------------------------ | ------------------------------------------- |
+| worker (`lib/llm.ts`)               | `streamTextMessage`            | `messages.stream`      | sdílený pro proces                   | 10 min                         | text ze snapshotu, 3 znaky/token            |
+| chat                                | `openTextStream`               | `messages.stream`      | nový na request                      | žádný (stream ukončuje klient) | text odeslaný klientovi, 3 znaky/token      |
+| `fetch-context`, `extract-metadata` | `createTextMessage`            | `messages.create`      | nový na request (kontext i metadata) | – (nestreamované, timeout SDK) | –                                           |
+| OCR (`packages/ocr/src/process.ts`) | `processWithClaude` / `…Batch` | `beta.messages.stream` | nový na volání                       | 10 min                         | text i thinking ze snapshotu, 4 znaky/token |
+
+Klient je vždy výchozí `new Anthropic()` (klíč z prostředí, timeout 10 min, 2 opakování).
+Text odpovědi se čte jen z bloků `text`; `stopReason` (`max_tokens`, `refusal`) vyhodnocuje
+volající. Přerušení streamu po `message_start` vyhodí `LlmStreamInterruptedError` se spotřebou
+(výstup nejvýš `max_tokens` volání), chyba před ním projde beze změny.
 
 | Úloha                                                     | Kde běží                   | Soubor                                                                                    |
 | --------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
