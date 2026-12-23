@@ -1957,10 +1957,18 @@ function WorkspaceContent(): React.JSX.Element {
           collectionName={selectedCollection.name}
           initialContext={selectedCollection.context}
           initialContextUrls={selectedCollection.contextUrls}
-          onSaved={(context, contextUrls) => {
+          onSaved={(context, contextUrls, contextLanguage) => {
             setCollections((prev) =>
               prev.map((c) =>
-                c.id === selectedCollection.id ? { ...c, context, contextUrls } : c,
+                c.id === selectedCollection.id
+                  ? {
+                      ...c,
+                      context,
+                      contextUrls,
+                      // Obnovení verze vrací i jazyk – podle něj se nabízí překlad kontextu
+                      ...(contextLanguage !== undefined ? { contextLanguage } : {}),
+                    }
+                  : c,
               ),
             );
             setContextDialogOpen(false);

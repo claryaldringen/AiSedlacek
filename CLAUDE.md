@@ -78,7 +78,7 @@ worker odmítne start) a agentní tok CLI `ais prompt` → `ais submit` (`POST /
 - **Správa svazků** – drag & drop, grid/list, klávesové zkratky, hromadné OCR s průběhem
 - **Kontext svazku** – generování AI, import z URL, oprava kontextů stránek, překlad
 - **Inline editace** – markdown editor; chyby uložení se zobrazí a editor zůstane otevřený
-- **Verzování** – každá změna ukládá předchozí stav (pole `transcription`, `context`, `translation:<lang>`)
+- **Verzování** – každá změna ukládá předchozí stav (pole `transcription`, `context`, `translation:<lang>`); stejně tak kontext svazku (ruční úprava, generování, import, překlad) – „Historie“ v dialogu kontextu, obnovení verze uloží současný stav
 - **Veřejné sdílení** – `/view/<slug>` pro svazek i stránku; archivované stránky se nezobrazují
 - **Billing** – `/workspace/billing`, zůstatek kreditů, Stripe/Fio/QR
 
@@ -89,7 +89,8 @@ worker odmítne start) a agentní tok CLI `ais prompt` → `ais submit` (`POST /
 ```
 User 1──N Collection 1──N Page 1──1 Document 1──N Translation
   │            │                       ├──N GlossaryEntry
-  │            └──N WorkspaceItem      └──N DocumentVersion
+  │            ├──N WorkspaceItem      └──N DocumentVersion
+  │            └──N CollectionVersion  (historie kontextu svazku)
   ├──N WorkspaceMember N──1 Workspace
   ├──N ProcessingJob
   ├──N TokenTransaction        (ledger – zůstatek = součet)
@@ -105,6 +106,7 @@ PublicSlug (slug → collection | page)
 | **Document**         | unikátní je `pageId` (1:1 se stránkou), `hash` je jen index. `rawResponse` (u dávek výstup celé dávky – nevracet v API), `batchId`, tokeny, model, `chargedCredits` (skutečný odečet za aktuální výsledek; null = starší dokument, UI cenu odhadne) |
 | **Translation**      | unikátní `[documentId, language]`, volitelně vlastní `context` a `glossaryJson`                                                                                                                                                                     |
 | **DocumentVersion**  | `version` auto-increment per dokument (retry na kolizi), `source`: ai_initial, ai_retranslate, ai_regenerate, manual_edit                                                                                                                           |
+| **CollectionVersion** | historie `Collection.context`: stav před změnou (`content`, `contextLanguage`, `contextUrls`), `version` per svazek, `source` = změna, která ho nahradila: manual_edit, ai_generate, ai_import, ai_translate, restore. Zápis jen přes `writeCollectionContext` (`packages/db/src/collection-versioning.ts`) ve stejné transakci jako přepis kontextu; metadata svazku se neverzují. Staré verze se nepromazávají (ruční kontext má strop 100 000 znaků) |
 | **ProcessingJob**    | `type`: ocr, retranslate, generate-context, fix-contexts, translate-context; `jobData` (JSON)                                                                                                                                                       |
 | **TokenTransaction** | idempotence přes `@@unique([userId, referenceId])`; u spotřeby `model`, tokeny a `collectionId` – cena svazku = součet odečtů (+ odhad u dokumentů bez `chargedCredits`)                                                                            |
 | **CreditHold**       | `status`: active, settled, released. Volný kredit = zůstatek − aktivní rezervace. Osiřelé rezervace uvolňuje úklid přerušených jobů (`jobId`) a TTL (`expiresAt`)                                                                                   |
@@ -122,7 +124,7 @@ v `lib/infrastructure/authz.ts`, u stránek/dokumentů přes `page.userId`).
 | auth        | `[...nextauth]`, `register`, `verify-email` (jen přesměruje starší odkazy na login), `send-verification`, `forgot-password`, `reset-password`, `cli/code` + `cli/exchange` (`ais login` – jednorázový kód s PKCE, token není v URL; CLI ≤ 0.2.0 se už nepřihlásí), `cli/token` (jen DELETE – `ais logout`), `cli/tokens` (DELETE ze session – odhlásit všechna CLI), `cli/me` |
 | pages       | `GET/upload`, `upload-url` (CLI), `import-url`, `prefetch`, `discover-urls`, `detect-blank`, `search`, `[id]` (GET/PATCH/DELETE), `[id]/result` (agentní OCR), `process` (POST/GET), `process/status` (stav i zrušení jobu)                                                                                                                                                   |
 | documents   | `[id]` (GET/PATCH – dokument se nikdy nemaže), `[id]/retranslate`, `[id]/reparse`, `[id]/versions`, `[id]/chat` (SSE)                                                                                                                                                                                                                                                         |
-| collections | `GET` (`?workspaceId=` povinné)/`POST`, `[id]`, `[id]/generate-context`, `[id]/fetch-context`, `[id]/translate-context`, `[id]/fix-document-contexts`, `[id]/extract-metadata`                                                                                                                                                                                                |
+| collections | `GET` (`?workspaceId=` povinné)/`POST`, `[id]`, `[id]/generate-context`, `[id]/fetch-context`, `[id]/translate-context`, `[id]/fix-document-contexts`, `[id]/extract-metadata`, `[id]/versions` (přehled verzí kontextu bez textů), `[id]/versions/[versionId]` (text verze), `[id]/versions/[versionId]/restore` (POST) – historie kontextu jen pro vlastníka svazku |
 | billing     | `balance`, `checkout`, `webhook` (Stripe, ověřený podpis), `fio-check` (Fio API, výpis sdílený 32 s)                                                                                                                                                                                                                                                                          |
 | ostatní     | `workspaces`, `workspaces/[id]`, `workspaces/[id]/items`, `workspaces/[id]/members/[userId]` (DELETE – odebrání člena / opuštění), `workspaces/[id]/invite-code` (POST – nový kód), `workspaces/join`, `user/locale`, `prompts`, `images/[...path]` (legacy URL)                                                                                                              |
 

@@ -6,12 +6,22 @@ import { PUBLIC_WORKSPACE_ID } from '@/lib/infrastructure/workspace';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { canReadCollection } from '@/lib/infrastructure/authz';
 import { invalidatePublicCollections } from '@/lib/public-collections';
+import {
+  isCollectionVersionCollision,
+  withCollectionVersionRetry,
+  writeCollectionContext,
+} from '@/lib/infrastructure/collection-versioning';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 // Datace rukopisu – záporné roky = př. n. l.
 const MIN_YEAR = -3000;
 const MAX_YEAR = 3000;
+
+// Strop délky ručně uloženého kontextu (stejný jako u textů v chatu a retranslaci).
+// Každá změna ukládá předchozí text do historie verzí – bez stropu by šlo
+// opakovaným ukládáním obřího textu nafouknout tabulku CollectionVersion.
+const MAX_CONTEXT_CHARS = 100_000;
 
 export async function GET(request: NextRequest, { params }: RouteContext): Promise<NextResponse> {
   const t = await getApiTranslations(request, 'api');
@@ -125,6 +135,14 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
       data.description = description.trim();
     }
     if (typeof context === 'string') {
+      // Jen při změně textu – delší kontext z dřívějška jde dál ukládat beze změny
+      // (např. s úpravou seznamu URL).
+      if (context !== collection.context && context.length > MAX_CONTEXT_CHARS) {
+        return NextResponse.json(
+          { error: t('contextTooLong', { max: MAX_CONTEXT_CHARS }) },
+          { status: 400 },
+        );
+      }
       data.context = context;
     }
     if (Array.isArray(contextUrls)) {
@@ -224,45 +242,65 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
     const effectiveIsPublic =
       typeof data.isPublic === 'boolean' ? data.isPublic : collection.isPublic;
 
-    if (sharingFieldsPresent) {
-      const updated = await prisma.$transaction(async (tx) => {
-        await tx.publicSlug.deleteMany({ where: { targetId: id } });
+    // Změna textu kontextu ukládá předchozí stav do historie verzí – ve stejné
+    // transakci jako zápis (writeCollectionContext), spolu s ostatními poli.
+    const { context: newContext, ...otherData } = data;
 
-        if (effectiveIsPublic && resolvedSlug) {
-          await tx.publicSlug.create({
-            data: {
-              slug: resolvedSlug,
-              targetType: 'collection',
-              targetId: id,
-            },
-          });
+    if (sharingFieldsPresent || newContext !== undefined) {
+      const updated = await withCollectionVersionRetry(() =>
+        prisma.$transaction(async (tx) => {
+          if (sharingFieldsPresent) {
+            await tx.publicSlug.deleteMany({ where: { targetId: id } });
 
-          // Add to public workspace (ensure it exists first)
-          await tx.workspace.upsert({
-            where: { id: PUBLIC_WORKSPACE_ID },
-            create: { id: PUBLIC_WORKSPACE_ID, name: 'Veřejné dokumenty', type: 'public' },
-            update: {},
-          });
-          // Use upsert-like pattern: delete then create to avoid unique constraint errors
-          await tx.workspaceItem.deleteMany({
-            where: { workspaceId: PUBLIC_WORKSPACE_ID, collectionId: id },
-          });
-          await tx.workspaceItem.create({
-            data: { workspaceId: PUBLIC_WORKSPACE_ID, collectionId: id },
-          });
-        } else {
-          // Remove from public workspace when unpublishing
-          await tx.workspaceItem.deleteMany({
-            where: { workspaceId: PUBLIC_WORKSPACE_ID, collectionId: id },
-          });
-        }
+            if (effectiveIsPublic && resolvedSlug) {
+              await tx.publicSlug.create({
+                data: {
+                  slug: resolvedSlug,
+                  targetType: 'collection',
+                  targetId: id,
+                },
+              });
 
-        return tx.collection.update({
-          where: { id },
-          data,
-        });
-      });
-      invalidatePublicCollections();
+              // Add to public workspace (ensure it exists first)
+              await tx.workspace.upsert({
+                where: { id: PUBLIC_WORKSPACE_ID },
+                create: { id: PUBLIC_WORKSPACE_ID, name: 'Veřejné dokumenty', type: 'public' },
+                update: {},
+              });
+              // Use upsert-like pattern: delete then create to avoid unique constraint errors
+              await tx.workspaceItem.deleteMany({
+                where: { workspaceId: PUBLIC_WORKSPACE_ID, collectionId: id },
+              });
+              await tx.workspaceItem.create({
+                data: { workspaceId: PUBLIC_WORKSPACE_ID, collectionId: id },
+              });
+            } else {
+              // Remove from public workspace when unpublishing
+              await tx.workspaceItem.deleteMany({
+                where: { workspaceId: PUBLIC_WORKSPACE_ID, collectionId: id },
+              });
+            }
+          }
+
+          if (newContext === undefined) {
+            return tx.collection.update({ where: { id }, data });
+          }
+
+          const { updated: written } = await writeCollectionContext(tx, {
+            collectionId: id,
+            context: newContext,
+            source: 'manual_edit',
+            data: otherData,
+          });
+          // Svazek mezitím zmizel (smazání v jiném požadavku) – stejná odpověď
+          // jako dřív přes chybu `update` (P2025 → 500 by byla horší).
+          return written ? tx.collection.findUnique({ where: { id } }) : null;
+        }),
+      );
+      if (sharingFieldsPresent) invalidatePublicCollections();
+      if (!updated) {
+        return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });
+      }
       return NextResponse.json(updated);
     }
 
@@ -277,7 +315,9 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
       typeof err === 'object' &&
       err !== null &&
       'code' in err &&
-      (err as { code: string }).code === 'P2002'
+      (err as { code: string }).code === 'P2002' &&
+      // Kolize čísla verze kontextu (po vyčerpání opakování) není obsazený slug.
+      !isCollectionVersionCollision(err)
     ) {
       return NextResponse.json({ error: t('slugTaken') }, { status: 409 });
     }

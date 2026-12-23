@@ -106,6 +106,7 @@ model Collection {
   abstract          String?   // Krátký shrnující popis
 
   workspaceItems WorkspaceItem[]
+  versions       CollectionVersion[]
 
   @@index([userId])
 }
@@ -210,6 +211,28 @@ model DocumentVersion {
 
   @@index([documentId])
   @@unique([documentId, version])
+}
+
+// Historie kontextu svazku – před každým přepsáním Collection.context se sem
+// uloží předchozí stav (zápis jen přes packages/db/src/collection-versioning.ts).
+model CollectionVersion {
+  id           String     @id @default(cuid())
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  version      Int
+  createdAt    DateTime   @default(now())
+
+  // Stav kontextu před změnou
+  content         String
+  contextLanguage String?
+  contextUrls     String[]
+
+  // Změna, která tento stav nahradila: manual_edit, ai_generate, ai_import,
+  // ai_translate, restore; model = model, který nový text vytvořil (jen AI)
+  source String
+  model  String?
+
+  @@unique([collectionId, version])
 }
 
 model PublicSlug {

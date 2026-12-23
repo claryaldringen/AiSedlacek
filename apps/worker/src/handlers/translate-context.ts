@@ -68,7 +68,7 @@ ${collection.context}`,
     },
   );
 
-  // Kontext svazku nemá historii a překlad nahrazuje originál – přepsat ho smí
+  // Překlad nahrazuje originál (ten zůstane v historii verzí) – přepsat ho smí
   // jen kompletní, neprázdný výstup (DAT-2).
   const context = response.text.trim();
   if (response.stopReason !== 'end_turn' || context === '') {
@@ -81,6 +81,8 @@ ${collection.context}`,
     baseContext,
     context,
     contextLanguage: targetLanguage,
+    source: 'ai_translate',
+    model: response.model,
   });
 
   // Mark job as completed (zrušený job se nepřepisuje)

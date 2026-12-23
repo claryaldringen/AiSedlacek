@@ -9,6 +9,10 @@ import { publicLlmError } from '@/lib/infrastructure/llm-errors';
 import { safeFetch, readBodyWithLimit, UnsafeUrlError } from '@/lib/infrastructure/safe-fetch';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import {
+  withCollectionVersionRetry,
+  writeCollectionContext,
+} from '@/lib/infrastructure/collection-versioning';
+import {
   LLM_MAX_TOKENS,
   TEXT_MODEL,
   TEXT_EFFORT,
@@ -210,8 +214,8 @@ ${newContent}`;
     .join('')
     .trim();
 
-  // Kontext svazku nemá historii – přepsat ho smí jen kompletní, neprázdný výstup.
-  // Useknutý (max_tokens) nebo prázdný výsledek by stávající kontext nenávratně zničil.
+  // Přepsat kontext smí jen kompletní, neprázdný výstup – useknutý (max_tokens)
+  // nebo prázdný výsledek by se jinak stal aktuálním kontextem svazku.
   if (response.stop_reason !== 'end_turn' || context === '') {
     console.warn(
       `[fetch-context] Neúplný výstup modelu (stop_reason=${response.stop_reason}, ${context.length} znaků) – kontext svazku ${id} se nemění`,
@@ -232,11 +236,22 @@ ${newContent}`;
     request.headers.get('Accept-Language')?.split(',')[0]?.split('-')[0] ||
     'cs';
 
-  // Save to collection
-  await prisma.collection.update({
-    where: { id },
-    data: { context, contextLanguage: locale, contextUrls: updatedUrls },
-  });
+  // Save to collection – předchozí kontext jde ve stejné transakci do historie verzí
+  const { updated } = await withCollectionVersionRetry(() =>
+    prisma.$transaction((tx) =>
+      writeCollectionContext(tx, {
+        collectionId: id,
+        context,
+        source: 'ai_import',
+        model: response.model,
+        data: { contextLanguage: locale, contextUrls: updatedUrls },
+      }),
+    ),
+  );
+  if (!updated) {
+    // Svazek byl během volání modelu smazán
+    return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });
+  }
 
   // Extract structured metadata from context (fire-and-forget)
   void extractMetadata(client, context, id, userId);

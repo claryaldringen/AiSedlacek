@@ -779,13 +779,13 @@ export function ResultViewer({
             </summary>
             <div className="p-4">
               <VersionHistory
-                documentId={result.id}
+                target={{ kind: 'document', id: result.id }}
                 refreshKey={versionsRefreshKey}
                 onRestore={
                   // Obnova překladu/transkripce by se během retranslace srazila s jobem.
                   readOnly || retranslating
                     ? undefined
-                    : (field, content) => {
+                    : ({ field, content }) => {
                         if (field === 'transcription') {
                           void handleTranscriptionSave(content);
                         } else if (field.startsWith('translation:')) {

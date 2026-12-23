@@ -7,6 +7,7 @@ import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/infrastructure/api-client';
 import { SAFE_MARKDOWN_COMPONENTS } from '@/lib/markdown';
 import { useDialogEscape } from '@/lib/use-dialog-escape';
+import { VersionHistory, type RestorableVersion } from './VersionHistory';
 
 interface CollectionContextDialogProps {
   isOpen: boolean;
@@ -15,7 +16,11 @@ interface CollectionContextDialogProps {
   collectionName: string;
   initialContext: string;
   initialContextUrls: string[];
-  onSaved: (context: string, contextUrls: string[]) => void;
+  /**
+   * `contextLanguage` jen když se změnil spolu s textem (obnovení verze);
+   * `undefined` = jazyk zůstává.
+   */
+  onSaved: (context: string, contextUrls: string[], contextLanguage?: string | null) => void;
 }
 
 export function CollectionContextDialog({
@@ -38,6 +43,9 @@ export function CollectionContextDialog({
   const [fetching, setFetching] = useState(false);
   const [merging, setMerging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Historie verzí kontextu místo editoru/náhledu
+  const [showHistory, setShowHistory] = useState(false);
+  const [restoring, setRestoring] = useState(false);
 
   // Formulář se nastavuje jen při otevření (nebo přepnutí svazku). Rodič seznam
   // svazků pravidelně znovu načítá a `initialContextUrls` je pokaždé nové pole –
@@ -64,6 +72,7 @@ export function CollectionContextDialog({
       setTextInput('');
       setEditing(!initial.context);
       setError(null);
+      setShowHistory(false);
     } else if (!editingRef.current) {
       // Kontext se změnil na serveru (doběhlé generování) a uživatel ho
       // needituje – ukázat aktuální; rozepsaná pole zůstávají.
@@ -75,7 +84,7 @@ export function CollectionContextDialog({
   // Escape nezavírá dialog s rozepsaným textem ani během ukládání/stahování.
   const hasDraft =
     (editing && context !== initialContext) || textInput.trim() !== '' || urlInput.trim() !== '';
-  useDialogEscape(isOpen && !hasDraft && !saving && !fetching && !merging, onClose);
+  useDialogEscape(isOpen && !hasDraft && !saving && !fetching && !merging && !restoring, onClose);
 
   const handleSave = useCallback(async () => {
     setSaving(true);
@@ -163,6 +172,53 @@ export function CollectionContextDialog({
     }
   }, [t, tc, collectionId, textInput, contextUrls, onSaved]);
 
+  // Obnovení verze je změna kontextu na serveru: současný stav se tam uloží
+  // do historie a svazek dostane text, jazyk i zdroje zvolené verze.
+  // Chybu vyhazuje – VersionHistory ji ukáže přímo u obnovované verze.
+  const handleRestore = useCallback(
+    async (version: RestorableVersion) => {
+      setRestoring(true);
+      setError(null);
+      try {
+        const res = await apiFetch(
+          `/api/collections/${collectionId}/versions/${version.id}/restore`,
+          { method: 'POST' },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          context?: unknown;
+          contextUrls?: unknown;
+          contextLanguage?: unknown;
+          error?: unknown;
+        };
+        if (!res.ok || typeof data.context !== 'string') {
+          throw new Error(typeof data.error === 'string' ? data.error : t('restoreFailed'));
+        }
+        const restoredUrls = Array.isArray(data.contextUrls)
+          ? data.contextUrls.filter((u): u is string => typeof u === 'string')
+          : [];
+        const restoredLanguage =
+          typeof data.contextLanguage === 'string' ? data.contextLanguage : null;
+        setContext(data.context);
+        setContextUrls(restoredUrls);
+        setEditing(!data.context);
+        setShowHistory(false);
+        // Jazyk se obnovuje s textem – rodič podle něj nabízí překlad kontextu.
+        onSaved(data.context, restoredUrls, restoredLanguage);
+      } finally {
+        setRestoring(false);
+      }
+    },
+    [t, collectionId, onSaved],
+  );
+
+  // Zahození rozepsané úpravy (z historie – obnovit verzi jde až bez konceptu).
+  const handleDiscardDraft = useCallback(() => {
+    setContext(initialRef.current.context);
+    setUrlInput('');
+    setTextInput('');
+    setEditing(!initialRef.current.context);
+  }, []);
+
   const handleRemoveUrl = useCallback((urlToRemove: string) => {
     setContextUrls((prev) => prev.filter((u) => u !== urlToRemove));
   }, []);
@@ -242,7 +298,32 @@ export function CollectionContextDialog({
             </div>
           )}
 
-          {editing ? (
+          {showHistory ? (
+            <div>
+              <p className="mb-3 text-xs text-slate-400">{t('contextHistoryHint')}</p>
+              {/* Obnovení by rozepsanou úpravu zahodilo (do historie jde text z DB,
+                  ne koncept) – nejdřív ji uložit nebo zahodit. */}
+              {hasDraft && (
+                <div
+                  className="mb-3 flex flex-wrap items-center gap-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+                  role="status"
+                >
+                  <span className="min-w-0 flex-1">{t('restoreBlockedByDraft')}</span>
+                  <button
+                    onClick={handleDiscardDraft}
+                    className="shrink-0 rounded border border-amber-300 px-2 py-1 hover:bg-amber-100"
+                  >
+                    {t('discardDraft')}
+                  </button>
+                </div>
+              )}
+              <VersionHistory
+                target={{ kind: 'collection', id: collectionId }}
+                onRestore={hasDraft || saving || fetching || merging ? undefined : handleRestore}
+                confirmRestore
+              />
+            </div>
+          ) : editing ? (
             <textarea
               value={context}
               onChange={(e) => setContext(e.target.value)}
@@ -354,8 +435,8 @@ export function CollectionContextDialog({
 
         {/* Footer */}
         <div className="flex shrink-0 items-center justify-between border-t border-slate-200 px-6 py-4">
-          <div>
-            {!editing && context && (
+          <div className="flex gap-4">
+            {!showHistory && !editing && context && (
               <button
                 onClick={() => setEditing(true)}
                 className="text-sm text-slate-500 hover:text-slate-700"
@@ -363,6 +444,14 @@ export function CollectionContextDialog({
                 {t('editContext')}
               </button>
             )}
+            <button
+              onClick={() => setShowHistory((v) => !v)}
+              disabled={restoring}
+              aria-pressed={showHistory}
+              className="text-sm text-slate-500 hover:text-slate-700 disabled:opacity-50"
+            >
+              {showHistory ? t('contextHistoryBack') : t('contextHistory')}
+            </button>
           </div>
           <div className="flex gap-2">
             <button
@@ -371,7 +460,7 @@ export function CollectionContextDialog({
             >
               {t('closeContext')}
             </button>
-            {editing && (
+            {editing && !showHistory && (
               <button
                 onClick={() => void handleSave()}
                 disabled={saving}

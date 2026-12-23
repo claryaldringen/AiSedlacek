@@ -3,6 +3,12 @@
  */
 
 import { prisma } from '@ai-sedlacek/db';
+import {
+  withCollectionVersionRetry,
+  writeCollectionContext,
+  type CollectionContextExtraData,
+  type CollectionVersionSource,
+} from '@ai-sedlacek/db/collection-versioning';
 import { JobError } from './job-error';
 
 /** Uživatel kontext svazku během běhu jobu ručně upravil – výsledek se neuloží. */
@@ -20,15 +26,6 @@ export interface CollectionMetadata {
   abstract?: string;
 }
 
-const METADATA_FIELDS = [
-  'title',
-  'author',
-  'yearFrom',
-  'yearTo',
-  'librarySignature',
-  'abstract',
-] as const;
-
 function isEmpty(value: unknown): boolean {
   return (
     value === null || value === undefined || (typeof value === 'string' && value.trim() === '')
@@ -37,12 +34,15 @@ function isEmpty(value: unknown): boolean {
 
 /**
  * Přepíše kontext svazku výstupem jobu – jen pokud kontext v DB pořád odpovídá
- * stavu, ze kterého job vycházel (`baseContext`). Kontext svazku nemá historii
- * verzí a job běží minuty: nepodmíněný zápis by ruční úpravu z té doby nenávratně
- * přepsal. Podmínku vyhodnotí Postgres při zápisu (`updateMany where context`).
+ * stavu, ze kterého job vycházel (`baseContext`). Job běží minuty: ruční úprava
+ * z té doby má přednost a výstup jobu se neuloží. Podmínku vyhodnotí Postgres při
+ * zápisu (`writeCollectionContext` s `expectedContext`).
+ *
+ * Předchozí kontext se ve stejné transakci uloží jako verze (`CollectionVersion`)
+ * – jen když zápis opravdu proběhl.
  *
  * Metadata se doplňují jen do polí, která jsou v DB v okamžiku zápisu prázdná –
- * ručně vyplněný název, autor, roky apod. se nepřepisují.
+ * ručně vyplněný název, autor, roky apod. se nepřepisují (a neverzují se).
  *
  * Při konfliktu se nic nezapíše; zaplacený výstup jde do logu workeru (jinde se
  * neuchová), aby ho šlo dohledat.
@@ -55,35 +55,52 @@ export async function saveCollectionContext(params: {
   baseContext: string;
   context: string;
   contextLanguage: string;
+  /** Změna pro historii verzí: generování z přepisů, nebo překlad kontextu. */
+  source: Extract<CollectionVersionSource, 'ai_generate' | 'ai_translate'>;
+  /** Model, který text vytvořil. */
+  model?: string | null;
   metadata?: CollectionMetadata | null;
 }): Promise<void> {
-  const { jobId, collectionId, baseContext, context, contextLanguage, metadata } = params;
+  const { jobId, collectionId, baseContext, context, contextLanguage, source, model, metadata } =
+    params;
 
-  const saved = await prisma.$transaction(async (tx) => {
-    const data: Record<string, unknown> = { context, contextLanguage };
-    if (metadata) {
-      const current = await tx.collection.findUnique({
-        where: { id: collectionId },
-        select: {
-          title: true,
-          author: true,
-          yearFrom: true,
-          yearTo: true,
-          librarySignature: true,
-          abstract: true,
-        },
-      });
-      for (const field of METADATA_FIELDS) {
-        const value = metadata[field];
-        if (value && current && isEmpty(current[field])) data[field] = value;
+  const saved = await withCollectionVersionRetry(() =>
+    prisma.$transaction(async (tx) => {
+      const data: CollectionContextExtraData = { contextLanguage };
+      if (metadata) {
+        const current = await tx.collection.findUnique({
+          where: { id: collectionId },
+          select: {
+            title: true,
+            author: true,
+            yearFrom: true,
+            yearTo: true,
+            librarySignature: true,
+            abstract: true,
+          },
+        });
+        if (current) {
+          if (metadata.title && isEmpty(current.title)) data.title = metadata.title;
+          if (metadata.author && isEmpty(current.author)) data.author = metadata.author;
+          if (metadata.yearFrom && isEmpty(current.yearFrom)) data.yearFrom = metadata.yearFrom;
+          if (metadata.yearTo && isEmpty(current.yearTo)) data.yearTo = metadata.yearTo;
+          if (metadata.librarySignature && isEmpty(current.librarySignature)) {
+            data.librarySignature = metadata.librarySignature;
+          }
+          if (metadata.abstract && isEmpty(current.abstract)) data.abstract = metadata.abstract;
+        }
       }
-    }
-    const { count } = await tx.collection.updateMany({
-      where: { id: collectionId, context: baseContext },
-      data,
-    });
-    return count > 0;
-  });
+      const { updated } = await writeCollectionContext(tx, {
+        collectionId,
+        context,
+        source,
+        model,
+        expectedContext: baseContext,
+        data,
+      });
+      return updated;
+    }),
+  );
 
   if (!saved) {
     console.warn(

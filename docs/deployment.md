@@ -151,6 +151,12 @@ Ruční kroky a změny chování při nasazení této verze:
 
 - Migrace `20261223100000_add_password_changed_at_and_job_index` – jen přidává nullable
   sloupec `User.passwordChangedAt` a index `ProcessingJob(status, createdAt)`.
+- Migrace `20261223120000_add_collection_version` – jen přidává tabulku `CollectionVersion`
+  (historie verzí kontextu svazku), existující data se nemění. Dosavadní kontexty historii
+  nemají; první verze vznikne při nejbližší změně kontextu. Web a worker nasazovat spolu
+  (oba zapisují kontext přes stejnou funkci, deploy restartuje oba).
+  Známé omezení: staré verze kontextu se nepromazávají – tabulka roste s každou změnou
+  kontextu (ručně uložený kontext má strop 100 000 znaků, seznam v UI ukazuje 100 nejnovějších verzí).
 - **Ověření e-mailu**: odkaz z e-mailu vede na `/login?verifyToken=…` a ověření se dokončí
   až přihlášením heslem. Starší odkazy (`/api/auth/verify-email?token=…`) se jen přesměrují
   tamtéž a fungují dál. Samotné otevření odkazu nic nemění.
