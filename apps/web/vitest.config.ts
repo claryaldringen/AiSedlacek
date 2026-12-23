@@ -4,6 +4,9 @@ import path from 'path';
 const dir = import.meta.dirname;
 
 export default defineConfig({
+  // tsconfig má kvůli Next.js `jsx: preserve`; testy komponent (.tsx) potřebují
+  // JSX přeložit.
+  oxc: { jsx: { runtime: 'automatic' } },
   test: {
     globals: true,
     environment: 'node',
