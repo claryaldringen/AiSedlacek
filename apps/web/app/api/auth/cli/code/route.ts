@@ -10,7 +10,7 @@ import { isValidCodeChallenge, issueCliAuthCode } from '@/lib/infrastructure/cli
  * Token se vydá až výměnou kódu v POST /api/auth/cli/exchange.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const auth = await getAuthenticatedUserId();
+  const auth = await getAuthenticatedUserId('en', { fresh: true });
   if (auth.error) return auth.error;
   const { userId } = auth;
 

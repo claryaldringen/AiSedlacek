@@ -71,6 +71,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     prisma.passwordResetToken.deleteMany({ where: { email: resetToken.email } }),
     prisma.verificationToken.deleteMany({ where: { identifier: resetToken.email } }),
     prisma.apiToken.deleteMany({ where: { userId: user.id } }),
+    prisma.cliAuthCode.deleteMany({ where: { userId: user.id } }),
   ]);
 
   return NextResponse.json({ message: t('passwordChangedSuccess') });

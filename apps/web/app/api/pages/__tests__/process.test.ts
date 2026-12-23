@@ -249,13 +249,13 @@ describe('POST /api/pages/process', () => {
     expect(mockPageFindMany).not.toHaveBeenCalled();
   });
 
-  it('returns 400 for more than 1000 pageIds and queries nothing', async () => {
-    const pageIds = Array.from({ length: 1001 }, (_, i) => `page-${i}`);
+  it('returns 400 for more than 10 000 pageIds and queries nothing', async () => {
+    const pageIds = Array.from({ length: 10_001 }, (_, i) => `page-${i}`);
 
     const res = await POST(makeRequest({ pageIds }));
 
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toBe('Najednou lze poslat nejvýše 1000 stránek');
+    expect((await res.json()).error).toBe('Najednou lze poslat nejvýše 10000 stránek');
     expect(mockPageFindMany).not.toHaveBeenCalled();
   });
 

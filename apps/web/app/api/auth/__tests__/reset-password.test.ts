@@ -10,6 +10,7 @@ const mockUserUpdate = vi.fn();
 const mockResetDeleteMany = vi.fn();
 const mockVerificationDeleteMany = vi.fn();
 const mockApiTokenDeleteMany = vi.fn();
+const mockCliCodeDeleteMany = vi.fn();
 vi.mock('@/lib/infrastructure/db', () => ({
   prisma: {
     passwordResetToken: {
@@ -25,6 +26,7 @@ vi.mock('@/lib/infrastructure/db', () => ({
       deleteMany: (...args: unknown[]) => mockVerificationDeleteMany(...args),
     },
     apiToken: { deleteMany: (...args: unknown[]) => mockApiTokenDeleteMany(...args) },
+    cliAuthCode: { deleteMany: (...args: unknown[]) => mockCliCodeDeleteMany(...args) },
     $transaction: (ops: unknown[]) => Promise.all(ops),
   },
 }));
@@ -65,6 +67,7 @@ describe('POST /api/auth/reset-password', () => {
       },
     });
     expect(mockApiTokenDeleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+    expect(mockCliCodeDeleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
     expect(mockResetDeleteMany).toHaveBeenCalledWith({ where: { email: 'a@example.com' } });
     expect(mockVerificationDeleteMany).toHaveBeenCalledWith({
       where: { identifier: 'a@example.com' },

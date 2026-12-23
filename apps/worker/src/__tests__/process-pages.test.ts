@@ -451,6 +451,7 @@ describe('processPages – selhání billingu po volání API (R-9)', () => {
     addPage('p2');
     addPage('p3');
     billing.settleCreditHold.mockRejectedValue(new Error('DB connection lost'));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     await processPages({ ...baseJob, pageIds: ['p1', 'p2', 'p3'] });
 
@@ -464,6 +465,15 @@ describe('processPages – selhání billingu po volání API (R-9)', () => {
     expect(mocks.prisma.page.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ['p3'] }, status: 'processing' },
       data: { status: 'pending', errorMessage: null },
+    });
+    // Položka k ručnímu doúčtování je v logu pod značkou z docs/deployment.md
+    const unbilled = errorLog.mock.calls.filter((c) => c[0] === '[Billing] UNBILLED_LLM_CALL');
+    expect(unbilled).toHaveLength(1);
+    expect(JSON.parse(unbilled[0]![1] as string)).toMatchObject({
+      userId: baseJob.userId,
+      jobId: 'job-1',
+      referenceId: expect.stringContaining('ocr-batch:job-1:'),
+      error: 'DB connection lost',
     });
     // Job skončí chybou s pravdivým důvodem (ne „Nedostatečný kredit", S2-9).
     const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
@@ -1792,11 +1802,16 @@ describe('processPages – řízené ukončení workeru', () => {
       where: { id: { in: ['p3'] }, status: 'processing' },
       data: { status: 'pending', errorMessage: null },
     });
-    // Job zpět do fronty – bez errors (žádná značka reclaimu), jen pokud pořád běží
+    // Job zpět do fronty – bez errors (žádná značka reclaimu), jen pokud pořád běží.
+    // V jobData zůstane, které stránky ještě nešly do modelu – nový běh vezme jen ty.
     expect(mocks.prisma.processingJob.updateMany).toHaveBeenCalledTimes(1);
     expect(mocks.prisma.processingJob.updateMany).toHaveBeenCalledWith({
       where: { id: 'job-1', status: 'running' },
-      data: { status: 'queued', currentStep: SHUTDOWN_REQUEUED_STEP },
+      data: {
+        status: 'queued',
+        currentStep: SHUTDOWN_REQUEUED_STEP,
+        jobData: JSON.stringify({ resume: { pageIds: ['p3'], errors: [], creditShort: false } }),
+      },
     });
     const statusWrites = mocks.prisma.processingJob.update.mock.calls.filter(
       (c) => c[0].data.status !== undefined,
@@ -1805,6 +1820,25 @@ describe('processPages – řízené ukončení workeru', () => {
     expect(JSON.stringify(mocks.prisma.processingJob.update.mock.calls)).not.toContain(
       RECLAIM_MARKER,
     );
+  });
+
+  it('navázání po ukončení: zpracuje jen zbylé stránky a chyby prvního běhu zachová', async () => {
+    // p1 v prvním běhu selhala až po zaplaceném volání – znovu se neposílá
+    addPage('p1');
+    addPage('p2');
+
+    await processPages({
+      ...baseJob,
+      pageIds: ['p1', 'p2'],
+      resume: { pageIds: ['p2'], errors: ['Stránka p1: odmítnuto modelem'], creditShort: false },
+    });
+
+    expect(mocks.processWithClaudeBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.prisma.document.create.mock.calls.map((c) => c[0].data.pageId)).toEqual(['p2']);
+    const lastJobUpdate = mocks.prisma.processingJob.update.mock.calls.at(-1)![0];
+    expect(lastJobUpdate.data.status).toBe('completed');
+    expect(lastJobUpdate.data.completedPages).toBe(2);
+    expect(lastJobUpdate.data.errors).toContain('Stránka p1: odmítnuto modelem');
   });
 
   it('ukončení během poslední dávky: job se normálně dokončí', async () => {

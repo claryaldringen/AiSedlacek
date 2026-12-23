@@ -73,6 +73,14 @@ export async function exchangeCliAuthCode(
       data: { usedAt: now },
     });
     if (count === 0) return null;
+    // Kód vydaný před změnou hesla (reset, propojení OAuth) neplatí – jinak by
+    // si ho útočník s tehdejší session schoval a token si vyzvedl až po resetu.
+    const owner = await tx.user.findUnique({
+      where: { id: record.userId },
+      select: { passwordChangedAt: true },
+    });
+    if (!owner) return null;
+    if (owner.passwordChangedAt && owner.passwordChangedAt >= record.createdAt) return null;
     const token = crypto.randomBytes(32).toString('hex');
     await tx.apiToken.create({
       data: { userId: record.userId, tokenHash: hashToken(token), name: 'CLI' },

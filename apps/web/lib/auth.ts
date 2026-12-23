@@ -216,15 +216,25 @@ const nextAuth = NextAuth({
       if (!user.id) return;
       const existing = await prisma.user.findUnique({
         where: { id: user.id },
-        select: { emailVerified: true, email: true },
+        select: { emailVerified: true, email: true, password: true },
       });
       if (!existing || existing.emailVerified) return;
+      // Účet bez hesla (založený jen přes OAuth) nikdo „předregistrovat“ nemohl –
+      // není co uklízet, mazat mu tokeny CLI a odhlašovat zařízení by jen škodilo.
+      if (existing.password === null) {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { emailVerified: new Date() },
+        });
+        return;
+      }
       await prisma.$transaction([
         prisma.user.update({
           where: { id: user.id },
           data: { password: null, emailVerified: new Date(), passwordChangedAt: new Date() },
         }),
         prisma.apiToken.deleteMany({ where: { userId: user.id } }),
+        prisma.cliAuthCode.deleteMany({ where: { userId: user.id } }),
         prisma.verificationToken.deleteMany({ where: { identifier: existing.email } }),
         prisma.passwordResetToken.deleteMany({ where: { email: existing.email } }),
       ]);
@@ -259,6 +269,9 @@ const nextAuth = NextAuth({
       if (session.user && token.id) {
         session.user.id = token.id as string;
       }
+      // Čas přihlášení pro `requireFreshUserId` (vydávání API tokenů).
+      (session as { authAt?: number }).authAt =
+        typeof token['authAt'] === 'number' ? token['authAt'] : 0;
       return session;
     },
   },
@@ -285,6 +298,29 @@ export async function getCurrentUserId(): Promise<string | null> {
 export async function requireUserId(): Promise<string> {
   const userId = await getCurrentUserId();
   if (!userId) {
+    throw new Error('UNAUTHORIZED');
+  }
+  return userId;
+}
+
+/**
+ * Jako `requireUserId`, ale platnost session ověří čerstvým dotazem do DB
+ * (bez minutové cache z jwt callbacku). Pro routy, které vydávají trvalé
+ * přihlašovací údaje (API token, kód pro `ais login`): session zneplatněná
+ * resetem hesla by si jinak v doznívající minutě vydala token, který reset
+ * přežije.
+ */
+export async function requireFreshUserId(): Promise<string> {
+  const session = await auth();
+  const userId: string | null = session?.user?.id ?? null;
+  if (!userId) throw new Error('UNAUTHORIZED');
+  const row = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { passwordChangedAt: true },
+  });
+  if (!row) throw new Error('UNAUTHORIZED');
+  const authAt = typeof session?.authAt === 'number' ? (session.authAt as number) : 0;
+  if (row.passwordChangedAt && row.passwordChangedAt.getTime() > authAt) {
     throw new Error('UNAUTHORIZED');
   }
   return userId;

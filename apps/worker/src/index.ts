@@ -77,7 +77,7 @@ async function executeJob(job: {
           collectionId: job.collectionId ?? undefined,
           language: job.language,
           mode: job.mode as 'transcribe+translate' | 'translate',
-          regenerate: parseOcrJobOptions(job.jobData).regenerate,
+          ...parseOcrJobOptions(job.jobData),
         });
         break;
 

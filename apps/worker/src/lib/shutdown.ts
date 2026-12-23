@@ -40,10 +40,15 @@ export function resetShutdownForTests(): void {
  *
  * @returns true, pokud se job vrátil do fronty
  */
-export async function requeueForShutdown(jobId: string): Promise<boolean> {
+export async function requeueForShutdown(jobId: string, jobData?: string): Promise<boolean> {
   const { count } = await prisma.processingJob.updateMany({
     where: { id: jobId, status: 'running' },
-    data: { status: 'queued', currentStep: SHUTDOWN_REQUEUED_STEP },
+    data: {
+      status: 'queued',
+      currentStep: SHUTDOWN_REQUEUED_STEP,
+      // Stav pro navázání (zbylé stránky OCR jobu) – viz `ocrJobDataForResume`
+      ...(jobData !== undefined ? { jobData } : {}),
+    },
   });
   if (count > 0) {
     console.log(`[Worker] Job ${jobId} re-queued for worker shutdown`);

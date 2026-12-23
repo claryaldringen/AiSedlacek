@@ -11,6 +11,7 @@ const mockTransaction = vi.fn();
 // Klient uvnitř transakce – zaznamenává pořadí operací.
 const ops: { op: string; args: unknown }[] = [];
 const mockTxDocFind = vi.fn();
+const mockTranslationFindMany = vi.fn();
 const mockTxVersionFindFirst = vi.fn();
 const mockTxVersionCreateMany = vi.fn();
 function record(op: string) {
@@ -42,6 +43,7 @@ vi.mock('@/lib/infrastructure/db', () => ({
   prisma: {
     document: { findUnique: (...args: unknown[]) => mockDocFindUnique(...args) },
     page: { updateMany: (...args: unknown[]) => mockPageUpdateMany(...args) },
+    translation: { findMany: (...args: unknown[]) => mockTranslationFindMany(...args) },
     $transaction: (...args: unknown[]) => mockTransaction(...args),
   },
 }));
@@ -95,6 +97,7 @@ describe('POST /api/documents/[id]/reparse', () => {
       translations: [{ text: 'Starý překlad' }],
     });
     mockTxVersionFindFirst.mockResolvedValue({ version: 4 });
+    mockTranslationFindMany.mockResolvedValue([{ language: 'cs' }]);
     mockTxVersionCreateMany.mockResolvedValue({ count: 3 });
     mockTransaction.mockImplementation(async (fn: (client: typeof tx) => Promise<unknown>) =>
       fn(tx),
@@ -178,7 +181,25 @@ describe('POST /api/documents/[id]/reparse', () => {
     });
   });
 
+  it('writes into the translation stored by the OCR job when the model reports another language', async () => {
+    // Worker uložil překlad pod jazykem jobu (de); model ohlásil nepodporované „de-DE“.
+    mockTranslationFindMany.mockResolvedValue([{ language: 'de' }, { language: 'cs' }]);
+    mockDocFindUnique.mockResolvedValue({
+      id: 'doc-1',
+      model: null,
+      rawResponse: raw({ translationLanguage: 'de-DE' }),
+      page: { id: 'page-1', userId: 'user-1' },
+    });
+
+    await POST(makeRequest(), routeContext);
+
+    expect(opArgs('translation.upsert')['where']).toEqual({
+      documentId_language: { documentId: 'doc-1', language: 'de' },
+    });
+  });
+
   it('keeps a supported non-default language', async () => {
+    mockTranslationFindMany.mockResolvedValue([]);
     mockDocFindUnique.mockResolvedValue({
       id: 'doc-1',
       model: null,

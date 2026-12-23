@@ -165,8 +165,8 @@ Ruční kroky a změny chování při nasazení této verze:
   Web ani CLI je nevolaly.
 - `ais upload <url>` nově může vrátit stránku se stavem `blank` (detekce prázdné stránky
   jako u nahrání souboru).
-- Po deployi přeinstalovat systemd unit zálohy (viz „Když záloha selže“) a vydat novou
-  verzi CLI (změny v `apps/cli`).
+- Po deployi přeinstalovat systemd unit zálohy (viz „Když záloha selže“) a vydat CLI
+  0.3.1 tagem `cli-v0.3.1` (změny v `apps/cli`).
 
 ### Verze s rezervací kreditu (2026-11)
 

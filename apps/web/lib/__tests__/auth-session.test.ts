@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockUserFindUnique = vi.fn();
 const mockUserUpdate = vi.fn();
 const mockApiTokenDeleteMany = vi.fn();
+const mockCliCodeDeleteMany = vi.fn();
 const mockVerificationDeleteMany = vi.fn();
 const mockResetDeleteMany = vi.fn();
 vi.mock('@/lib/infrastructure/db', () => ({
@@ -16,6 +17,7 @@ vi.mock('@/lib/infrastructure/db', () => ({
       update: (...args: unknown[]) => mockUserUpdate(...args),
     },
     apiToken: { deleteMany: (...args: unknown[]) => mockApiTokenDeleteMany(...args) },
+    cliAuthCode: { deleteMany: (...args: unknown[]) => mockCliCodeDeleteMany(...args) },
     verificationToken: {
       deleteMany: (...args: unknown[]) => mockVerificationDeleteMany(...args),
     },
@@ -105,7 +107,11 @@ describe('jwt callback – session zneplatněná změnou hesla', () => {
 describe('events.linkAccount – OAuth propojený s neověřeným účtem', () => {
   it('zruší heslo nastavené před ověřením e-mailu i tokeny a e-mail označí za ověřený', async () => {
     // Útočník zaregistroval adresu oběti se svým heslem; oběť se přihlásí přes Google.
-    mockUserFindUnique.mockResolvedValue({ emailVerified: null, email: 'obet@example.com' });
+    mockUserFindUnique.mockResolvedValue({
+      emailVerified: null,
+      email: 'obet@example.com',
+      password: 'hash-utocnika',
+    });
 
     await config.events.linkAccount({ user: { id: 'u1' } });
 
@@ -118,10 +124,27 @@ describe('events.linkAccount – OAuth propojený s neověřeným účtem', () =
       },
     });
     expect(mockApiTokenDeleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+    expect(mockCliCodeDeleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
     expect(mockVerificationDeleteMany).toHaveBeenCalledWith({
       where: { identifier: 'obet@example.com' },
     });
     expect(mockResetDeleteMany).toHaveBeenCalledWith({ where: { email: 'obet@example.com' } });
+  });
+
+  it('účtu bez hesla (jen OAuth) jen ověří e-mail – tokeny CLI ani session neruší', async () => {
+    mockUserFindUnique.mockResolvedValue({
+      emailVerified: null,
+      email: 'a@example.com',
+      password: null,
+    });
+
+    await config.events.linkAccount({ user: { id: 'u1' } });
+
+    expect(mockUserUpdate).toHaveBeenCalledWith({
+      where: { id: 'u1' },
+      data: { emailVerified: expect.any(Date) },
+    });
+    expect(mockApiTokenDeleteMany).not.toHaveBeenCalled();
   });
 
   it('ověřenému účtu heslo nechá', async () => {
@@ -131,5 +154,39 @@ describe('events.linkAccount – OAuth propojený s neověřeným účtem', () =
 
     expect(mockUserUpdate).not.toHaveBeenCalled();
     expect(mockApiTokenDeleteMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('requireFreshUserId – vydávání API tokenů ze session', () => {
+  async function load(session: unknown): Promise<() => Promise<string>> {
+    const mod = (await import('@/lib/auth')) as unknown as {
+      auth: ReturnType<typeof vi.fn>;
+      requireFreshUserId: () => Promise<string>;
+    };
+    mod.auth.mockResolvedValue(session);
+    return mod.requireFreshUserId;
+  }
+
+  it('platná session projde', async () => {
+    const requireFreshUserId = await load({ user: { id: 'u1' }, authAt: 2000 });
+    mockUserFindUnique.mockResolvedValue({ passwordChangedAt: new Date(1000) });
+
+    await expect(requireFreshUserId()).resolves.toBe('u1');
+  });
+
+  it('session starší než změna hesla neprojde, i když ji jwt cache ještě drží', async () => {
+    const requireFreshUserId = await load({ user: { id: 'u1' }, authAt: 1000 });
+    mockUserFindUnique.mockResolvedValue({ passwordChangedAt: new Date(2000) });
+
+    await expect(requireFreshUserId()).rejects.toThrow('UNAUTHORIZED');
+  });
+
+  it('bez session nebo bez uživatele neprojde', async () => {
+    const noSession = await load(null);
+    await expect(noSession()).rejects.toThrow('UNAUTHORIZED');
+
+    const deleted = await load({ user: { id: 'u1' }, authAt: 1000 });
+    mockUserFindUnique.mockResolvedValue(null);
+    await expect(deleted()).rejects.toThrow('UNAUTHORIZED');
   });
 });

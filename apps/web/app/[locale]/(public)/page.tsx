@@ -7,7 +7,11 @@ import { prisma } from '@/lib/infrastructure/db';
 import HeroCarousel from '@/components/HeroCarousel';
 import AnimatedCounter from '@/components/AnimatedCounter';
 import LocaleSwitcher from '@/components/LocaleSwitcher';
-import { getPublicCollectionCards, type PublicCollectionCard } from '@/lib/public-collections';
+import {
+  getPublicCollectionCards,
+  PUBLIC_COLLECTIONS_TAG,
+  type PublicCollectionCard,
+} from '@/lib/public-collections';
 import { getBaseUrl } from '@/lib/base-url';
 
 interface LandingStats {
@@ -42,7 +46,8 @@ const getCachedStats = unstable_cache(
 const getCachedPublicCollections = unstable_cache(
   (locale: string): Promise<PublicCollectionCard[]> => getPublicCollectionCards(locale),
   ['landing-public-collections'],
-  { revalidate: LANDING_CACHE_SECONDS },
+  // Tag ruší PATCH svazku při změně sdílení – zrušené zveřejnění zmizí hned
+  { revalidate: LANDING_CACHE_SECONDS, tags: [PUBLIC_COLLECTIONS_TAG] },
 );
 
 // Chyba DB se necachuje (funkce vyhodí) – stránka se vykreslí s nulami/bez ukázek.

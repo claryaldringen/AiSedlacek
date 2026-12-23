@@ -5,6 +5,7 @@ import { resolveUserId } from '@/lib/infrastructure/auth-utils';
 import { PUBLIC_WORKSPACE_ID } from '@/lib/infrastructure/workspace';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 import { canReadCollection } from '@/lib/infrastructure/authz';
+import { invalidatePublicCollections } from '@/lib/public-collections';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -261,6 +262,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext): Pro
           data,
         });
       });
+      invalidatePublicCollections();
       return NextResponse.json(updated);
     }
 
@@ -307,6 +309,7 @@ export async function DELETE(
       // Orphan pages: set collectionId to null (done by onDelete: SetNull in schema)
       await tx.collection.delete({ where: { id } });
     });
+    invalidatePublicCollections();
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json({ error: t('collectionNotFound') }, { status: 404 });

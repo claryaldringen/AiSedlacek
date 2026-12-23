@@ -55,9 +55,23 @@ export async function POST(request: NextRequest, { params }: RouteContext): Prom
 
   // Jazyk z výstupu modelu není důvěryhodný vstup – jen podporované jazyky,
   // jinak by vznikl překlad v jazyce, který UI neumí zobrazit.
-  const lang = isTranslationLanguage(parsed.translationLanguage)
+  // Worker ukládá překlad z OCR pod jazykem jobu bez ohledu na to, co model
+  // ohlásí – reparse proto zapisuje do překladu, který u dokumentu už je:
+  // do ohlášeného jazyka, pokud existuje, jinak do nejstaršího (ten z OCR).
+  // Jinak by text skončil pod cizím jazykem a přepsal jiný překlad.
+  const existing = await prisma.translation.findMany({
+    where: { documentId: id },
+    select: { language: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  const reported = isTranslationLanguage(parsed.translationLanguage)
     ? parsed.translationLanguage
-    : 'cs';
+    : null;
+  const lang =
+    (reported && existing.some((tr) => tr.language === reported) ? reported : null) ??
+    existing[0]?.language ??
+    reported ??
+    'cs';
   const model = doc.model ?? undefined;
 
   // Stejně jako regenerace ve workeru (regenerateDocumentResult): verze

@@ -8,7 +8,7 @@
 import crypto from 'crypto';
 import { LANGUAGE_NAMES } from '../lib/languages';
 import { isCliMode } from '../lib/llm';
-import { chargedCreditsOf, createBilledMessage } from '../lib/billed-message';
+import { chargedCreditsOf, createBilledMessage, logUnbilledCharges } from '../lib/billed-message';
 import { prisma } from '@ai-sedlacek/db';
 import {
   consumeCredits,
@@ -51,6 +51,7 @@ import { errorsKeepingReclaimMarkers } from '../lib/reclaim';
 import { createBatches } from '../lib/batch-utils';
 import { jobInterruption, type JobInterruption } from '../lib/job-status';
 import { isShuttingDown, requeueForShutdown } from '../lib/shutdown';
+import { ocrJobDataForResume, type OcrJobResume } from '../lib/job-options';
 import { LLM_MAX_TOKENS, OCR_MODEL, TEXT_MODEL, isRefusalBilled } from '@ai-sedlacek/shared';
 
 /**
@@ -189,6 +190,8 @@ export interface ProcessPagesJobData {
    * do EXISTUJÍCÍHO dokumentu (předchozí hodnoty jako verze `ai_regenerate`).
    */
   regenerate?: boolean;
+  /** Navázání po řízeném ukončení workeru – viz `OcrJobResume`. */
+  resume?: OcrJobResume;
 }
 
 export async function processPages(data: ProcessPagesJobData): Promise<void> {
@@ -200,6 +203,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     language,
     mode,
     regenerate = false,
+    resume,
   } = data;
 
   // Load collection name for transaction descriptions
@@ -213,21 +217,27 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
   }
   const collectionLabel = collectionName ? ` [${collectionName}]` : '';
 
-  const errors: string[] = [];
+  // Navázání po řízeném ukončení: jen stránky, které předchozí běh neposlal do
+  // modelu. Stránka, která tehdy selhala až po zaplaceném volání (odmítnutí,
+  // useknutý výstup), se znovu neposílá – stálo by to druhé volání.
+  const resumeSet = resume ? new Set(resume.pageIds) : null;
+  const activePageIds = resumeSet ? rawPageIds.filter((id) => resumeSet.has(id)) : rawPageIds;
+  const resumedDone = rawPageIds.length - activePageIds.length;
+  const errors: string[] = resume ? [...resume.errors] : [];
 
   // ── Sort pages by order ──────────────────────────────
   const pages = await prisma.page.findMany({
-    where: { id: { in: rawPageIds } },
+    where: { id: { in: activePageIds } },
     select: { id: true, order: true },
     orderBy: { order: 'asc' },
   });
   const ordered = pages.filter((p) => p.order !== null).map((p) => p.id);
   const orderedSet = new Set(ordered);
-  const unordered = rawPageIds.filter((id) => !orderedSet.has(id));
+  const unordered = activePageIds.filter((id) => !orderedSet.has(id));
   const pageIds = [...ordered, ...unordered];
 
-  const total = pageIds.length;
-  let completed = 0;
+  const total = rawPageIds.length;
+  let completed = resumedDone;
 
   // ── Prepare pages (skip blank, already-translated, dedup, load images) ──
   // Odhad výstupu na stránku z posledních dokumentů uživatele (dřív průměr přes
@@ -257,7 +267,7 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     copyFailed: 0,
   };
   // Nedostatek kreditu u některé stránky → kód chyby jobu pro lokalizovanou hlášku v UI
-  let creditShort = false;
+  let creditShort = resume?.creditShort ?? false;
 
   /**
    * Job se má zastavit už v přípravě (zrušení uživatelem, řízené ukončení
@@ -578,12 +588,12 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
   await prisma.processingJob.update({
     where: { id: jobId },
     data: {
-      completedPages: totalSkipped,
+      completedPages: totalSkipped + resumedDone,
       currentStep: `Připraveno ${pagesToProcess.length} stránek ke zpracování (${totalSkipped} přeskočeno)`,
     },
   });
 
-  completed = totalSkipped;
+  completed = totalSkipped + resumedDone;
 
   // If nothing to process, finish early
   if (pagesToProcess.length === 0) {
@@ -651,8 +661,12 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     // včetně vyúčtování a uložení; zbylé stránky se vrátí a job jde zpět do
     // fronty bez značky reclaimu – po restartu naváže, hotové stránky přeskočí.
     if (isShuttingDown()) {
-      await resetUnfinishedPages(queue.flat().map((p) => p.pageId));
-      await requeueForShutdown(jobId);
+      const remaining = queue.flat().map((p) => p.pageId);
+      await resetUnfinishedPages(remaining);
+      await requeueForShutdown(
+        jobId,
+        ocrJobDataForResume(regenerate, { pageIds: remaining, errors, creditShort }),
+      );
       return;
     }
 
@@ -820,14 +834,13 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
         sentPages.map((p) => p.pageId),
       );
       const refusedDescription = `OCR dávka ${batchNo} – odmítnuto modelem${collectionLabel}`;
-      await settleCreditHold(
-        hold,
-        withCollection(firstPage.collectionId, [
-          ...refusalCharges(err.usage, refusedReferenceId, refusedDescription),
-          ...declinedAttemptCharges(err.declinedAttempts, refusedDescription, refusedReferenceId),
-        ]),
-      ).catch(async (billingErr: unknown) => {
+      const refusedCharges = withCollection(firstPage.collectionId, [
+        ...refusalCharges(err.usage, refusedReferenceId, refusedDescription),
+        ...declinedAttemptCharges(err.declinedAttempts, refusedDescription, refusedReferenceId),
+      ]);
+      await settleCreditHold(hold, refusedCharges).catch(async (billingErr: unknown) => {
         console.error(`[Worker] Billing of refused batch failed for job ${jobId}:`, billingErr);
+        logUnbilledCharges({ userId, jobId }, refusedCharges, billingErr);
         await releaseCreditHold(hold).catch(() => false);
       });
       for (const p of sentPages) {
@@ -889,23 +902,22 @@ export async function processPages(data: ProcessPagesJobData): Promise<void> {
     // Skutečný odečet za dávku (i s odmítnutými pokusy) se rozpočítá na stránky
     // a uloží k dokumentům (BIL-11); při selhání vyúčtování zůstane neznámý.
     let perPageCharged: number | null = null;
+    const batchCharges = withCollection(firstPage.collectionId, [
+      {
+        referenceId: chargeReferenceId,
+        description: chargeDescription,
+        model,
+        inputTokens,
+        outputTokens,
+      },
+      ...declinedAttemptCharges(declinedAttempts, chargeDescription, chargeReferenceId),
+    ]);
     try {
-      const settle = await settleCreditHold(
-        hold,
-        withCollection(firstPage.collectionId, [
-          {
-            referenceId: chargeReferenceId,
-            description: chargeDescription,
-            model,
-            inputTokens,
-            outputTokens,
-          },
-          ...declinedAttemptCharges(declinedAttempts, chargeDescription, chargeReferenceId),
-        ]),
-      );
+      const settle = await settleCreditHold(hold, batchCharges);
       perPageCharged = Math.round(settledCredits(settle) / sentPages.length);
     } catch (err) {
       console.error(`[Worker] Billing failed for job ${jobId}, batch ${batchNo}:`, err);
+      logUnbilledCharges({ userId, jobId }, batchCharges, err);
       billingFailed = true;
       await releaseCreditHold(hold).catch(() => false);
     }

@@ -10,8 +10,9 @@ import { isTranslationLanguage } from '@ai-sedlacek/shared';
 import { getApiTranslations } from '@/lib/infrastructure/api-locale';
 
 // Strop počtu stránek v jednom jobu – bez něj šlo poslat libovolně dlouhé pole
-// do `id IN (…)` a do `ProcessingJob.pageIds`.
-const MAX_PAGE_IDS = 1000;
+// do `id IN (…)` a do `ProcessingJob.pageIds`. UI posílá celý svazek jedním
+// požadavkem, strop proto musí pokrýt i velmi rozsáhlý rukopis.
+const MAX_PAGE_IDS = 10_000;
 
 // ── POST: Start processing (worker picks up queued ProcessingJob) ──
 

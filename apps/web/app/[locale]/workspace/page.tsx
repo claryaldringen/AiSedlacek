@@ -53,6 +53,9 @@ import {
   reorderPages,
 } from '@/lib/page-actions';
 
+/** Stránek na jeden požadavek detekce prázdných stran (strop serveru je 1000). */
+const DETECT_BLANK_CHUNK = 200;
+
 /** Nejvyšší počet souběžných požadavků při hromadných úpravách stránek. */
 const BULK_CONCURRENCY = 6;
 
@@ -712,19 +715,24 @@ function WorkspaceContent(): React.JSX.Element {
 
     setDetectingBlank(true);
     try {
-      const res = await apiFetch('/api/pages/detect-blank', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pageIds: pendingPages.map((p) => p.id) }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? t('blankDetectionFailed'));
+      // Po dávkách – server bere nejvýš DETECT_BLANK_CHUNK stránek na požadavek
+      const blankIds = new Set<string>();
+      for (let i = 0; i < pendingPages.length; i += DETECT_BLANK_CHUNK) {
+        const chunk = pendingPages.slice(i, i + DETECT_BLANK_CHUNK);
+        const res = await apiFetch('/api/pages/detect-blank', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pageIds: chunk.map((p) => p.id) }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error ?? t('blankDetectionFailed'));
+        }
+        const data = (await res.json()) as {
+          results: { pageId: string; blank: boolean }[];
+        };
+        for (const r of data.results) if (r.blank) blankIds.add(r.pageId);
       }
-      const data = (await res.json()) as {
-        results: { pageId: string; blank: boolean }[];
-      };
-      const blankIds = new Set(data.results.filter((r) => r.blank).map((r) => r.pageId));
       if (blankIds.size > 0) {
         // Jen stránky, které mezitím nezměnily stav (např. se nezačaly zpracovávat)
         setPages((prev) =>

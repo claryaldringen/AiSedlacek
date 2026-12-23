@@ -13,12 +13,14 @@ interface CodeRow {
   codeChallenge: string;
   expiresAt: Date;
   usedAt: Date | null;
+  createdAt: Date;
 }
 
 const db = vi.hoisted(() => ({
   codes: [] as CodeRow[],
   tokens: [] as { userId: string; tokenHash: string }[],
   sessionUser: 'user-1' as string | null,
+  passwordChangedAt: null as Date | null,
 }));
 
 const prismaMock = vi.hoisted(() => {
@@ -29,8 +31,13 @@ const prismaMock = vi.hoisted(() => {
         db.codes = db.codes.filter((c) => !(c.expiresAt < where.expiresAt.lt));
         return { count: before - db.codes.length };
       }),
-      create: vi.fn(async ({ data }: { data: Omit<CodeRow, 'id' | 'usedAt'> }) => {
-        const row = { id: `code-${db.codes.length + 1}`, usedAt: null, ...data };
+      create: vi.fn(async ({ data }: { data: Omit<CodeRow, 'id' | 'usedAt' | 'createdAt'> }) => {
+        const row = {
+          id: `code-${db.codes.length + 1}`,
+          usedAt: null,
+          createdAt: new Date(),
+          ...data,
+        };
         db.codes.push(row);
         return row;
       }),
@@ -54,6 +61,9 @@ const prismaMock = vi.hoisted(() => {
           return { count: 1 };
         },
       ),
+    },
+    user: {
+      findUnique: vi.fn(async () => ({ passwordChangedAt: db.passwordChangedAt })),
     },
     apiToken: {
       create: vi.fn(async ({ data }: { data: { userId: string; tokenHash: string } }) => {
@@ -112,6 +122,7 @@ beforeEach(() => {
   db.codes = [];
   db.tokens = [];
   db.sessionUser = 'user-1';
+  db.passwordChangedAt = null;
 });
 
 describe('PKCE (S256)', () => {
@@ -185,6 +196,17 @@ describe('POST /api/auth/cli/exchange', () => {
     expect(db.tokens).toHaveLength(0);
     // Kód tím nepropadl – skutečné CLI ho může ještě vyměnit
     expect(db.codes[0]!.usedAt).toBeNull();
+  });
+
+  it('kód vydaný před změnou hesla po ní token nevydá', async () => {
+    // Útočník s ukradenou session si kód schoval; oběť mezitím resetovala heslo.
+    const code = await issue();
+    db.passwordChangedAt = new Date(Date.now() + 1000);
+
+    const res = await exchange(post('/api/auth/cli/exchange', { code, codeVerifier: VERIFIER }));
+
+    expect(res.status).toBe(400);
+    expect(db.tokens).toHaveLength(0);
   });
 
   it('prošlý kód neplatí', async () => {

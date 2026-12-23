@@ -2,13 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import * as crypto from 'node:crypto';
 import { prisma } from '@/lib/infrastructure/db';
 import { hashToken, pruneApiTokens, resolveUserFromToken } from '@/lib/infrastructure/api-auth';
-import { requireUserId } from '@/lib/auth';
+import { requireFreshUserId } from '@/lib/auth';
 
 // POST: Exchange session auth for API token (called after OAuth consent)
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export async function POST(_request: NextRequest): Promise<NextResponse> {
   try {
-    const userId = await requireUserId();
+    const userId = await requireFreshUserId();
 
     const token = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashToken(token);

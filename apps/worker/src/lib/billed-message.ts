@@ -75,6 +75,40 @@ function logUnbilledCall(billing: CallBilling, response: LlmResponse, error: unk
   );
 }
 
+/**
+ * Totéž pro volání s více položkami vyúčtování (OCR dávka: hlavní pokus
+ * a odmítnuté pokusy fallbacku) – jeden záznam na položku.
+ */
+export function logUnbilledCharges(
+  context: { userId: string; jobId: string },
+  charges: readonly {
+    referenceId: string;
+    description: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    collectionId?: string | null;
+  }[],
+  error: unknown,
+): void {
+  for (const charge of charges) {
+    console.error(
+      '[Billing] UNBILLED_LLM_CALL',
+      JSON.stringify({
+        userId: context.userId,
+        jobId: context.jobId,
+        referenceId: charge.referenceId,
+        description: charge.description,
+        collectionId: charge.collectionId ?? null,
+        model: charge.model,
+        inputTokens: charge.inputTokens,
+        outputTokens: charge.outputTokens,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}
+
 /** Hláška do `errors` jobu, který se zastavil kvůli selhanému odečtu kreditu. */
 export const BILLING_FAILED_MESSAGE =
   'Odečet kreditu selhal – výsledek posledního kroku je uložen, zpracování zastaveno';
