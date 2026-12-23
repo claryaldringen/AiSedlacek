@@ -295,6 +295,9 @@ export function openTextStream(
       watch.stop();
     }
   })();
+  // Chybu dostane ten, kdo na `finalMessage` čeká; bez čekajícího nesmí skončit
+  // jako neošetřené odmítnutí (to by shodilo proces).
+  finalMessage.catch(() => {});
 
   return { abort: () => stream.abort(), finalMessage };
 }
