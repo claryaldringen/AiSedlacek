@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   tx: {
     document: { findUniqueOrThrow: vi.fn(), update: vi.fn() },
     documentVersion: { findFirst: vi.fn(), createMany: vi.fn() },
-    glossaryEntry: { deleteMany: vi.fn() },
+    glossaryEntry: { deleteMany: vi.fn(), createMany: vi.fn() },
     translation: { upsert: vi.fn() },
   },
   createVersion: vi.fn(),
@@ -175,6 +175,7 @@ beforeEach(() => {
   mocks.tx.documentVersion.findFirst.mockResolvedValue({ version: 4 });
   mocks.tx.documentVersion.createMany.mockResolvedValue({ count: 0 });
   mocks.tx.glossaryEntry.deleteMany.mockResolvedValue({ count: 0 });
+  mocks.tx.glossaryEntry.createMany.mockResolvedValue({ count: 0 });
   mocks.tx.translation.upsert.mockResolvedValue({});
 
   resetBillingMock();
@@ -709,10 +710,10 @@ describe('processPages – regenerace existujícího dokumentu (DAT-1)', () => {
     await processPages({ ...baseJob, pageIds: ['p1'], regenerate: true });
 
     const query = mocks.tx.document.findUniqueOrThrow.mock.calls[0]![0];
-    expect(query.include.translations.select).toEqual({
-      language: true,
-      text: true,
-      context: true,
+    // Jen překlad v jazyce výsledku – filtruje už dotaz
+    expect(query.select.translations).toEqual({
+      where: { language: 'cs' },
+      select: { text: true, context: true },
     });
     const versions = mocks.tx.documentVersion.createMany.mock.calls[0]![0].data as {
       field: string;

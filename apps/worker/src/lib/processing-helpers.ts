@@ -5,6 +5,7 @@
 import crypto from 'crypto';
 import { prisma } from '@ai-sedlacek/db';
 import { createVersion } from '@ai-sedlacek/db/versioning';
+import { applyOcrResultToDocument } from '@ai-sedlacek/db/ocr-result';
 import type { CreditTx } from '@ai-sedlacek/db/billing';
 import type { StructuredOcrResult } from '@ai-sedlacek/ocr';
 import { NON_DEDUP_MODELS, buildPreviousPagesContext } from '@ai-sedlacek/shared';
@@ -164,29 +165,16 @@ export async function saveDocumentResult(
 
 const REGENERATE_MAX_ATTEMPTS = 3;
 
-function isUniqueViolation(e: unknown): boolean {
-  return (
-    typeof e === 'object' && e !== null && 'code' in e && (e as { code: unknown }).code === 'P2002'
-  );
-}
-
 /**
  * Zapíše výsledek regenerace do EXISTUJÍCÍHO dokumentu (DAT-1) – dokument se nikdy
  * nemaže ani nevytváří znovu, takže zůstane historie verzí i překlady.
  *
- * V jedné transakci:
- *  - předchozí hodnoty `transcription`, `context` a `translation:<jazyk>` (jen pole,
- *    která se mění) uloží jako verze se zdrojem `ai_regenerate` a novým modelem,
- *  - přepíše přepis, jazyk, kontext, rawResponse, model, tokeny a čas zpracování
- *    a nastaví `batchId = jobId` (značka, že tento job stránku už přegeneroval),
- *  - nahradí glosář,
- *  - upsertne překlad v jazyce výsledku; jeho per-jazykový `context`/`glossaryJson`
- *    vynuluje, aby se zobrazil nový kontext a glosář dokumentu (neprázdný vlastní
- *    kontext překladu předtím uloží jako verzi `context:<jazyk>`).
- * Překlady v ostatních jazycích zůstávají beze změny.
- *
- * Číslo verze se alokuje uvnitř transakce; při kolizi se souběžným zápisem verze
- * (P2002) se celá transakce zopakuje.
+ * Samotný zápis (verze předchozího obsahu, přepis dokumentu, překladu a glosáře
+ * v jedné transakci, opakování při kolizi čísla verze) dělá sdílené
+ * `applyOcrResultToDocument` (packages/db). Regenerace k němu dodává jazyk jobu
+ * a metadata nového zpracování: verze nesou nový model, přepíše se rawResponse,
+ * model, tokeny, čas a `chargedCredits` a nastaví se `batchId = jobId` (značka,
+ * že tento job stránku už přegeneroval).
  */
 export async function regenerateDocumentResult(
   documentId: string,
@@ -198,99 +186,23 @@ export async function regenerateDocumentResult(
 ): Promise<{ id: string }> {
   const language = translationLanguageOf(result, targetLang, `document ${documentId}`);
 
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const current = await tx.document.findUniqueOrThrow({
-          where: { id: documentId },
-          include: { translations: { select: { language: true, text: true, context: true } } },
-        });
-
-        const previous: { field: string; content: string }[] = [];
-        if (current.transcription !== result.transcription) {
-          previous.push({ field: 'transcription', content: current.transcription });
-        }
-        if (current.context !== result.context) {
-          previous.push({ field: 'context', content: current.context });
-        }
-        const currentTranslation = current.translations.find((t) => t.language === language);
-        if (currentTranslation && currentTranslation.text !== result.translation) {
-          previous.push({ field: `translation:${language}`, content: currentTranslation.text });
-        }
-        // Vlastní kontext překladu se níže nuluje (zobrazí se nový kontext dokumentu).
-        // Může nést ruční úpravu nebo placenou opravu (fix-contexts) – jde do historie.
-        if (currentTranslation?.context) {
-          previous.push({ field: `context:${language}`, content: currentTranslation.context });
-        }
-
-        if (previous.length > 0) {
-          const last = await tx.documentVersion.findFirst({
-            where: { documentId },
-            orderBy: { version: 'desc' },
-            select: { version: true },
-          });
-          const firstVersion = (last?.version ?? 0) + 1;
-          await tx.documentVersion.createMany({
-            data: previous.map((v, i) => ({
-              documentId,
-              version: firstVersion + i,
-              field: v.field,
-              content: v.content,
-              source: 'ai_regenerate',
-              model: metadata.model,
-            })),
-          });
-        }
-
-        await tx.glossaryEntry.deleteMany({ where: { documentId } });
-        await tx.document.update({
-          where: { id: documentId },
-          data: {
-            transcription: result.transcription,
-            detectedLanguage: result.detectedLanguage,
-            context: result.context,
-            rawResponse,
-            model: metadata.model,
-            inputTokens: metadata.inputTokens,
-            outputTokens: metadata.outputTokens,
-            processingTimeMs: metadata.processingTimeMs,
-            // Cena aktuálního výsledku – předchozí zpracování zůstává v ledgeru svazku
-            chargedCredits: metadata.chargedCredits ?? null,
-            batchId: jobId,
-            glossary: {
-              create: result.glossary.map((g) => ({ term: g.term, definition: g.definition })),
-            },
-          },
-        });
-
-        await tx.translation.upsert({
-          where: { documentId_language: { documentId, language } },
-          update: {
-            text: result.translation,
-            model: metadata.model,
-            inputTokens: null,
-            outputTokens: null,
-            // Překlad je teď součástí OCR (cena v Document.chargedCredits) – odečet
-            // dřívější retranslace by se u něj jinak dál zobrazoval (BIL-11)
-            chargedCredits: null,
-            context: null,
-            glossaryJson: null,
-          },
-          create: {
-            documentId,
-            language,
-            text: result.translation,
-            model: metadata.model,
-          },
-        });
-
-        return { id: documentId };
-      });
-    } catch (e) {
-      if (isUniqueViolation(e) && attempt < REGENERATE_MAX_ATTEMPTS) continue;
-      throw e;
-    }
-  }
+  return applyOcrResultToDocument(prisma, {
+    documentId,
+    result,
+    language,
+    versionModel: metadata.model,
+    versionEmptyContext: true,
+    maxAttempts: REGENERATE_MAX_ATTEMPTS,
+    processing: {
+      rawResponse,
+      model: metadata.model,
+      inputTokens: metadata.inputTokens,
+      outputTokens: metadata.outputTokens,
+      processingTimeMs: metadata.processingTimeMs,
+      chargedCredits: metadata.chargedCredits ?? null,
+      batchId: jobId,
+    },
+  });
 }
 
 // ── findDedupSourceDocument ───────────────────────────────────
