@@ -179,4 +179,40 @@ describe('POST /api/collections/[id]/extract-metadata – účtování', () => {
     ]);
     expect(mockCollectionUpdate).not.toHaveBeenCalled();
   });
+
+  it.each(['refusal', 'max_tokens'])(
+    'stop_reason %s: spotřebu vyúčtuje, do svazku nic nezapíše a vrátí 422',
+    async (stopReason) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      // Výstup jde naparsovat – přesto se nesmí zapsat (částečný / odmítnutý)
+      mockCreate.mockResolvedValue({
+        ...(modelResponse('{"title": "Kroni"}') as object),
+        stop_reason: stopReason,
+      });
+
+      const res = await POST(request(), ctx);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toEqual({
+        error:
+          'Model nevrátil kompletní metadata – údaje svazku zůstaly beze změny. Zkuste to prosím znovu.',
+      });
+      expect(mockCharges).toHaveBeenCalledTimes(1);
+      expect(mockCharges.mock.calls[0]![1]).toEqual([
+        expect.objectContaining({
+          model: 'claude-sonnet-4-6-20261001',
+          inputTokens: 700,
+          outputTokens: 90,
+          collectionId: 'col-1',
+        }),
+      ]);
+      expect(mockCollectionUpdate).not.toHaveBeenCalled();
+      // Log bez obsahu kontextu a odpovědi
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain(stopReason);
+      expect(logged).not.toContain('Kroni');
+      expect(logged).not.toContain('Rukopis');
+      warn.mockRestore();
+    },
+  );
 });

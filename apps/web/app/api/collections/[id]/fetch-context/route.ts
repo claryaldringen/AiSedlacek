@@ -276,6 +276,17 @@ async function extractMetadata(
       ],
     );
 
+    // Vyúčtováno; odmítnutý nebo useknutý výstup se do svazku nezapisuje
+    // (log bez obsahu kontextu a odpovědi).
+    if (metaResponse.stopReason !== 'end_turn') {
+      console.warn(
+        `[fetch-context] Neúplný výstup metadat (stop_reason=${metaResponse.stopReason}, ` +
+          `model=${metaResponse.model}, in=${metaResponse.inputTokens}, ` +
+          `out=${metaResponse.outputTokens}) – metadata svazku ${collectionId} se nemění`,
+      );
+      return;
+    }
+
     const text = metaResponse.text;
     if (!text) return;
 

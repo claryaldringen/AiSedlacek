@@ -382,6 +382,7 @@
     "tooManyUrls": "Najednou lze nahrát nejvýše {max} URL. Z CLI aktualizujte na verzi 0.2.0 nebo novější (npm i -g ai-sedlacek-cli) – ta posílá URL po dávkách.",
     "contextIncomplete": "Model nevrátil kompletní kontext – stávající kontext zůstal beze změny. Zkuste kratší text.",
     "chatRefused": "Model na tuto zprávu odmítl odpovědět – zkuste dotaz formulovat jinak. Spotřeba odpovědi byla vyúčtována.",
+    "metadataIncomplete": "Model nevrátil kompletní metadata – údaje svazku zůstaly beze změny. Zkuste to prosím znovu.",
     "unsupportedLanguage": "Nepodporovaný jazyk překladu",
     "invalidMessages": "Neplatný formát zpráv",
     "invalidStatus": "Neplatný stav stránky",

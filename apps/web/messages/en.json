@@ -382,6 +382,7 @@
     "tooManyUrls": "At most {max} URLs can be uploaded at once. If you use the CLI, update to version 0.2.0 or later (npm i -g ai-sedlacek-cli) – it sends URLs in batches.",
     "contextIncomplete": "The model did not return a complete context – the existing context was left unchanged. Try a shorter text.",
     "chatRefused": "The model declined to answer this message – try rephrasing your question. The usage of this reply was charged.",
+    "metadataIncomplete": "The model did not return complete metadata – the collection details were left unchanged. Please try again.",
     "unsupportedLanguage": "Unsupported translation language",
     "invalidMessages": "Invalid message format",
     "invalidStatus": "Invalid page status",
