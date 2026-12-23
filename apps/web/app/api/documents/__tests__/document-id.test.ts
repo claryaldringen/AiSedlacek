@@ -7,6 +7,7 @@ const mockFindUnique = vi.fn();
 const mockUpdate = vi.fn();
 const mockDelete = vi.fn();
 const mockUpsert = vi.fn();
+const mockTranslationUpdate = vi.fn();
 
 vi.mock('@/lib/infrastructure/db', () => ({
   prisma: {
@@ -15,7 +16,10 @@ vi.mock('@/lib/infrastructure/db', () => ({
       update: (...args: unknown[]) => mockUpdate(...args),
       delete: (...args: unknown[]) => mockDelete(...args),
     },
-    translation: { upsert: (...args: unknown[]) => mockUpsert(...args) },
+    translation: {
+      upsert: (...args: unknown[]) => mockUpsert(...args),
+      update: (...args: unknown[]) => mockTranslationUpdate(...args),
+    },
   },
 }));
 
@@ -238,6 +242,91 @@ describe('PATCH /api/documents/[id]', () => {
       where: { id: 'doc-1' },
       data: { context: 'Nový kontext' },
       select: { id: true },
+    });
+  });
+
+  // Kontext se zapisuje tam, odkud ho UI zobrazuje: překlad s vlastním kontextem
+  // (vzniká překladem dokumentu do dalšího jazyka) ukazuje Translation.context.
+  describe('kontext překladu (contextLanguage)', () => {
+    const DOC = {
+      ...FAKE_DOC,
+      translations: [
+        { language: 'cs', text: 'Český překlad', context: null },
+        { language: 'en', text: 'English translation', context: 'Own English context' },
+      ],
+    };
+
+    beforeEach(() => {
+      mockFindUnique.mockResolvedValue(DOC);
+      mockTranslationUpdate.mockResolvedValue({});
+    });
+
+    it('překlad s vlastním kontextem: zapíše se do překladu s verzí context:<jazyk>', async () => {
+      const res = await PATCH(
+        makePatchRequest({ context: 'Fixed English context', contextLanguage: 'en' }),
+        routeContext,
+      );
+
+      expect(res.status).toBe(200);
+      expect(mockCreateVersion.mock.calls).toEqual([
+        ['doc-1', 'context:en', 'Own English context', 'manual_edit'],
+      ]);
+      expect(mockTranslationUpdate).toHaveBeenCalledWith({
+        where: { documentId_language: { documentId: 'doc-1', language: 'en' } },
+        data: { context: 'Fixed English context' },
+        select: { id: true },
+      });
+      // Kontext dokumentu (ani jeho updatedAt, podle kterého CLI hlídá konflikt) se nemění
+      expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('překlad bez vlastního kontextu: zapíše se do kontextu dokumentu jako dřív', async () => {
+      await PATCH(
+        makePatchRequest({ context: 'Nový kontext', contextLanguage: 'cs' }),
+        routeContext,
+      );
+
+      expect(mockCreateVersion.mock.calls).toEqual([
+        ['doc-1', 'context', 'Kontext dokumentu', 'manual_edit'],
+      ]);
+      expect(mockUpdate.mock.calls[0]![0].data).toEqual({ context: 'Nový kontext' });
+      expect(mockTranslationUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['bez contextLanguage (CLI)', { context: 'Nový kontext' }],
+      ['jazyk, který dokument nemá', { context: 'Nový kontext', contextLanguage: 'de' }],
+    ])('%s: kontext dokumentu, překlady beze změny', async (_name, body) => {
+      await PATCH(makePatchRequest(body), routeContext);
+
+      expect(mockCreateVersion.mock.calls).toEqual([
+        ['doc-1', 'context', 'Kontext dokumentu', 'manual_edit'],
+      ]);
+      expect(mockUpdate.mock.calls[0]![0].data).toEqual({ context: 'Nový kontext' });
+      expect(mockTranslationUpdate).not.toHaveBeenCalled();
+    });
+
+    it('stejný text jako vlastní kontext překladu: nic se nezapíše ani neverzuje', async () => {
+      await PATCH(
+        makePatchRequest({ context: 'Own English context', contextLanguage: 'en' }),
+        routeContext,
+      );
+
+      expect(mockCreateVersion).not.toHaveBeenCalled();
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(mockTranslationUpdate).not.toHaveBeenCalled();
+    });
+
+    it('contextLanguage jiného typu než string: 400, nic se neuloží', async () => {
+      const res = await PATCH(
+        makePatchRequest({ context: 'Nový kontext', contextLanguage: 42 }),
+        routeContext,
+      );
+
+      expect(res.status).toBe(400);
+      expect(mockCreateVersion).not.toHaveBeenCalled();
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(mockTranslationUpdate).not.toHaveBeenCalled();
     });
   });
 

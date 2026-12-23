@@ -770,6 +770,7 @@
     "fieldTranscription": "Transkripce",
     "fieldContext": "Kontext",
     "fieldTranslation": "Překlad ({lang})",
+    "fieldTranslationContext": "Kontext překladu ({lang})",
     "justNow": "právě teď",
     "minutesAgo": "před {n} min",
     "hoursAgo": "před {n} h",

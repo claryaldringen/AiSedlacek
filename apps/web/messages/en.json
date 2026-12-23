@@ -770,6 +770,7 @@
     "fieldTranscription": "Transcription",
     "fieldContext": "Context",
     "fieldTranslation": "Translation ({lang})",
+    "fieldTranslationContext": "Translation context ({lang})",
     "justNow": "just now",
     "minutesAgo": "{n} min ago",
     "hoursAgo": "{n} h ago",

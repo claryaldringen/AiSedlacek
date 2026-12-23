@@ -8,6 +8,13 @@ import { MarkdownEditor, type MarkdownEditorHandle } from './MarkdownEditor';
 import { VersionHistory } from './VersionHistory';
 import { formatCzk, resultCharges, type DisplayedCharge } from '@/lib/pricing';
 import { isJobErrorCode, type JobErrorCode } from '@ai-sedlacek/shared';
+import { visibleContext } from '@/lib/visible-translation';
+
+/** Z odpovědi PATCH dokumentu jen to, z čeho se skládá zobrazený kontext. */
+interface SavedDocument {
+  context?: string | null;
+  translations?: { language: string; context?: string | null }[];
+}
 
 /**
  * Lokalizovaná hláška k chybě retranslace podle kódu z workeru – text chyby
@@ -350,16 +357,23 @@ export function ResultViewer({
     async (
       field: 'transcription' | 'translation' | 'context',
       value: string,
-      translationLanguage: string = result.translationLanguage,
+      // U kontextu: jazyk překladu, u kterého se kontext zobrazuje; `null` =
+      // výslovně kontext dokumentu (obnova verze pole `context`).
+      translationLanguage: string | null = result.translationLanguage,
     ): Promise<DocumentResult> => {
       setSaving(true);
       setSaveError(null);
       try {
         const body: Record<string, string> = { [field]: value };
-        if (field === 'translation') {
+        if (field === 'translation' && translationLanguage !== null) {
           body.translationLanguage = translationLanguage;
         }
-        await apiFetchOk(`/api/documents/${result.id}`, {
+        // Kontext se zapíše tam, odkud se zobrazuje (vlastní kontext překladu,
+        // jinak kontext dokumentu) – rozhodne server podle jazyka.
+        if (field === 'context' && translationLanguage !== null) {
+          body.contextLanguage = translationLanguage;
+        }
+        const res = await apiFetchOk(`/api/documents/${result.id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
@@ -373,6 +387,19 @@ export function ResultViewer({
         // Překlad v jiném jazyce (obnova verze) nemění zobrazený překlad.
         if (field === 'translation' && translationLanguage !== result.translationLanguage) {
           return result;
+        }
+        // Kontext mohl jít jinam, než odkud se zobrazuje (obnova verze kontextu
+        // dokumentu nebo jiného překladu) – do panelu to, co se zobrazuje teď.
+        if (field === 'context') {
+          const saved = (await res.json().catch(() => null)) as SavedDocument | null;
+          const shown = saved
+            ? (visibleContext(
+                saved.translations?.find((tr) => tr.language === result.translationLanguage),
+                saved.context ?? '',
+              ) ?? '')
+            : value;
+          onPatch?.(result.id, { context: shown }, {});
+          return { ...result, context: shown };
         }
         // Do panelu jen uložené pole – ne snímek `result` z doby před PATCH
         // (mezitím mohl přibýt návrh z chatu nebo spotřeba chatu).
@@ -394,7 +421,7 @@ export function ResultViewer({
     async (
       field: 'transcription' | 'translation' | 'context',
       value: string,
-      translationLanguage?: string,
+      translationLanguage?: string | null,
     ): Promise<boolean> => {
       try {
         await saveField(field, value, translationLanguage);
@@ -795,8 +822,12 @@ export function ResultViewer({
                             content,
                             field.slice('translation:'.length),
                           );
+                        } else if (field.startsWith('context:')) {
+                          // Vlastní kontext překladu – verze nese jazyk v názvu pole
+                          void trySaveField('context', content, field.slice('context:'.length));
                         } else if (field === 'context') {
-                          void trySaveField('context', content);
+                          // Kontext dokumentu – ne kontext zobrazeného překladu
+                          void trySaveField('context', content, null);
                         }
                       }
                 }
